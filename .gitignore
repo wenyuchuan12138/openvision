@@ -17,3 +17,7 @@ venv/
 
 # Logs
 *.log
+# Generated runtime and deployment artifacts
+outputs/
+.runtime/
+.ipynb_checkpoints/

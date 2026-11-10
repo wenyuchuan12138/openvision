@@ -1,0 +1,137 @@
+import json
+import unittest
+import numpy as np
+from PIL import Image
+from src.safety_geometry import person_regions, filter_equipment, get_pose_head_region
+from src.spatial_analyzer import analyze_person_safety_by_spatial_relation as analyze, decide_status
+from src.local_verifier import refine_with_local_ppe
+from src.mask_safety_analyzer import analyze_safety_by_mask
+from src.summary_report import build_summary_report
+
+
+def det(label, box, **extra):
+    return {"label": label, "bbox": box, "score": .9, **extra}
+
+
+class PrecisionTests(unittest.TestCase):
+    def test_hanging_hat_inside_person_bbox_is_not_worn(self):
+        person = det("person", [100, 100, 300, 700])
+        pose = {"bbox": person["bbox"], "keypoints": [[170, 145], [190, 145]], "keypoint_scores": [.9, .9]}
+        # This helmet is inside the old wide head region but beside the real head.
+        report = analyze([person, det("helmet", [265, 105, 295, 145])], [pose])
+        self.assertEqual(report["worn_helmet_count"], 0)
+        self.assertEqual(report["unknown_helmet_person_count"], 1)
+
+    def test_missing_detection_does_not_mean_absent(self):
+        report = analyze([det("person", [0, 0, 100, 300])])
+        self.assertEqual(report["missing_vest_person_count"], 0)
+        self.assertEqual(report["unknown_vest_person_count"], 1)
+        self.assertIsNone(report["person_results"][0]["has_safety_vest"])
+        self.assertIn('null', json.dumps(report))
+
+    def test_absence_requires_visible_explicit_negative_evidence(self):
+        self.assertEqual(decide_status(False, {"status": "absent"})[0], "unknown")
+        negative = {"status": "absent", "visible": True, "explicit_negative": True}
+        self.assertEqual(decide_status(False, negative)[0], "absent")
+        self.assertEqual(decide_status(True, negative)[0], "unknown")
+
+    def test_low_confidence_pose_does_not_certify_head(self):
+        self.assertIsNone(get_pose_head_region([[100, 100], [120, 110]], [.2, .2]))
+        self.assertIsNone(get_pose_head_region([[100, 100], [120, 110]]))
+
+    def test_pose_assignment_is_one_to_one(self):
+        people = [det("person", [100, 100, 200, 400]), det("person", [110, 100, 210, 400])]
+        poses = [{"bbox": people[0]["bbox"], "keypoints": [[140, 120], [160, 125]], "keypoint_scores": [.9, .9]}]
+        self.assertEqual(sum(r["head_reliable"] for r in person_regions(people, poses)), 1)
+
+    def test_head_region_scales_with_image(self):
+        points = [[100, 100], [120, 110]]
+        a = get_pose_head_region(points, [.9, .9])
+        b = get_pose_head_region([[v*10 for v in p] for p in points], [.9, .9])
+        np.testing.assert_allclose(b, np.array(a)*10)
+
+    def test_body_sized_vest_rejected_without_modifying_bbox(self):
+        full = det("safety vest", [100, 100, 200, 400])
+        good = det("safety vest", [105, 160, 195, 270])
+        kept, rejected = filter_equipment([det("person", full["bbox"]), full, good])
+        self.assertEqual([d["label"] for d in kept], ["person", "safety vest"])
+        self.assertEqual(rejected[0]["bbox"], full["bbox"])
+        self.assertEqual(kept[1]["bbox"], good["bbox"])
+
+    def test_local_rejection_does_not_create_negative_state(self):
+        class NoPPE:
+            def predict(self, image, conf):
+                return []
+        raw = [det("person", [10, 10, 100, 280]), det("safety vest", [20, 70, 90, 180])]
+        refined, verification, audit = refine_with_local_ppe(Image.new("RGB", (200, 300)), raw, [], NoPPE())
+        report = analyze(refined, [], verification)
+        self.assertEqual(report["worn_vest_count"], 0)
+        self.assertEqual(report["unknown_vest_person_count"], 1)
+        self.assertGreater(len(audit["rejected"]), 0)
+
+    def test_local_equipment_cannot_move_to_neighbor(self):
+        raw = [det("person", [100, 100, 200, 400]), det("person", [110, 100, 210, 400]),
+               det("safety vest", [120, 170, 190, 260], person_id=2)]
+        result = analyze(raw)["person_results"]
+        self.assertIsNone(result[0]["has_safety_vest"])
+        self.assertTrue(result[1]["has_safety_vest"])
+
+    def test_full_frame_vest_not_duplicated_across_person_crops(self):
+        class FullOnly:
+            def predict(self, image, conf):
+                return [det("safety vest", [120, 160, 185, 265])] if image.size == (300, 500) else []
+        raw = [det("person", [100, 100, 200, 400]), det("person", [110, 100, 210, 400])]
+        ds, verification, _ = refine_with_local_ppe(Image.new("RGB", (300, 500)), raw, [], FullOnly())
+        self.assertEqual(sum(d["label"] == "safety vest" for d in ds), 1)
+        self.assertEqual(analyze(ds, [], verification)["worn_vest_count"], 1)
+
+    def test_one_selected_vest_per_person_despite_crop_fragments(self):
+        class Detector:
+            def predict(self, image, conf):
+                if image.size == (300, 500):
+                    return [det("safety vest", [110, 160, 190, 270], source="SH17")]
+                return [det("safety vest", [15, 80, 80, 145], source="SH17")]
+        raw = [det("person", [100, 100, 200, 400])]
+        ds, _, _ = refine_with_local_ppe(Image.new("RGB", (300, 500)), raw, [], Detector())
+        vests = [d for d in ds if d["label"] == "safety vest"]
+        self.assertEqual(len(vests), 1)
+        self.assertEqual(vests[0]["source"], "SH17 full")
+
+    def test_duplicate_suppression_also_clears_stale_positive_evidence(self):
+        class SameGarment:
+            def predict(self, image, conf):
+                if image.size == (300, 500):
+                    return []
+                # Identical people produce identical crops and rediscover one garment.
+                return [det("safety vest", [25, 90, 85, 180])]
+        raw = [det("person", [100, 100, 200, 400]), det("person", [100, 100, 200, 400])]
+        ds, verification, audit = refine_with_local_ppe(Image.new("RGB", (300, 500)), raw, [], SameGarment())
+        self.assertEqual(sum(d["label"] == "safety vest" for d in ds), 1)
+        self.assertEqual(sum(v["vest"]["status"] == "present" for v in verification.values()), 1)
+        removed = [a for a in audit["local_checks"] if a["verification"]["status"] == "unknown"]
+        self.assertEqual(len(removed), 1)
+        self.assertEqual(removed[0]["verification"]["reason"], "duplicate_proposal_removed")
+        self.assertFalse(any(d["label"] == "safety vest" for d in removed[0]["selected"]))
+
+    def test_mask_reuses_ownership_and_can_only_downgrade(self):
+        raw = [det("person", [10, 10, 100, 280]), det("helmet", [35, 5, 65, 35])]
+        spatial = analyze(raw)
+        mask = np.zeros((300, 200), dtype=bool)
+        mask[5:35, 35:65] = True
+        masks = [{**raw[1], "mask": mask}]
+        report = analyze_safety_by_mask(raw, masks, spatial_report=spatial)
+        self.assertEqual(report["worn_helmet_count"], 1)
+        masks[0]["mask"] = np.zeros_like(mask)
+        report = analyze_safety_by_mask(raw, masks, spatial_report=spatial)
+        self.assertEqual(report["unknown_helmet_person_count"], 1)
+        self.assertEqual(spatial["worn_helmet_count"], 1)  # caller data is not mutated
+
+    def test_summary_never_calls_unknown_all_safe(self):
+        report = analyze([det("person", [0, 0, 100, 300])])
+        summary = build_summary_report({"total_objects": 1}, "工地安全检测", "person.", report)
+        self.assertIn("无法判断 1 人", summary)
+        self.assertNotIn("所有检测到人员均匹配", summary)
+
+
+if __name__ == "__main__":
+    unittest.main()

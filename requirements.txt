@@ -1,9 +1,11 @@
 torch
-transformers
+transformers>=5.13.1,<6
 accelerate
-pillow
+pillow>=10.1
 matplotlib
 opencv-python
 requests
-gradio
+gradio>=6.20.0,<7
 ultralytics
+numpy
+scipy

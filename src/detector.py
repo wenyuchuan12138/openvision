@@ -1,7 +1,8 @@
 # 调用Grounding DINO检测目标和检测
 
 import torch
-from PIL import Image
+from pathlib import Path
+from PIL import Image, ImageOps
 from transformers import AutoProcessor, AutoModelForZeroShotObjectDetection
 
 # class定义类的关键字，在这里定义了GroundingDINODetector的类，类与函数的区别在于类使用得先定义一个detector = GroundingDINODetector(),才能有result = detector.predict(...)
@@ -30,6 +31,9 @@ class GroundingDINODetector:
             # torch.cuda.is_available()检查是否有GPU，如果有GPU就用cuda，如果没有就用cpu
             device = "cuda" if torch.cuda.is_available() else "cpu"
 
+        local_model = Path(__file__).resolve().parents[1] / ".venv/models/grounding-dino-base"
+        if model_id == "IDEA-Research/grounding-dino-base" and (local_model / "model.safetensors").is_file():
+            model_id = str(local_model)
         self.device = device
         self.model_id = model_id
 
@@ -62,7 +66,8 @@ class GroundingDINODetector:
         """
         
         # 从image_path读取图片，转换成RGB三通道格式
-        image = Image.open(image_path).convert("RGB")
+        with Image.open(image_path) as source:
+            image = ImageOps.exif_transpose(source).convert("RGB")
         
         # 处理图片和文本，转成PyTorch张量
         inputs = self.processor(
@@ -98,7 +103,8 @@ class GroundingDINODetector:
         
         # 把目标变成字典
                                # zip()同时遍历三个列表
-        for box, score, label in zip(result["boxes"], result["scores"], result["labels"]):
+        labels = result["text_labels"] if "text_labels" in result else result["labels"]
+        for box, score, label in zip(result["boxes"], result["scores"], labels):
             detections.append({
                 "label": label,
                             # score.item()提取张量值，score是张量不是python数字

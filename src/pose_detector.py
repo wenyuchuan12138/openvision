@@ -44,6 +44,7 @@ class YOLOPoseDetector:
                 )
 
                 kp = None
+                kp_conf = None
 
                 if keypoints is not None:
                     kp = (
@@ -52,9 +53,11 @@ class YOLOPoseDetector:
                         .numpy()
                         .tolist()
                     )
+                    if keypoints.conf is not None:
+                        kp_conf = keypoints.conf[i].cpu().numpy().tolist()
 
                 persons.append({
-                    "label": "perosn",
+                    "label": "person",
                     "score": round(score, 4),
                     "bbox": [
                         float(x1),
@@ -63,6 +66,7 @@ class YOLOPoseDetector:
                         float(y2)
                     ],
                     "keypoints": kp,
+                    "keypoint_scores": kp_conf,
                     "source": "YOLO-Pose"
                 })
 

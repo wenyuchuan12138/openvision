@@ -1,5 +1,16 @@
 # 解决同一个安全帽Grounding DINO检测一次，YOLO检测一次
-import numpy as np
+from src.postprocess import normalize_label as normalize_construction_label
+from src.postprocess import nms_by_label
+
+
+def deduplicate_fused_detections(detections, iou_threshold=.5):
+    """Cross-model matching alone cannot remove unmatched duplicate proposals.
+
+    Keep original order so surviving person IDs remain deterministic. NMS uses
+    the same overlap threshold as fusion, with no image-specific exception.
+    """
+    survivors = {id(d) for d in nms_by_label(detections, iou_threshold)}
+    return [d for d in detections if id(d) in survivors]
 
 def calculate_iou(box1, box2):
     """
@@ -34,18 +45,9 @@ def normalize_label(label):
     返回同一类别
     """
 
-    label = label.lower()
-
-    if ("helmet" in label or "hard hat" in label):
-        return "helmet"
-    
-    if("vest" in label or "reflective" in label or "safety vest" in label):
-        return "safety vest"
-    
-    if ("person" in label or "worker" in label):
-        return "person"
-    
-    return label
+    # Use the same vocabulary as postprocessing. Reflective sleeves/shirts are
+    # not sufficient evidence of a sleeveless vest.
+    return normalize_construction_label(label) or str(label).lower().strip()
 
 def fuse_detections(
         grounding_results,
@@ -76,6 +78,8 @@ def fuse_detections(
 
     # 先加入Grounding DINO结果
     for gd in grounding_results:
+
+        gd = gd.copy()  # preserve original detector evidence for audit/reuse
 
         gd["label"] = normalize_label(
             gd["label"]
@@ -111,6 +115,7 @@ def fuse_detections(
                 best = gd.copy()
 
             best["source"] = ("Grounding DINO + YOLO")
+            best["label"] = normalize_label(best["label"])
 
             final_results.append(best)
 
@@ -121,11 +126,12 @@ def fuse_detections(
 
     for index, yd in enumerate(yolo_results):
         if index not in used_yolo:
+            yd = yd.copy()
             yd["label"] = normalize_label(yd["label"])
             yd["source"] = "YOLO"
 
             final_results.append(yd)
 
-    return final_results
+    return deduplicate_fused_detections(final_results, iou_threshold)
 
 

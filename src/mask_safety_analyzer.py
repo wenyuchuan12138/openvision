@@ -1,3 +1,5 @@
+# Legacy notebook helpers below are retained for compatibility. The analysis
+# entry point uses shared ownership/regions from spatial_analyzer, not these ROIs.
 def box_center(box):
     """
     计算bbox中心点
@@ -160,194 +162,51 @@ def get_pose_head_region(keypoints):
     return [
         x1 - 30,
         y1 - height * 2,
-        y2 + 30,
+        x2 + 30,
         y2 + 20
     ]
 
-def analyze_safety_by_mask(detections, segmentation_results, pose_results = None):
-    """
-    基于SAM mask进行人员安全装备关联判断
-
-    判断逻辑:
-    1.person仍然来自Grounding DINO的bbox
-    2.helmet / safety vest使用SAM生成的mask
-    3.如果helmet mask大部分落在某个人头区域，则认为该人佩戴安全帽
-    4.如果vest mask大部分落在某个人身体区域，则认为该人穿反光背心
-
-    返回:
-    mask_safety_report:更细致的穿戴分析结果
-    """
-
-    persons = [
-        det for det in detections
-        if det["label"] == "person"
-    ]
-
-    helmet_masks = [
-        result for result in segmentation_results
-        if result["label"] == "helmet" 
-    ]
-
-    vest_masks = [
-        result for result in segmentation_results
-        if result["label"] == "safety vest"
-    ]
-
-    used_helmet_indices = set()
-    used_vest_indices = set()
-
-    person_results = []
-
-    for person_id, person in enumerate(persons, start = 1):
-        person_box = person["bbox"]
-
-        head_region = get_head_region(person_box)
-
-        if pose_results:
-            for pose_person in pose_results:
-                if calculate_iou(
-                    person_box,
-                    pose_person["bbox"]
-                ) > 0.3:
-
-                    pose_head = get_pose_head_region(pose_person["keypoints"])
-
-                    if pose_head:
-                        head_region = pose_head
-
-                    break
-
-        body_region = get_body_region(person_box)
-
-        has_helmet = False
-        has_vest = False
-
-        best_helmet_score = 0
-        best_helmet_ratio = 0
-        best_helmet_iou = 0
-        best_helmet_center_inside = False
-        best_helmet_x_score = 0
-
-        best_vest_score = 0
-        best_vest_ratio = 0
-        best_vest_iou = 0
-        best_vest_center_inside = False
-        best_vest_x_score = 0
-
-        matched_helmet_index = None
-        matched_vest_index = None
-
-        person_center_x, _ = box_center(person_box)
-        person_width = max(1.0, person_box[2] - person_box[0])
-
-        # 匹配安全帽mask
-        for index, helmet in enumerate(helmet_masks):
-            if index in used_helmet_indices:
+def analyze_safety_by_mask(detections, segmentation_results, pose_results=None, spatial_report=None):
+    """Reuse ownership and states; SAM may downgrade weak evidence, never invent ownership."""
+    import copy
+    from src.spatial_analyzer import analyze_person_safety_by_spatial_relation
+    report = copy.deepcopy(spatial_report if spatial_report is not None else
+                           analyze_person_safety_by_spatial_relation(detections, pose_results))
+    validated = {"helmet": set(), "vest": set()}
+    for person in report["person_results"]:
+        for kind, label, boolean_key, region_key in [
+            ("helmet", "helmet", "has_helmet", "head"),
+            ("vest", "safety vest", "has_safety_vest", "body")
+        ]:
+            person[kind+"_match_ratio"] = None
+            if person[kind+"_status"] != "present":
                 continue
-
-            ratio = mask_match_ratio(
-                mask=helmet["mask"],
-                box=head_region
-            )
-            iou = calculate_iou(helmet["bbox"], head_region)
-            helmet_center = box_center(helmet["bbox"])
-            center_inside = is_center_inside_box(helmet_center, head_region)
-            helmet_x_score = normalized_distance(helmet_center[0], person_center_x, person_width * 0.6)
-            score = ratio * 0.55 + iou * 0.25 + (1.0 if center_inside else 0.0) * 0.15 + helmet_x_score * 0.05
-
-            if score > best_helmet_score:
-                best_helmet_score = score
-                best_helmet_ratio = ratio
-                best_helmet_iou = iou
-                best_helmet_center_inside = center_inside
-                best_helmet_x_score = helmet_x_score
-                matched_helmet_index = index
-
-        # 匹配反光背心mask
-        for index, vest in enumerate(vest_masks):
-            if index in used_vest_indices:
-                continue
-
-            ratio = mask_match_ratio(
-                mask=vest["mask"],
-                box=body_region
-            )
-            iou = calculate_iou(vest["bbox"], body_region)
-            vest_center = box_center(vest["bbox"])
-            center_inside = is_center_inside_box(vest_center, body_region)
-            vest_x_score = normalized_distance(vest_center[0], person_center_x, person_width * 0.8)
-            score = ratio * 0.50 + iou * 0.30 + (1.0 if center_inside else 0.0) * 0.15 + vest_x_score * 0.05
-
-            if score > best_vest_score:
-                best_vest_score = score
-                best_vest_ratio = ratio
-                best_vest_iou = iou
-                best_vest_center_inside = center_inside
-                best_vest_x_score = vest_x_score
-                matched_vest_index = index
-
-        # 阈值可以后续调参
-        if matched_helmet_index is not None and (
-            best_helmet_center_inside
-            and (best_helmet_ratio >= 0.22 and best_helmet_iou >= 0.06
-            or best_helmet_score >= 0.26)
-        ):
-            has_helmet = True
-            used_helmet_indices.add(matched_helmet_index)
-
-        if matched_vest_index is not None and (
-            best_vest_center_inside
-            and (best_vest_ratio >= 0.20 and best_vest_iou >= 0.06
-            or best_vest_score >= 0.24)
-        ):
-            has_vest = True
-            used_vest_indices.add(matched_vest_index)
-
-        risks = []
-
-        if not has_helmet:
-            risks.append("未匹配到已佩戴安全帽")
-
-        if not has_vest:
-            risks.append("未匹配到已穿反光背心")
-
-        if not risks:
-            risks.append("未发现明显风险")
-
-        person_results.append({
-            "person_id": person_id,
-            "person_bbox": person_box,
-            "has_helmet": has_helmet,
-            "has_safety_vest": has_vest,
-            "helmet_match_ratio": round(best_helmet_ratio, 4),
-            "vest_match_ratio": round(best_vest_ratio, 4),
-            "risks": risks
-        })
-    
-    report = {
-        "total_persons": len(persons),
-
-        "detected_helmet_masks": len(helmet_masks),
-        "matched_helmet_masks": len(used_helmet_indices),
-        "unmatched_helmet_masks": len(helmet_masks) - len(used_helmet_indices),
-
-        "detected_vest_masks": len(vest_masks),
-        "matched_vest_masks": len(used_vest_indices),
-        "unmatched_vest_masks": len(vest_masks) - len(used_vest_indices),
-
-        "missing_helmet_person_count": sum(
-            not item["has_helmet"]
-            for item in person_results
-        ),
-
-        "missing_vest_person_count": sum(
-            not item["has_safety_vest"]
-            for item in person_results
-        ),
-
-        "person_results": person_results
-    }
-
+            candidates = [d for d in detections if d["label"] == label]
+            index = person[kind+"_match_index"]
+            detection = candidates[index]
+            masks = [(j, m) for j, m in enumerate(segmentation_results)
+                     if m["label"] == label and calculate_iou(m["bbox"], detection["bbox"]) >= .9]
+            if masks:
+                j, mask = max(masks, key=lambda x: calculate_iou(x[1]["bbox"], detection["bbox"]))
+                ratio = mask_match_ratio(mask["mask"], person["regions"][region_key])
+                person[kind+"_match_ratio"] = round(ratio, 4)
+                if ratio >= .2:
+                    validated[kind].add(j)
+                    continue
+            person[kind+"_status"] = "unknown"
+            person[kind+"_reason"] = "mask_missing_or_inconsistent"
+            person[boolean_key] = None
+        from src.spatial_analyzer import STATUS_TEXT
+        person["risks"] = [name+"："+STATUS_TEXT[person[kind+"_status"]]
+                           for kind, name in [("helmet", "安全帽"), ("vest", "反光背心")]
+                           if person[kind+"_status"] != "present"] or ["两项装备均有穿戴证据"]
+    for kind, label in [("helmet", "helmet"), ("vest", "safety vest")]:
+        total = sum(m["label"] == label for m in segmentation_results)
+        report["detected_"+kind+"_masks"] = total
+        report["matched_"+kind+"_masks"] = len(validated[kind])
+        report["unmatched_"+kind+"_masks"] = total-len(validated[kind])
+        for state, field in [("present", "worn_"+kind+"_count"),
+                             ("absent", "missing_"+kind+"_person_count"),
+                             ("unknown", "unknown_"+kind+"_person_count")]:
+            report[field] = sum(p[kind+"_status"] == state for p in report["person_results"])
     return report
-
-               

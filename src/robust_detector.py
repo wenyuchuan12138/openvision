@@ -46,7 +46,7 @@ def run_prompt_ensemble(
 
     # 如果是工地安全检测模式，对结果做后处理
     if use_construction_postprocess:
-        final_detections = post_process_detections(all_detections)
+        final_detections = post_process_detections(all_detections, threshold=threshold)
     else:
         final_detections = all_detections
 

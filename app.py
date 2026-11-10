@@ -1,6 +1,11 @@
 
 import os
+os.environ.setdefault("YOLO_AUTOINSTALL", "false")
 import json
+from pathlib import Path
+from uuid import uuid4
+from functools import lru_cache
+from src.runtime import vlm_enabled
 import gradio as gr
 
 from src.detector import GroundingDINODetector
@@ -24,17 +29,35 @@ from src.fusion import fuse_detections
 from src.click_analyzer import find_clicked_object
 
 from src.pose_detector import YOLOPoseDetector
+from src.ppe_detector import PPEDetector
+from src.local_verifier import refine_with_local_ppe
+from src.safety_geometry import filter_equipment
+from src.spatial_analyzer import STATUS_TEXT
 
 
 
 # 初始化YOLO模型
-yolo_detector = YOLODetector()
+@lru_cache(maxsize=1)
+def get_yolo_detector():
+    return YOLODetector()
 
 #初始化
-pose_detector = YOLOPoseDetector()
+@lru_cache(maxsize=1)
+def get_pose_detector():
+    return YOLOPoseDetector()
 
 # 全局加载Grounding DINO
-detector = GroundingDINODetector()
+@lru_cache(maxsize=1)
+def get_detector():
+    return GroundingDINODetector()
+
+
+@lru_cache(maxsize=1)
+def get_vlm():
+    if not vlm_enabled():
+        return None
+    from src.vision_language import QwenVisionLanguage
+    return QwenVisionLanguage()
 
 
 # SAM延迟加载变量
@@ -42,8 +65,14 @@ detector = GroundingDINODetector()
 # 用户第一次选择“检测+SAM分割”后，再加载模型
 
 segmenter = None
+ppe_detector = None
 
-current_detections = []
+
+def get_ppe_detector():
+    global ppe_detector
+    if ppe_detector is None:
+        ppe_detector = PPEDetector()
+    return ppe_detector
 
 def get_segmenter():
     """
@@ -65,7 +94,8 @@ def get_segmenter():
         print("第一次使用SAM,正在加载分割模型......")
 
         segmenter = SAMSegmenter(
-            model_id = "facebook/sam-vit-base"
+            model_id = "facebook/sam-vit-base",
+            device = None
         )
 
     return segmenter
@@ -100,6 +130,7 @@ def run_detection(
         PIL格式原始图片
     """
 
+    detector = get_detector()
     # 通用检测模式
     # 直接使用用户输入的prompt
     # 不进行工地类别过滤，适合其他物体的识别
@@ -132,7 +163,9 @@ def run_detection(
             use_construction_postprocess = True
         )
 
-        yolo_results = yolo_detector.predict(image_path = image_path)
+        yolo_results = get_yolo_detector().predict(image_path=image_path, conf=threshold)
+        # 标准 YOLO 权重用于补充人员，其他通用类别不进入工地报告。
+        yolo_results = [item for item in yolo_results if item["label"] == "person"]
         detections = fuse_detections(
             grounding_results = detections,
             yolo_results = yolo_results
@@ -235,10 +268,10 @@ def build_mask_safety_summary(mask_safety_report):
     for person in mask_safety_report["person_results"]:
         lines.append(f"人员 {person['person_id']}:")
         lines.append(
-            f"- 是否佩戴安全帽：{person['has_helmet']}"
+            f"- 安全帽状态：{STATUS_TEXT[person['helmet_status']]}"
         )
         lines.append(
-            f"- 是否穿反光背心：{person['has_safety_vest']}"
+            f"- 反光背心状态：{STATUS_TEXT[person['vest_status']]}"
         )
         lines.append(
             f"- 安全帽匹配比例：{person['helmet_match_ratio']}"
@@ -259,7 +292,9 @@ def openvision_predict(
         threshold,
         text_threshold,
         detection_mode,
-        output_mode
+        output_mode,
+        use_ppe_verification=True,
+        return_state=False
 ):
     """
     Gradio页面提交后调用的主函数
@@ -302,11 +337,14 @@ def openvision_predict(
     if not text_prompt or not text_prompt.strip():
         raise gr.Error("请输入检测提示词。")
     
-    os.makedirs(
-        "outputs",
-        # 如果目录已存在不会报错，不存在则创建
-        exist_ok = True
-    )
+    # Each request owns its output files; nothing is shared across browser sessions.
+    run_dir = Path("outputs/runs") / uuid4().hex
+    run_dir.mkdir(parents=True, exist_ok=False)
+    def output(name):
+        return str(run_dir / name)
+    def finish(first, second, summary, detections):
+        result = (first, second, summary)
+        return result + (detections,) if return_state else result
 
     image_path = image
     # 保存上传图片，因为Grounding DINO需要路径
@@ -323,33 +361,47 @@ def openvision_predict(
 
         # YOLO Pose人体关键点检测
         pose_results = []
+        verification = None
 
         if detection_mode == "工地安全检测":
 
-            pose_results = pose_detector.predict(image_path = image_path)
+            pose_results = get_pose_detector().predict(image_path = image_path)
+            raw_detections = detections
+            if use_ppe_verification:
+                detections, verification, audit = refine_with_local_ppe(
+                    pil_image, detections, pose_results, get_ppe_detector(), threshold=threshold
+                )
+            else:
+                detections, rejected = filter_equipment(detections, pose_results)
+                audit = {"rejected": rejected, "specialist_verification": False}
+            with open(output("refinement_audit.json"), "w", encoding="utf-8") as file:
+                json.dump({"raw_detections": raw_detections, "verification": verification,
+                           "audit": audit}, file, ensure_ascii=False, indent=2)
 
         # 第二步 生成基础检测报告，作用统计
         report = generate_report(
             detections = detections,
             image_size = pil_image.size,
-            save_path = "outputs/report.json"
+            save_path = None
         )
 
         report["detection_mode"] = detection_mode
         report["output_mode"] = output_mode
         report["prompt"] = text_prompt
+        with open(output("report.json"), "w", encoding="utf-8") as file:
+            json.dump(report, file, ensure_ascii=False, indent=2)
 
         # 第三步 工地场景逐人空间分析，作用逐人判断分析
         spatial_report = None
 
         if detection_mode == "工地安全检测":
             spatial_report = (
-                analyze_person_safety_by_spatial_relation(detections, pose_results)
+                analyze_person_safety_by_spatial_relation(detections, pose_results, verification)
             )
         
         # 打开文件用于写入，文件不存在则创建，文件已存在则清空原内容，覆盖写入新内容
         with open(
-            "outputs/spatial_report.json",
+            output("spatial_report.json"),
             # 把spatial report写进outputs/spatial_report.json    r只读   a追加，不清空文件
             "w",
             encoding = "utf-8"
@@ -367,7 +419,7 @@ def openvision_predict(
         detection_image = draw_detections(
             image = pil_image,
             detections = detections,
-            save_path = "outputs/detection_result.jpg"
+            save_path = output("detection_result.jpg")
         )
 
         # 第五步 生成检测报告
@@ -379,7 +431,7 @@ def openvision_predict(
         )
 
         # 第六步 根据输出模式决定是否调用SAM
-        if output_mode == "检测+SAM分割":
+        if output_mode.replace(" ", "") == "检测+SAM分割":
             if len(detections) == 0:
                 summary_text += (
                     "\n\n===========SAM 分割摘要============\n"
@@ -387,10 +439,11 @@ def openvision_predict(
                     "因为没有可提供给SAM的检测框"
                 )
 
-                return (
+                return finish(
                     detection_image,
                     detection_image,
-                    summary_text
+                    summary_text,
+                    detections
                 )
             
             # 获取SAM
@@ -401,7 +454,7 @@ def openvision_predict(
             sam_detections = [
                 d for d in detections
                 # 这里的if时列表推导式里的过滤条件，只有符合条件，才把d放入sam_detections
-                if d["label"] in [
+                if detection_mode != "工地安全检测" or d["label"] in [
                     "person",
                     "helmet",
                     "safety vest"
@@ -419,11 +472,12 @@ def openvision_predict(
                 mask_safety_report = analyze_safety_by_mask(
                     detections = detections,
                     segmentation_results = segmentation_results,
-                    pose_results = pose_results
+                    pose_results = pose_results,
+                    spatial_report = spatial_report
                 )
 
                 with open(
-                    "outputs/mask_safety_report.json",
+                    output("mask_safety_report.json"),
                     "w",
                     encoding = "utf-8"
                 )as file:
@@ -439,7 +493,7 @@ def openvision_predict(
                 image = pil_image,
                 segmentation_results = segmentation_results,
                 alpha = 0.45,
-                save_path = "outputs/segmentation_result.jpg"
+                save_path = output("segmentation_result.jpg")
             )
 
             # 根据mask计算像素面积和面积占比
@@ -450,7 +504,7 @@ def openvision_predict(
 
             # 保存完整mask报告
             with open(
-                "outputs/mask_report.json",
+                output("mask_report.json"),
                 "w",
                 encoding = "utf-8"
             ) as file:
@@ -485,14 +539,11 @@ def openvision_predict(
                 "未运行SAM分割"
             )
 
-        global current_detections
-
-        current_detections = detections
-        
-        return (
+        return finish(
             detection_image,
             segmentation_image,
-            summary_text
+            summary_text,
+            detections
         )
     
     except Exception as error:
@@ -503,18 +554,16 @@ def openvision_predict(
 
         raise error
 
-def click_detection(evt: gr.SelectData):
+def click_detection(detections, evt: gr.SelectData):
     """
     点击图片后显示目标信息
     """
-
-    global current_detections
 
     x = evt.index[0]
 
     y = evt.index[1]
 
-    result = find_clicked_object(x, y, current_detections)
+    result = find_clicked_object(x, y, detections or [])
 
     text = ""
 
@@ -527,112 +576,44 @@ def click_detection(evt: gr.SelectData):
     return text
 
     
-with gr.Blocks() as demo:
-    gr.Markdown(
-        """
-        OpenVision开放词汇目标检测系统
+from src.visual_assistant import VisualAssistant
+from src.query_plan import QueryError, basic_plan
+from src.web_ui import build_ui
 
-        基于 Grounding DINO + YOLO + SAM 的多模型视觉检测系统。
-        上传图片，输入检测提示词，可输出检测结果、分割结果以及目标详细信息。
-        """
-    )
+assistant = VisualAssistant(get_detector, get_vlm)
 
-    with gr.Row():
-        with gr.Column():
 
-            input_image = gr.Image(
-                type = "filepath",
-                label = "上传图片"
-            )
+def general_inference(image, query, threshold, text_threshold, state):
+    return assistant.run(image, query, state, threshold, text_threshold)
 
-            text_prompt = gr.Textbox(
-                value = "person. helmet. hard hat. reflective vest.",
-                label = "检测提示词"
-            )
 
-            threshold = gr.Slider(
-                minimum = 0.1,
-                maximum = 0.9,
-                value = 0.3,
-                step = 0.01,
-                label = "检测框阈值"
-            )
+def general_submit(image, query, threshold, text_threshold, state):
+    try:
+        try:
+            plan = basic_plan(query or "")
+            reuse_only = not plan.targets and not plan.attributes and not plan.relation and plan.action in ("count", "refine", "inspect")
+        except QueryError:
+            reuse_only = False
+        # Counting/position filtering/ID lookup reuse evidence without allocating a GPU.
+        if reuse_only:
+            result, message, details, new_state = assistant.run(image, query, state, threshold, text_threshold)
+        else:
+            result, message, details, new_state = general_inference(image, query, threshold, text_threshold, state)
+    except QueryError as error:
+        raise gr.Error(str(error)) from None
+    messages = []
+    for row in new_state["history"]:
+        messages.extend([{"role": "user", "content": row["query"]},
+                         {"role": "assistant", "content": row["answer"]}])
+    return result, messages, details, new_state
 
-            text_threshold = gr.Slider(
-                minimum = 0.1,
-                maximum = 0.9,
-                value = 0.25,
-                step = 0.01,
-                label = "文本匹配阈值"
-            )
 
-            detection_mode = gr.Dropdown(
-                choices = [
-                    "通用检测",
-                    "工地安全检测"
-                ],
-                value = "工地安全检测",
-                label = "检测模式"
-            )
+def construction_submit(image, threshold, text_threshold, output_mode, use_ppe):
+    return openvision_predict(image, "person. helmet. safety vest.", threshold, text_threshold,
+                              "工地安全检测", output_mode, use_ppe, return_state=True)
 
-            result_mode = gr.Radio(
-                choices = [
-                    "仅目标检测",
-                    "检测 + SAM分割"
-                ],
-                value = "检测 + SAM分割",
-                label = "输出模式"
-            )
 
-            submit_btn = gr.Button("提交检测")
-
-        with gr.Column():
-
-            detection_output = gr.Image(
-                type = "pil",
-                label = "检测结果"
-            )
-
-            segmentation_output = gr.Image(
-                type = "pil",
-                label = "SAM分割结果"
-            )
-
-            summary_output = gr.Textbox(
-                label = "检测与分割摘要",
-                lines = 20
-            )
-
-    # 点击提交执行检测
-    submit_btn.click(
-        fn = openvision_predict,
-
-        inputs = [
-            input_image,
-            text_prompt,
-            threshold,
-            text_threshold,
-            detection_mode,
-            result_mode
-        ],
-
-        outputs = [
-            detection_output,
-            segmentation_output,
-            summary_output
-        ]
-    )
-
-    # 点击检测图片查看目标信息
-    detection_output.select(
-        fn = click_detection,
-
-        outputs = [
-            summary_output
-        ]
-    )
+demo = build_ui(general_submit, construction_submit, click_detection)
 
 if __name__ == "__main__":
-    demo.launch(
-        share = True
-    )
+    demo.launch(share=False)

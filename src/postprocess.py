@@ -1,4 +1,5 @@
 # 对检测结果做清洗
+import re
 
 # 把不同叫法统一成一个类别
 def normalize_label(label):
@@ -7,14 +8,15 @@ def normalize_label(label):
     """
     # 将标签强制转换为字符串，避免模型返回非字符串类型导致报错
     label = str(label).lower().strip()
+    words = set(re.findall(r"[a-z]+", label))
 
-    if "person" in label or "worker" in label or "man" in label:
+    if words & {"person", "worker", "man", "woman", "people", "workers"}:
         return "person"
     
-    if "helmet" in label or "hard hat" in label or "safety helmet" in label or "hard hat" in label:
+    if "helmet" in words or {"hard", "hat"} <= words:
         return "helmet"
     
-    if "vest" in label or "visibility" in label or "safety" in label or "reflective" in label or "high visibility" in label or "orange vest" in label or "jacket" in label or "coat" in label or "gear" in label:
+    if "vest" in words:
         return "safety vest"
     
     return None
@@ -53,7 +55,7 @@ def nms_by_label(detections, iou_threshold = 0.5):
 
     # 获取唯一标签
     # set()存储唯一元素，det()是取出字典中的每一行数据
-    labels = set(det["label"] for det in detections)
+    labels = sorted(set(det["label"] for det in detections))
 
     for label in labels:
         # 对循环中的一个标签找到其所有结果
@@ -82,7 +84,7 @@ def nms_by_label(detections, iou_threshold = 0.5):
 
     return final_detections
 
-def post_process_detections(detections):
+def post_process_detections(detections, threshold=0.30):
     """
     对Grounding DINO输出结果进行后处理：
     1.标签归一化
@@ -92,13 +94,6 @@ def post_process_detections(detections):
 
     processed = []
 
-    # person分数低于0.35就不要，减少误检
-    score_thresholds = {
-        "person": 0.35,
-        "helmet": 0.30,
-        "safety vest": 0.30
-    }
-
     for det in detections:
         new_label = normalize_label(det["label"])
 
@@ -106,12 +101,8 @@ def post_process_detections(detections):
         if new_label is None:
             continue
         
-        # .get()获取指定键的值，不存在则返回0.3
-        # 获取置信度阈值
-        min_score = score_thresholds.get(new_label, 0.30)
-
-        # 过滤低置信度，分数太低就跳过
-        if det["score"] < min_score:
+        # 使用调用方的阈值，避免界面调低后仍被隐藏阈值过滤。
+        if det["score"] < threshold:
             continue
         
         # 保留符合条件的检测

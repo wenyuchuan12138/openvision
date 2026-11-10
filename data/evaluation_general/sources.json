@@ -1,0 +1,6 @@
+{
+  "cats.png": {
+    "url": "https://huggingface.co/datasets/huggingface/documentation-images/resolve/main/coco_sample.png",
+    "purpose": "Research smoke test; not included in deployment bundle"
+  }
+}

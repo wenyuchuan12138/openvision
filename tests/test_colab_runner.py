@@ -1,0 +1,78 @@
+import ast
+import io
+import json
+import re
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+from PIL import Image
+from src.colab_runner import NotebookSession
+from src.vision_language import QwenVisionLanguage
+
+
+class Backend:
+    @staticmethod
+    def general_submit(image, query, threshold, text_threshold, state):
+        count = state.get("calls", 0)+1
+        return Image.new("RGB", (20, 20)), [{"role": "assistant", "content": str(count)}], {"count": count}, {"calls": count}
+
+    @staticmethod
+    def construction_submit(*args):
+        return Image.new("RGB", (20, 20)), None, "工地报告", []
+
+
+class ColabTests(unittest.TestCase):
+    def setUp(self):
+        self.session = NotebookSession(Backend())
+        self.addCleanup(self.session.close)
+        buffer = io.BytesIO()
+        Image.new("RGB", (20, 20)).save(buffer, format="PNG")
+        self.data = buffer.getvalue()
+
+    def test_upload_followup_and_mode_switch_reset(self):
+        self.session.load_image(self.data)
+        self.assertEqual(self.session.ask("杯子")["details"]["count"], 1)
+        self.assertEqual(self.session.ask("有几个")["details"]["count"], 2)
+        self.session.ask("", mode="工地安全检测")
+        self.assertEqual(self.session.ask("杯子")["details"]["count"], 1)
+        self.session.load_image(self.data)
+        self.assertEqual(self.session.state, {})
+
+    def test_invalid_upload_cannot_reuse_old_image(self):
+        self.session.load_image(self.data)
+        self.session.ask("杯子")
+        with self.assertRaises(Exception):
+            self.session.load_image(b"not an image")
+        with self.assertRaises(ValueError):
+            self.session.ask("有几个")
+        with self.assertRaises(ValueError):
+            self.session.export()
+
+    def test_download_contains_only_result_and_report(self):
+        self.session.load_image(self.data)
+        self.session.ask("杯子")
+        with zipfile.ZipFile(self.session.export()) as bundle:
+            self.assertEqual(set(bundle.namelist()), {"result.png", "report.json"})
+            self.assertEqual(json.loads(bundle.read("report.json"))["query"], "杯子")
+
+    def test_notebook_cells_parse_and_repository_pattern_accepts_configured_repo(self):
+        notebook = json.loads((Path(__file__).resolve().parents[1] / "notebooks/openvision_colab.ipynb").read_text(encoding="utf-8"))
+        for cell in notebook["cells"]:
+            if cell["cell_type"] != "code":
+                continue
+            tree = ast.parse("".join(cell["source"]))
+            self.assertEqual(cell["outputs"], [])
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "fullmatch":
+                    self.assertTrue(re.fullmatch(node.args[0].value, "https://github.com/wenyuchuan12138/openvision.git"))
+
+    def test_t4_profile_uses_fp16_without_loading_weights(self):
+        import torch
+        with patch("torch.cuda.is_available", return_value=True), patch("torch.cuda.is_bf16_supported", return_value=False), patch("transformers.AutoProcessor.from_pretrained"), patch("transformers.Qwen3VLForConditionalGeneration.from_pretrained") as loader:
+            QwenVisionLanguage("mock-model")
+            self.assertEqual(loader.call_args.kwargs["dtype"], torch.float16)
+
+
+if __name__ == "__main__":
+    unittest.main()
