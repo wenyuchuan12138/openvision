@@ -1,24 +1,9 @@
 """One-to-one matching with explicit present/absent/unknown PPE states."""
 import numpy as np
 from scipy.optimize import linear_sum_assignment
-from src.safety_geometry import (
-    box_center, calculate_iou, get_head_region, get_body_region,
-    get_pose_head_region, is_center_inside_box, person_regions, equipment_cost,
-)
+from src.safety_geometry import get_pose_head_region, person_regions, equipment_cost  # get_pose_head_region re-exported
 
 STATUS_TEXT = {"present": "已佩戴", "absent": "明确未佩戴", "unknown": "无法判断"}
-
-
-def helmet_match_cost(person_box, helmet_box, head_region=None):
-    return equipment_cost(person_box, helmet_box, head_region or get_head_region(person_box), "helmet")
-
-
-def vest_match_cost(person_box, vest_box):
-    return equipment_cost(person_box, vest_box, get_body_region(person_box), "vest")
-
-
-def resolve_head_region(person_box, pose_results=None):
-    return person_regions([{"bbox": person_box}], pose_results)[0]["head"]
 
 
 def assign_equipment(persons, equipment, cost_fn):

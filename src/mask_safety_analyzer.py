@@ -31,15 +31,6 @@ def calculate_iou(box1, box2):
     return inter_area / union_area
 
 
-def normalized_distance(value, center, max_dist):
-    """
-    计算一个横向距离归一化得分。
-    """
-    if max_dist <= 0:
-        return 0
-    return max(0.0, 1.0 - abs(value - center) / max_dist)
-
-
 def is_center_inside_box(center, box):
     """
     判断一个点是否在bbox内部

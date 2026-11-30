@@ -10,6 +10,8 @@ venv/
 *.pth
 *.pt
 *.ckpt
+/mobileclip_blt.ts
+/mobileclip_blt.ts.parts/
 
 # IDE
 .vscode/
@@ -20,4 +22,7 @@ venv/
 # Generated runtime and deployment artifacts
 outputs/
 .runtime/
+runs/
+weights/
+Ultralytics/
 .ipynb_checkpoints/
