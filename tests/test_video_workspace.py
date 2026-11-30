@@ -1,0 +1,260 @@
+import copy
+import json
+import tempfile
+import threading
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+import cv2
+import numpy as np
+from PIL import Image
+from src.recognition_api import RecognitionResult
+from src.site_profiles import DEFAULT_PROFILE
+from src.video_tracking import PersonTracker, TemporalEvidence, associate
+from src.video_workspace import VideoWorkspace
+
+
+def video(path, count=40):
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*'MJPG'), 10, (160, 120))
+    if not writer.isOpened():
+        raise RuntimeError('test video codec unavailable')
+    for i in range(count):
+        frame = np.full((120, 160, 3), 100, np.uint8)
+        cv2.rectangle(frame, (20+i//4, 10), (70+i//4, 110), (180, 180, 180), -1)
+        writer.write(frame)
+    writer.release()
+
+
+class API:
+    def run(self, scene, path, **kwargs):
+        return RecognitionResult(Image.open(path).convert('RGB'), 'test',
+            {'spatial_report': {'person_results': [{'person_bbox': [20, 10, 70, 110],
+                'helmet_status': 'absent', 'vest_status': 'present'}]}}, scene=scene)
+
+
+def detect(image):
+    return [{'label': 'person', 'bbox': [20, 10, 70, 110], 'score': .9}]
+
+
+class FakeTracker:
+    def __init__(self, fps):
+        pass
+
+    def update(self, detections):
+        return [{'local_id': 1, 'bbox': d['bbox'], 'score': d['score']} for d in detections]
+
+
+class VideoTests(unittest.TestCase):
+    def test_small_objects_preserve_decoded_resolution_and_api_setting(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)/'hd.avi'
+            writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*'MJPG'), 1, (1440, 900))
+            self.assertTrue(writer.isOpened())
+            writer.write(np.full((900, 1440, 3), 100, np.uint8))
+            writer.release()
+            for enabled, expected in [(False, (1280, 800)), (True, (1440, 900))]:
+                observed = []
+                class ProbeAPI(API):
+                    def run(self, scene, path, **kwargs):
+                        with Image.open(path) as image:
+                            observed.append((image.size, kwargs.get('small_objects', False)))
+                        return super().run(scene, path, **kwargs)
+                workspace = VideoWorkspace(Path(root)/str(enabled), api=ProbeAPI(),
+                    detector=detect, tracker_factory=FakeTracker)
+                try:
+                    workspace.start(path, tracking_fps=1, evidence_fps=1,
+                                    max_seconds=1, small_objects=enabled)
+                    workspace.worker.join(20)
+                    self.assertFalse(workspace.active)
+                    self.assertEqual(workspace.snapshot()['status'], 'success')
+                    self.assertEqual(observed, [(expected, enabled)])
+                    with Image.open(workspace.frame_path(original=True)) as image:
+                        self.assertEqual(image.size, expected)
+                finally:
+                    workspace.close()
+
+    def test_temporal_unknown_expiry_and_recovery(self):
+        evidence = TemporalEvidence(['helmet'])
+        for t in [0, 1, 2]:
+            evidence.observe('1:1', 'helmet', 'absent', t, f'f{t}')
+        self.assertEqual(evidence.decision('1:1')['status'], 'not_satisfied')
+        self.assertEqual(len(evidence.events), 1)
+        evidence.observe('1:1', 'helmet', 'unknown', 3, 'f3')
+        self.assertEqual(evidence.decision('1:1')['status'], 'unknown')
+        for t in [4, 5, 6]:
+            evidence.observe('1:1', 'helmet', 'present', t, f'f{t}')
+        self.assertEqual(evidence.decision('1:1')['status'], 'satisfied')
+        evidence.expire(9)
+        self.assertEqual(evidence.decision('1:1')['status'], 'unknown')
+
+    def test_sparse_observations_do_not_confirm(self):
+        e = TemporalEvidence(['helmet'])
+        for t in [0, 10, 20]:
+            e.observe('1', 'helmet', 'absent', t, 'f')
+        self.assertEqual(e.events, [])
+
+    def test_association_rejects_crossing_and_multiple_people(self):
+        tracks = [{'bbox': [0, 0, 50, 100]}, {'bbox': [2, 0, 52, 100]}]
+        self.assertEqual(associate(tracks, [{'person_bbox': [0, 0, 50, 100]}]), {})
+        self.assertEqual(len(associate(tracks[:1], [{'person_bbox': [0, 0, 50, 100]}])), 1)
+
+    def test_real_bytetrack_low_confidence_and_new_job(self):
+        a = PersonTracker(5)
+        first = a.update(detect(None))
+        low = [{**detect(None)[0], 'score': .15, 'bbox': [21, 10, 71, 110]}]
+        second = a.update(low)
+        self.assertEqual(first[0]['local_id'], second[0]['local_id'])
+        self.assertLess(second[0]['score'], .3)
+        self.assertEqual(PersonTracker(5).update([]), [])
+
+    def test_interleaved_trackers_keep_independent_ids(self):
+        a, b = PersonTracker(5), PersonTracker(5)
+        self.assertEqual(a.update(detect(None))[0]['local_id'], 1)
+        self.assertEqual(b.update(detect(None))[0]['local_id'], 1)
+        PersonTracker(5)  # Creating a different session must not reset a's counter.
+        pair = detect(None) + [{'label': 'person', 'bbox': [200, 10, 250, 110], 'score': .9}]
+        a.update(pair)
+        self.assertEqual({t['local_id'] for t in a.update(pair)}, {1, 2})
+
+    def test_scene_reset_does_not_inherit_evidence(self):
+        e = TemporalEvidence(['helmet'])
+        for t in [0, 1, 2]: e.observe('1:1', 'helmet', 'absent', t, 'f')
+        e.reset()
+        self.assertEqual(e.decision('1:1')['status'], 'unknown')
+        self.assertEqual(e.decision('2:1')['status'], 'unknown')
+        self.assertEqual(e.events[0]['end_reason'], 'scene_change')
+
+    def make_job(self, root, **kwargs):
+        path = Path(root)/'input.avi'
+        video(path)
+        c = VideoWorkspace(Path(root)/'store', api=API(), detector=detect, tracker_factory=FakeTracker)
+        profile = copy.deepcopy(DEFAULT_PROFILE)
+        profile['checks'].append('workwear')
+        c.start(path, profile, **kwargs)
+        c.worker.join(15)
+        self.assertFalse(c.active)
+        return c
+
+    def test_job_two_rates_review_save_restore_dedup(self):
+        with tempfile.TemporaryDirectory() as root:
+            c = self.make_job(root)
+            self.assertEqual(c.record['status'], 'success', c.record['error'])
+            self.assertEqual(c.record['tracking_calls'], 20)
+            self.assertEqual(len(c.record['frames']), 4)
+            self.assertEqual(len(c.record['events']), 1)
+            self.assertEqual(c.record['frames'][-1]['persons'][0]['decision']['checks']['workwear'], 'unknown')
+            self.assertEqual(c.history(), [])
+            c.review(0, '1:1', 'unknown', '需现场复核')
+            identity = c.save()
+            archive = c.export(identity)
+            restored = VideoWorkspace(Path(root)/'restored')
+            self.assertEqual(restored.import_project(archive), identity)
+            self.assertEqual(restored.import_project(archive), identity)
+            restored.load(identity)
+            self.assertEqual(restored.record['reviews'], c.record['reviews'])
+            self.assertEqual(restored.record['events'], c.record['events'])
+            self.assertEqual(restored.record['decoded_seconds'], 4.0)
+            from src.video_reports import runtime_report
+            self.assertEqual(runtime_report(restored.record), runtime_report(c.record))
+            self.assertTrue(Path(restored.frame_path()).is_file())
+            c.close(); restored.close()
+
+    def test_cancel_and_block_parallel_start(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)/'input.avi'; video(path)
+            entered, resume = threading.Event(), threading.Event()
+            def blocked(image):
+                entered.set(); resume.wait(5)
+                return detect(image)
+            c = VideoWorkspace(Path(root)/'store', API(), blocked, FakeTracker)
+            c.start(path)
+            self.assertTrue(entered.wait(5))
+            with self.assertRaises(ValueError): c.start(path)
+            c.cancel(); resume.set(); c.worker.join(10)
+            self.assertEqual(c.record['status'], 'cancelled')
+            self.assertLessEqual(c.record['tracking_calls'], 1)
+            c.close()
+
+    def test_bad_video_fails_without_old_results(self):
+        with tempfile.TemporaryDirectory() as root:
+            c = self.make_job(root)
+            path = Path(root)/'bad.avi'; path.write_bytes(b'bad')
+            c.start(path); c.worker.join(10)
+            self.assertEqual(c.record['status'], 'failed')
+            self.assertEqual(c.record['frames'], [])
+            c.close()
+
+    def test_inference_failure_preserves_completed_frames(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)/'input.avi'; video(path)
+            class FailingAPI(API):
+                calls = 0
+                def run(self, *args, **kwargs):
+                    self.calls += 1
+                    if self.calls == 4:
+                        raise RuntimeError('test inference failure')
+                    return super().run(*args, **kwargs)
+            c = VideoWorkspace(Path(root)/'store', FailingAPI(), detect, FakeTracker)
+            c.start(path); c.worker.join(15)
+            self.assertEqual(c.record['status'], 'failed')
+            self.assertEqual(len(c.record['frames']), 3)
+            identity = c.save()
+            self.assertTrue(Path(c.export(identity)).exists())
+            c.close()
+
+    def test_import_path_checksum_and_conflict(self):
+        with tempfile.TemporaryDirectory() as root:
+            c = self.make_job(root)
+            identity = c.save(); archive = c.export(identity)
+            hostile = Path(root)/'hostile.zip'
+            with zipfile.ZipFile(hostile, 'w') as z:
+                z.writestr('../outside', 'bad'); z.writestr('record.json', '{}')
+            with self.assertRaises(ValueError): c.import_project(hostile)
+            with zipfile.ZipFile(archive) as z:
+                files = {n: z.read(n) for n in z.namelist()}
+            r = json.loads(files['record.json']); r['filename'] = 'conflict.avi'
+            files['record.json'] = json.dumps(r).encode()
+            conflict = Path(root)/'conflict.zip'
+            with zipfile.ZipFile(conflict, 'w') as z:
+                for name, content in files.items(): z.writestr(name, content)
+            second = c.import_project(conflict)
+            self.assertNotEqual(second, identity)
+            self.assertEqual(c.import_project(conflict), second)
+            files[next(n for n in files if n.endswith('.png'))] = b'bad'
+            with zipfile.ZipFile(hostile, 'w') as z:
+                for name, content in files.items(): z.writestr(name, content)
+            with self.assertRaises(ValueError): c.import_project(hostile)
+            c.close()
+
+    def test_gradio_workflow(self):
+        import gradio as gr
+        from src.video_workbench import build_video_workbench
+        with gr.Blocks() as demo:
+            callbacks = build_video_workbench()
+        with tempfile.TemporaryDirectory() as root:
+            c = self.make_job(root)
+            selection, record = callbacks['refresh'](c)
+            self.assertEqual(len(selection['choices']), 4)
+            picture, people, events, person, reviews = callbacks['show'](c, 2, False)
+            self.assertTrue(Path(picture).exists())
+            self.assertEqual(len(events), 1)
+            callbacks['review'](c, 2, '1:1', 'unknown', 'review')
+            self.assertTrue(demo.config['dependencies'])
+            c.close()
+
+    def test_notebook_refresh_and_save(self):
+        from src.video_workbench import video_workbench_widgets
+        with tempfile.TemporaryDirectory() as root:
+            c = self.make_job(root)
+            with patch('src.video_workbench.VideoWorkspace', return_value=c), patch('IPython.display.display'), patch('IPython.display.clear_output'):
+                panel = video_workbench_widgets()
+                panel.controls['refresh'].click()
+                self.assertEqual(panel.controls['frame'].value, 0)
+                panel.controls['save'].click()
+                self.assertEqual(len(c.history()), 1)
+            c.close()
+
+
+if __name__ == '__main__':
+    unittest.main()

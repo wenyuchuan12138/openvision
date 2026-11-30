@@ -50,7 +50,7 @@ class GroundingDINODetector:
         self.model = AutoModelForZeroShotObjectDetection.from_pretrained(model_id).to(self.device)
 
     # predict接收图片路径，你想检测的内容，检测框置信度阈值，文本匹配阈值
-    def predict(self, image_path, text_prompt, threshold = 0.30, text_threshold = 0.25):
+    def predict(self, image_path, text_prompt, threshold = 0.30, text_threshold = 0.25, small_objects=None):
         """
         对单张图片进行开放词汇目标检测。
 
@@ -68,6 +68,20 @@ class GroundingDINODetector:
         # 从image_path读取图片，转换成RGB三通道格式
         with Image.open(image_path) as source:
             image = ImageOps.exif_transpose(source).convert("RGB")
+        if small_objects is None:
+            from src.execution_context import SMALL_OBJECTS
+            small_objects = SMALL_OBJECTS.get()
+        if small_objects:
+            from src.sliced_detection import sliced_predict, resolve_prompt_label
+            def detect_crop(crop):
+                return [{**item, 'label': resolve_prompt_label(item['label'], text_prompt)}
+                        for item in self.predict_image(crop, text_prompt, threshold, text_threshold)]
+            found = sliced_predict(image, detect_crop)
+        else:
+            found = self.predict_image(image, text_prompt, threshold, text_threshold)
+        return found, image
+
+    def predict_image(self, image, text_prompt, threshold=.30, text_threshold=.25):
         
         # 处理图片和文本，转成PyTorch张量
         inputs = self.processor(
@@ -137,6 +151,6 @@ class GroundingDINODetector:
             #     "bbox": [50.5, 30.2, 200.3, 150.8]
             # }
 
-        return detections, image
+        return detections
 
 

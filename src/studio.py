@@ -1,0 +1,254 @@
+"""One media inbox and one result selection for both workbench services."""
+import copy
+import threading
+import zipfile
+from pathlib import Path
+from src.image_workbench import ImageWorkbench
+from src.image_workspace import STATUS_TEXT
+from src.site_profiles import DEFAULT_PROFILE, validate_profile
+from src.video_workspace import VideoWorkspace
+from src.video_presenter import frame_details, status as video_status
+
+VIDEO_SUFFIXES = {'.mp4', '.avi', '.mov', '.mkv', '.webm'}
+
+
+class Studio:
+    def __init__(self, root=None, api=None):
+        self.images = ImageWorkbench(Path(root)/'images' if root else None, api)
+        self.video = VideoWorkspace(Path(root)/'video' if root else None, api)
+        self.kind = 'image'
+        self.paths = []
+        self.selected = None
+        self.selected_track = None
+        self.worker = None
+        self.profile = copy.deepcopy(DEFAULT_PROFILE)
+        self.error = ''
+        self.lock = threading.RLock()
+
+    def __deepcopy__(self, memo):
+        return Studio()
+
+    @property
+    def active(self):
+        return bool(self.worker and self.worker.is_alive()) or self.video.active
+
+    def close(self):
+        self.cancel()
+        self.images.close()
+        self.video.close()
+
+    def cancel(self):
+        self.images.workspace.cancel()
+        self.video.cancel()
+
+    def upload(self, paths):
+        if self.active:
+            raise ValueError('请先停止当前任务，再更换素材。')
+        paths = [str(p) for p in (paths or [])]
+        videos = [p for p in paths if Path(p).suffix.lower() in VIDEO_SUFFIXES]
+        if videos and len(paths) != 1:
+            raise ValueError('一次可上传多张图片，或一个视频；请分开处理。')
+        if len(paths) > 20 or sum(Path(p).stat().st_size for p in paths) > 200*1024**2:
+            raise ValueError('最多 20 张图片或一个视频，总大小不超过 200 MB。')
+        self.paths, self.selected, self.error = paths, None, ''
+        self.selected_track = None
+        self.kind = 'video' if videos else 'image'
+        self.images.ids = []
+        # Uploaded media is distinct from the previous video's completed result.
+        self.video.record = None
+        return self.kind
+
+    def start(self, scene, query, profile, fps=5, evidence_fps=1, seconds=120, small_objects=False):
+        with self.lock:
+            if self.active:
+                raise ValueError('任务正在执行，请等待或停止。')
+            if not self.paths:
+                raise ValueError('先将图片或视频拖入左侧素材区。')
+            self.profile = validate_profile(profile)
+            self.error = ''
+            self.selected = None
+            self.selected_track = None
+            if self.kind == 'video':
+                self.video.start(self.paths[0], self.profile, fps, evidence_fps, seconds, small_objects=small_objects)
+            else:
+                self.images.enqueue([(Path(p).name, Path(p).read_bytes()) for p in self.paths], scene, query, self.profile, small_objects=small_objects)
+                self._images_run()
+
+    def _images_run(self, retry=False):
+        def work():
+            try:
+                for _ in self.images.workspace.execute(self.images.ids, retry=retry):
+                    pass
+            except Exception as error:
+                self.error = str(error)
+        self.worker = threading.Thread(target=work, daemon=True)
+        self.worker.start()
+
+    def retry(self):
+        if self.active or self.kind != 'image':
+            raise ValueError('重试用于已结束的图片批次；视频可重新开始。')
+        self._images_run(retry=True)
+
+    def follow(self, query, profile=None):
+        if self.active or self.kind != 'image' or not self.selected:
+            raise ValueError('先选择一张完成的通用识别图片。')
+        self.images.ids = self.images.workspace.followup(self.selected, query, profile or self.profile)
+        self.selected = None
+        self._images_run()
+
+    def change_scene(self, scene):
+        if not self.active and self.kind == 'image' and self.selected:
+            task = self.images.workspace.tasks[self.selected]
+            if task['scene'] != scene:
+                self.images.ids = []
+                self.selected = None
+                return True
+        return False
+
+    def choices(self):
+        if self.kind == 'image':
+            return self.images.choices()
+        r = self.video.snapshot()
+        return [(f'{f["time"]:.2f} 秒 · 关键帧 {i+1}', str(i)) for i, f in enumerate((r or {}).get('frames', []))]
+
+    def select(self, value):
+        available = [i for _, i in self.choices()]
+        chosen = value if value in available else available[0] if available else None
+        if chosen != self.selected:
+            self.selected_track = None
+        self.selected = chosen
+        return self.selected
+
+    def move(self, offset):
+        self.selected_track = None
+        choices = [v for _, v in self.choices()]
+        if not choices:
+            self.selected = None
+        else:
+            index = choices.index(self.selected) if self.selected in choices else 0
+            self.selected = choices[min(max(index+offset, 0), len(choices)-1)]
+        return self.selected
+
+    def progress(self):
+        if self.error:
+            return self.error
+        if self.kind == 'video':
+            return video_status(self.video)
+        if self.images.ids:
+            return ('正在识别 · ' if self.active else '处理结束 · ')+self.images.summary()
+        return f'已选 {len(self.paths)} 张图片 · 点击开始识别' if self.paths else '拖入图片或视频，即可开始'
+
+    def result(self, view='result'):
+        """picture, summary, human evidence, editable boxes/people, tracks, raw."""
+        if self.selected is None:
+            return None, '结果将在这里显示', [], [], [], [], None
+        if self.kind == 'video':
+            r = self.video.snapshot()
+            index = int(self.selected)
+            rows, events, tracks = frame_details(self.video, index)
+            summary = f"{r['frames'][index]['time']:.2f} 秒 · {len(rows)} 名人员 · {len(events)} 个疑似事件"
+            picture = self.video.frame_path(index, view == 'original')
+            if view == 'review':
+                from PIL import Image, ImageDraw
+                latest = {v['track_id']: v for v in r['reviews'] if v['frame_index'] == index}
+                picture = Image.open(self.video.frame_path(index, True)).convert('RGB')
+                draw = ImageDraw.Draw(picture)
+                for person in r['frames'][index]['persons']:
+                    review = latest.get(person['track_id'])
+                    decision = review['decision'] if review else person['decision']['status']
+                    color = {'unknown':'orange','satisfied':'lime','not_satisfied':'red'}[decision]
+                    draw.rectangle(person['bbox'], outline=color, width=3)
+                    draw.text(person['bbox'][:2], 'T'+person['track_id']+(' R' if review else ''), fill=color)
+                summary += f' · 本帧 {len(latest)} 人已有人工复核（R）'
+            return picture, summary, rows, [], [], tracks, r
+        task, boxes, persons = self.images.details(self.selected)
+        r = task.get('result') or {}
+        rows = [[str(o['object_id']), o['label'], STATUS_TEXT[o['status']], str(o['source']),
+                 '详细模型依据见完整记录'] for o in r.get('objects', [])]
+        for p in r.get('persons', []):
+            from src.video_presenter import OBSERVED
+            rows.append(['P'+str(p['person_id']), '人员穿戴', '逐项检查', '装备关联',
+                         '；'.join(name+'：'+OBSERVED.get(p.get(key+'_status'), '证据不足') for key, name in [('helmet', '安全帽'), ('vest', '背心')])])
+        summary = task.get('error') or r.get('message', '')
+        if r.get('decision'):
+            summary = STATUS_TEXT[r['decision']['status']]+' · '+summary
+        if task['reviews'] and task['reviews'][-1].get('decision'):
+            summary = '人工复核：'+STATUS_TEXT[task['reviews'][-1]['decision']['status']]+'\n'+summary
+        picture = None if task.get('input_error') else self.images.workspace.render(self.selected, view)
+        return picture, summary, rows, boxes, persons, [], task
+
+    def review(self, boxes, persons, track, verdict, note):
+        if self.active or self.selected is None:
+            raise ValueError('请先等待任务结束并选择结果。')
+        if self.kind == 'video':
+            self.video.review(int(self.selected), track, verdict, note)
+        else:
+            self.images.review(self.selected, boxes, persons, note)
+        return '复核已记录，请点击保存结果。'
+
+    def save(self, all_images=False):
+        if self.active or self.selected is None:
+            raise ValueError('请等待任务结束并选择结果。')
+        if self.kind == 'video':
+            return 'v:'+self.video.save()
+        ids = self.images.ids if all_images else [self.selected]
+        saved = [self.images.store.save(self.images.workspace, i) for i in ids if self.images.workspace.tasks[i]['status'] == 'success']
+        if not saved:
+            raise ValueError('没有可保存的成功结果。')
+        return 'i:'+saved[0]
+
+    def history(self):
+        return [('图片 · '+name, 'i:'+key) for name, key in self.images.history()] + [('视频 · '+name, 'v:'+key) for name, key in self.video.history()]
+
+    def event_panel(self, rich=False):
+        from src.video_reports import event_rows, event_choices, report_text, report_html
+        record = self.video.snapshot() if self.kind == 'video' else None
+        return event_rows(record), event_choices(record), (report_html(record) if rich else report_text(record))
+
+    def open_event(self, identity):
+        from src.video_reports import event_target
+        if self.kind != 'video':
+            raise ValueError('事件定位仅用于视频任务。')
+        selected, track = event_target(self.video.snapshot(), identity)
+        self.selected = selected
+        self.selected_track = track
+        return selected, track
+
+    def export_report(self):
+        import json
+        from src.video_reports import runtime_report, event_rows, EVENT_HEADERS
+        if self.kind != 'video' or not self.video.record or self.active:
+            raise ValueError('请先完成或停止视频任务，再下载报告。')
+        record = self.video.snapshot()
+        report = runtime_report(record)
+        report['event_headers'] = EVENT_HEADERS
+        report['event_rows'] = event_rows(record)
+        path = self.video.directory / ('report_' + record['id'] + '.json')
+        path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+        return str(path)
+
+    def open(self, key):
+        if self.active:
+            raise ValueError('请先停止当前任务。')
+        if not key:
+            raise ValueError('请选择历史记录。')
+        self.paths = []
+        self.selected_track = None
+        if key.startswith('i:'):
+            self.kind = 'image'
+            self.selected = self.images.open_history(key[2:])
+            self.profile = copy.deepcopy(self.images.workspace.tasks[self.selected]['profile'])
+        else:
+            self.kind = 'video'
+            self.video.load(key[2:])
+            self.profile = copy.deepcopy(self.video.record['profile'])
+            self.select(None)
+
+    def export(self, key=None):
+        key = key or self.save()
+        return self.images.export([key[2:]]) if key.startswith('i:') else self.video.export(key[2:])
+
+    def restore(self, path):
+        with zipfile.ZipFile(path) as z:
+            video = 'record.json' in z.namelist()
+        return self.video.import_project(path) if video else self.images.store.import_zip(path)

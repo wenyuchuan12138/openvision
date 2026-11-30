@@ -1,0 +1,117 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from PIL import Image
+from src.studio import Studio
+from src.site_profiles import DEFAULT_PROFILE
+from src.recognition_api import RecognitionResult
+
+
+class API:
+    def run(self, scene, image, query='', state=None, *args, **kwargs):
+        return RecognitionResult(Image.open(image).convert('RGB'),'识别完成',
+            {'objects':[{'object_id':1,'label':'cat','bbox':[2,2,20,20]}]}, scene=scene)
+
+
+class StudioTests(unittest.TestCase):
+    def create(self, directory):
+        image=Path(directory)/'cat.png';Image.new('RGB',(32,32),'white').save(image)
+        c=Studio(Path(directory)/'store',API())
+        c.upload([image]);c.start('general','cat',DEFAULT_PROFILE);c.worker.join(10);c.select(None)
+        self.assertEqual(c.images.workspace.tasks[c.selected]['status'],'success',c.images.workspace.tasks[c.selected]['error'])
+        return c,image
+
+    def test_single_inbox_save_history_restore(self):
+        with tempfile.TemporaryDirectory() as directory:
+            c,image=self.create(directory)
+            self.assertFalse(c.active)
+            self.assertEqual(c.result()[0].size,(32,32))
+            key=c.save();archive=c.export(key)
+            c.upload([image]);self.assertIsNone(c.selected);self.assertIsNone(c.result()[0])
+            c.open(key);self.assertEqual(c.kind,'image');self.assertIsNotNone(c.result()[0])
+            other=Studio(Path(directory)/'other',API());other.restore(archive)
+            self.assertEqual(len(other.history()),1)
+            c.close();other.close()
+
+    def test_auto_video_and_mixed_rejection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            c,image=self.create(directory)
+            video=Path(directory)/'a.mp4';video.write_bytes(b'test')
+            with self.assertRaises(ValueError): c.upload([image,video])
+            c.upload([video]);self.assertEqual(c.kind,'video');self.assertEqual(c.choices(),[])
+            self.assertIsNone(c.result()[0]);c.close()
+
+    def test_video_review_renders_latest_decision_without_changing_model(self):
+        with tempfile.TemporaryDirectory() as directory:
+            c,image=self.create(directory)
+            c.kind='video';c.selected='0'
+            record={'frames':[{'time':0,'persons':[{'track_id':'1:1','bbox':[2,2,20,20],
+                    'decision':{'status':'unknown'}}]}],
+                    'reviews':[{'frame_index':0,'track_id':'1:1','decision':'not_satisfied'},
+                               {'frame_index':0,'track_id':'1:1','decision':'satisfied'}]}
+            with patch.object(c.video,'snapshot',return_value=record), \
+                 patch.object(c.video,'frame_path',return_value=str(image)), \
+                 patch('src.studio.frame_details',return_value=([[]],[],['1:1'])):
+                pic,summary,*_=c.result('review')
+                self.assertEqual(pic.getpixel((2,2)),(0,255,0))
+                self.assertIn('1 人已有人工复核',summary)
+                self.assertEqual(record['frames'][0]['persons'][0]['decision']['status'],'unknown')
+                self.assertEqual(c.result('original')[0],str(image))
+            c.close()
+
+    def test_switch_scene_does_not_relabel_old_result(self):
+        with tempfile.TemporaryDirectory() as directory:
+            c,image=self.create(directory)
+            self.assertTrue(c.change_scene('construction'))
+            self.assertIsNone(c.selected)
+            self.assertIsNone(c.result()[0])
+            self.assertEqual(c.paths,[str(image)])
+            c.close()
+
+    def test_notebook_upload_run_auto_selection(self):
+        import time
+        from datetime import datetime,timezone
+        from src.studio_widgets import studio_widgets
+        with tempfile.TemporaryDirectory() as directory:
+            c=Studio(Path(directory)/'store',API())
+            image=Path(directory)/'cat.png';Image.new('RGB',(32,32)).save(image)
+            with patch('src.studio_widgets.Studio',return_value=c),patch('IPython.display.display'),patch('IPython.display.clear_output'):
+                panel=studio_widgets();controls=panel.controls
+                controls['upload'].value=({'name':'cat.png','type':'image/png','size':image.stat().st_size,
+                    'content':memoryview(image.read_bytes()),'last_modified':datetime.now(timezone.utc)},)
+                controls['run'].click()
+                deadline=time.monotonic()+5
+                while (c.active or controls['selected'].value is None) and time.monotonic()<deadline: time.sleep(.02)
+                self.assertIsNotNone(controls['selected'].value,controls['message'].value)
+                self.assertEqual(c.images.workspace.tasks[c.selected]['filename'],'cat.png')
+            c.close()
+
+    def test_poll_does_not_overwrite_idle_review(self):
+        import gradio as gr
+        from src.studio_web import build_studio
+        with gr.Blocks() as demo: callbacks=build_studio()
+        with tempfile.TemporaryDirectory() as directory:
+            c,image=self.create(directory)
+            first=callbacks['poll'](c,'','result')
+            self.assertIsNotNone(first[5])
+            second=callbacks['poll'](c,first[2],'result')
+            self.assertEqual(second[5],gr.skip())
+            self.assertEqual(len(second),14)
+            self.assertTrue(demo.config['dependencies']);c.close()
+
+    def test_notebook_one_upload_and_result_tabs(self):
+        from src.studio_widgets import studio_widgets
+        with tempfile.TemporaryDirectory() as directory:
+            c,image=self.create(directory)
+            with patch('src.studio_widgets.Studio',return_value=c),patch('IPython.display.display'),patch('IPython.display.clear_output'):
+                panel=studio_widgets();controls=panel.controls
+                controls['refresh']()
+                self.assertEqual(controls['selected'].value,c.selected)
+                self.assertEqual(len(controls['tabs'].children),5)
+                self.assertEqual(controls['tabs'].get_title(2),'参数与配置')
+                controls['save'].click();self.assertEqual(len(c.history()),1)
+            c.close()
+
+
+if __name__=='__main__': unittest.main()

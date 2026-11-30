@@ -10,8 +10,10 @@ from PIL import Image, ImageOps
 class NotebookSession:
     def __init__(self, backend=None):
         if backend is None:
-            import app as backend
+            from src import recognition_service as backend
         self.backend = backend
+        from src.recognition_api import RecognitionAPI
+        self.api = RecognitionAPI(backend)
         self._temporary = tempfile.TemporaryDirectory(prefix="openvision-notebook-")
         self.directory = Path(self._temporary.name)
         self.image_path = None
@@ -39,18 +41,12 @@ class NotebookSession:
         if mode != self.mode:
             self.state = {}
             self.mode = mode
-        if mode == "通用图片理解":
-            picture, messages, details, self.state = self.backend.general_submit(
-                self.image_path, query, threshold, text_threshold, self.state)
-            message = messages[-1]["content"]
-        elif mode == "工地安全检测":
-            picture, _, message, detections = self.backend.construction_submit(
-                self.image_path, threshold, text_threshold, "仅目标检测", use_ppe)
-            details = {"detections": detections}
-        else:
-            raise ValueError("未知模式。")
+        scene = self.api.resolve_scene(mode)
+        result = self.api.run(scene, self.image_path, query, self.state, threshold, text_threshold, use_ppe)
+        self.state = result.state
+        picture, message, details = result.picture, result.message, result.details
         self.last_result = {"picture": picture, "message": message, "details": details,
-                            "query": query, "mode": mode}
+                            "query": query, "mode": mode, "schema_version": result.schema_version, "scene": result.scene}
         return self.last_result
 
     def export(self):
@@ -67,6 +63,12 @@ class NotebookSession:
         return path
 
     def close(self):
+        if hasattr(self, 'studio'):
+            self.studio.close()
+        if hasattr(self, 'video_workbench'):
+            self.video_workbench.close()
+        if hasattr(self, 'image_workbench'):
+            self.image_workbench.close()
         self._temporary.cleanup()
 
 
@@ -75,7 +77,7 @@ def show_notebook_ui():
     from IPython.display import display, clear_output
     session = NotebookSession()
     upload = widgets.FileUpload(accept="image/*", multiple=False, description="上传图片")
-    mode = widgets.Dropdown(options=["通用图片理解", "工地安全检测"], description="功能")
+    mode = widgets.Dropdown(options=[(s.title, s.key) for s in session.api.available_scenes()], description="功能")
     query = widgets.Textarea(value="框出所有人", description="指令", placeholder="框出红色杯子 / 只保留左边的 / 有几个")
     button = widgets.Button(description="识别 / 追问", button_style="primary")
     download = widgets.Button(description="下载本次结果")
@@ -122,6 +124,28 @@ def show_notebook_ui():
     upload.observe(uploaded, names="value")
     button.on_click(submitted)
     download.on_click(exported)
-    display(widgets.VBox([widgets.HTML("<b>OpenVision：通用图片理解 / 工地特色检测</b>"),
-                          upload, mode, query, widgets.HBox([button, download]), output]))
+    from src.template_widgets import template_widgets
+    templates = template_widgets(session, upload, button)
+    from src.workbench_widgets import workbench_widgets
+    workbench = workbench_widgets(session, upload, button)
+    from src.image_workbench_widgets import image_workbench_widgets
+    image_workspace = image_workbench_widgets(api=session.api)
+    from src.video_workbench import video_workbench_widgets
+    video_workspace = video_workbench_widgets(api=session.api)
+    session.video_workbench = video_workspace.controller
+    legacy = widgets.Accordion(children=[widgets.VBox([upload, mode, query, widgets.HBox([button, download]), output, templates, workbench])])
+    legacy.set_title(0, '高级与兼容工具：旧入口、模板、规则验收和视频')
+    legacy.selected_index = None
+    session.image_workbench = image_workspace.controller
+    from src.studio_widgets import studio_widgets
+    studio = studio_widgets(api=session.api)
+    session.studio = studio.controller
+    tools = widgets.Tab(children=[image_workspace, video_workspace, legacy],
+                        layout=widgets.Layout(height='700px', overflow='auto'))
+    for index, title in enumerate(('完整图片工具', '完整视频工具', '模板与兼容入口')):
+        tools.set_title(index, title)
+    navigation = widgets.Tab(children=[studio, tools])
+    navigation.set_title(0, '识别工作台')
+    navigation.set_title(1, '专业工具')
+    display(navigation)
     return session

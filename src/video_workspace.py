@@ -1,0 +1,371 @@
+"""Bounded video jobs: two-rate inference, reviewable evidence and explicit persistence."""
+import copy
+import hashlib
+import json
+import math
+import shutil
+import tempfile
+import threading
+import time
+import zipfile
+from pathlib import Path
+from uuid import uuid4
+import cv2
+import numpy as np
+from PIL import Image, ImageDraw
+from src.execution_context import MODEL_LOCK, OUTPUT_ROOT
+from src.image_workspace import now
+from src.run_manifest import run_manifest
+from src.site_profiles import DEFAULT_PROFILE, validate_profile
+from src.video_tracking import PersonTracker, TemporalEvidence, associate
+from src.workspace_store import encoded, identifier, STORE_LOCK
+
+TEXT = {'unknown': '待复核', 'satisfied': '符合', 'not_satisfied': '不符合'}
+
+
+class VideoWorkspace:
+    def __init__(self, root=None, api=None, detector=None, tracker_factory=None):
+        self.root = Path(root or Path(__file__).resolve().parents[1]/'.runtime/video_workbench')
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.temp = tempfile.TemporaryDirectory(prefix='openvision-video-')
+        self.directory = Path(self.temp.name)
+        self.api, self.detector = api, detector
+        self.tracker_factory = tracker_factory or PersonTracker
+        self.record = None
+        self.stop = threading.Event()
+        self.guard = threading.RLock()
+        self.worker = None
+
+    def __deepcopy__(self, memo):
+        return VideoWorkspace(self.root)
+
+    @property
+    def active(self):
+        return self.worker is not None and self.worker.is_alive()
+
+    def cancel(self):
+        self.stop.set()
+
+    def close(self):
+        self.cancel()
+        if not self.active:
+            self.temp.cleanup()
+
+    def start(self, path, profile=None, tracking_fps=5, evidence_fps=1, max_seconds=120, small_objects=False):
+        with self.guard:
+            if self.active:
+                raise ValueError('已有视频正在处理，请等待或停止。')
+            profile = validate_profile(profile or DEFAULT_PROFILE)
+            if type(small_objects) is not bool:
+                raise ValueError('小目标增强开关应为布尔值。')
+            values = [float(tracking_fps), float(evidence_fps), float(max_seconds)]
+            if not all(math.isfinite(v) for v in values) or not 1 <= values[0] <= 10 or not .2 <= values[1] <= 2 or values[1] > values[0] or not 1 <= values[2] <= 300:
+                raise ValueError('跟踪 1～10 帧/秒，检查 0.2～2 次/秒且不高于跟踪，时长 1～300 秒。')
+            path = Path(path)
+            if not path.is_file() or path.stat().st_size > 200*1024**2:
+                raise ValueError('视频必须存在且不超过 200 MB。')
+            identity = uuid4().hex
+            jobdir = self.directory/identity
+            jobdir.mkdir()
+            source = jobdir/('source'+path.suffix)
+            shutil.copyfile(path, source)
+            self.stop.clear()
+            self.record = {'schema_version': 1, 'id': identity, 'created_at': now(), 'filename': path.name,
+                'source_sha256': hashlib.sha256(source.read_bytes()).hexdigest(), 'profile': profile,
+                'status': 'queued', 'error': None, 'frames': [], 'events': [], 'reviews': [],
+                'settings': {'tracking_fps': values[0], 'evidence_fps': values[1], 'max_seconds': values[2],
+                             'small_objects': small_objects,
+                             'enter_seconds': 2., 'clear_seconds': 1., 'minimum_observations': 3,
+                             'evidence_ttl_seconds': max(2., 1.5/values[1])},
+                'progress': 0., 'processed_seconds': 0., 'decoded_seconds': 0., 'manifest': {}, 'scene_changes': 0,
+                'note': '轨迹编号不代表身份。事件仅覆盖有效观察；工作服款式未支持。项目包含关键帧，不包含原视频。'}
+            self.worker = threading.Thread(target=self._run, args=(source, jobdir), daemon=True)
+            self.worker.start()
+        return identity
+
+    def snapshot(self):
+        with self.guard:
+            return copy.deepcopy(self.record)
+
+    def _detect(self, image):
+        if self.detector:
+            return self.detector(image)
+        from src.model_providers import get_yolo_detector
+        # Retain low confidence boxes for association, never for compliance.
+        return get_yolo_detector().predict(image, conf=.1)
+
+    def _run(self, source, jobdir):
+        started = time.monotonic()
+        cap = cv2.VideoCapture(str(source))
+        r = self.record
+        evidence = None
+        calls = 0
+        try:
+            r['status'] = 'running'
+            fps, count = cap.get(cv2.CAP_PROP_FPS), cap.get(cv2.CAP_PROP_FRAME_COUNT)
+            width, height = cap.get(cv2.CAP_PROP_FRAME_WIDTH), cap.get(cv2.CAP_PROP_FRAME_HEIGHT)
+            if not cap.isOpened() or not all(math.isfinite(v) and v > 0 for v in (fps, count, width, height)) or width*height > 25_000_000:
+                raise ValueError('无法读取视频或画面超过 2500 万像素。')
+            settings = r['settings']
+            stride = max(1, round(fps/settings['tracking_fps']))
+            actual_fps = fps/stride
+            r['duration_seconds'] = count/fps
+            r['actual_tracking_fps'] = actual_fps
+            r['covered_limit_seconds'] = min(count/fps, settings['max_seconds'])
+            evidence = TemporalEvidence(r['profile']['checks'], ttl=settings['evidence_ttl_seconds'])
+            tracker = self.tracker_factory(actual_fps)
+            epoch, previous, next_check = 1, None, 0.
+            stored_bytes = 0
+            if self.api is None:
+                from src.recognition_api import RecognitionAPI
+                self.api = RecognitionAPI()
+            r['manifest'] = run_manifest()
+            r['manifest'].update(threshold=r['profile']['threshold'], text_threshold=r['profile']['text_threshold'],
+                                 tracker='ByteTrack', note='阈值为本任务配置快照；源代码摘要用于区分版本。')
+            limit = min(int(count), math.ceil(settings['max_seconds']*fps))
+            for index in range(limit):
+                if self.stop.is_set():
+                    break
+                ok, frame = cap.read()
+                if not ok:
+                    raise ValueError(f'视频在 {index/fps:.2f} 秒解码失败；已完成结果仍可保存。')
+                r['decoded_seconds'] = (index+1)/fps
+                if index % stride:
+                    continue
+                timestamp = index/fps
+                image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+                if not r['settings'].get('small_objects', False):
+                    image.thumbnail((1280, 1280))
+                small = np.asarray(image.resize((32, 32)), dtype=np.float32)/255
+                # Conservative hard-cut heuristic; this is not a learned shot detector.
+                if previous is not None and float(np.mean(np.abs(small-previous))) > .35:
+                    evidence.reset()
+                    tracker = self.tracker_factory(actual_fps)
+                    epoch += 1
+                    r['scene_changes'] += 1
+                previous = small
+                with MODEL_LOCK:
+                    if self.stop.is_set():
+                        break
+                    tracked = tracker.update(self._detect(image))
+                    calls += 1
+                if self.stop.is_set():
+                    break
+                for track in tracked:
+                    track['track_id'] = f'{epoch}:{track["local_id"]}'
+                evidence.expire(timestamp)
+                if timestamp + 1e-6 >= next_check:
+                    next_check = timestamp + 1/settings['evidence_fps']
+                    filename = f'frame_{len(r["frames"]):05d}.png'
+                    image.save(jobdir/'input.png')
+                    profile = r['profile']
+                    token = OUTPUT_ROOT.set(str(jobdir/'intermediate'))
+                    try:
+                        result = self.api.run('construction', str(jobdir/'input.png'), state={},
+                            threshold=profile['threshold'], text_threshold=profile['text_threshold'], use_ppe=profile['use_ppe'],
+                            **({'small_objects': True} if r['settings'].get('small_objects', False) else {}))
+                    finally:
+                        OUTPUT_ROOT.reset(token)
+                    persons = (result.details.get('spatial_report') or {}).get('person_results', [])
+                    matches = associate(tracked, persons)
+                    rows = []
+                    for i, track in enumerate(tracked):
+                        person = matches.get(i, {})
+                        reliable = track['score'] >= .3 and track['bbox'][3]-track['bbox'][1] >= 64
+                        for kind in profile['checks']:
+                            status = person.get(kind+'_status', 'unknown') if reliable and kind != 'workwear' else 'unknown'
+                            evidence.observe(track['track_id'], kind, status, timestamp, filename)
+                        rows.append({**track, 'decision': evidence.decision(track['track_id']),
+                                     'evidence': copy.deepcopy(person), 'association_reliable': bool(person) and reliable})
+                    canvas = image.copy()
+                    draw = ImageDraw.Draw(canvas)
+                    for row in rows:
+                        color = {'unknown': 'orange', 'satisfied': 'lime', 'not_satisfied': 'red'}[row['decision']['status']]
+                        draw.rectangle(row['bbox'], outline=color, width=3)
+                        draw.text(row['bbox'][:2], 'T'+row['track_id'], fill=color, stroke_width=1, stroke_fill='black')
+                    canvas.save(jobdir/filename)
+                    original = filename.replace('frame_', 'original_')
+                    image.save(jobdir/original)
+                    stored_bytes += (jobdir/filename).stat().st_size + (jobdir/original).stat().st_size
+                    if stored_bytes > 400*1024**2:
+                        raise ValueError('关键帧已达 400 MB 限制，请缩短视频或降低检查频率。')
+                    with self.guard:
+                        r['frames'].append({'time': timestamp, 'image': filename, 'original': original,
+                            'persons': rows, 'raw_result': result.report()})
+                        r['events'] = copy.deepcopy(evidence.events)
+                with self.guard:
+                    r['processed_seconds'] = timestamp
+                    r['progress'] = (index+1)/limit
+            r['status'] = 'cancelled' if self.stop.is_set() else 'success'
+            if r['status'] == 'success':
+                r['progress'] = 1.
+        except Exception as error:
+            r.update(status='failed', error=f'{type(error).__name__}: {error}')
+        finally:
+            cap.release()
+            if evidence:
+                evidence.reset('task_ended')
+                saved_frames = {f['image'] for f in r['frames']}
+                last_saved_time = r['frames'][-1]['time'] if r['frames'] else -1
+                events = copy.deepcopy(evidence.events)
+                for event in events:
+                    event['keyframes'] = [n for n in event['keyframes'] if n in saved_frames]
+                    event['last_observed'] = min(event['last_observed'], last_saved_time)
+                r['events'] = [e for e in events if e['keyframes'] and e['confirmed_at'] <= last_saved_time]
+            r['elapsed_seconds'] = time.monotonic()-started
+            r['tracking_calls'] = calls
+            r['processing_fps'] = calls/max(r['elapsed_seconds'], .001)
+            import sys
+            torch = sys.modules.get('torch')
+            r['process_cuda_peak_allocated_mb'] = (torch.cuda.max_memory_allocated()/1024**2
+                if torch and torch.cuda.is_available() else None)
+            # No credentials, model weights or intermediate inference directories enter exports.
+
+    def frame_path(self, index=0, original=False):
+        r = self.snapshot()
+        if not r or not r['frames']:
+            return None
+        row = r['frames'][min(max(int(index), 0), len(r['frames'])-1)]
+        return str(self.directory/r['id']/row['original' if original else 'image'])
+
+    def review(self, frame_index, track_id, decision, note):
+        if self.active or not self.record:
+            raise ValueError('请先完成或停止任务。')
+        if decision not in TEXT or not isinstance(note, str) or not note.strip() or len(note) > 2000:
+            raise ValueError('请选择有效结论并填写 1～2000 字复核说明。')
+        r = self.record
+        index = int(frame_index)
+        if not 0 <= index < len(r['frames']) or track_id not in [p['track_id'] for p in r['frames'][index]['persons']]:
+            raise ValueError('所选关键帧中没有该人员编号。')
+        r['reviews'].append({'version': len(r['reviews'])+1, 'created_at': now(), 'frame_index': index,
+                             'track_id': track_id, 'decision': decision, 'note': note.strip()})
+
+    def _files(self, record):
+        return {name for f in record['frames'] for name in (f['image'], f['original'])}
+
+    def save(self):
+        if self.active or not self.record or not self.record['frames']:
+            raise ValueError('请先完成或停止任务，且至少有一张关键帧。')
+        r = copy.deepcopy(self.record)
+        source = self.directory/r['id']
+        files = {n: (source/n).read_bytes() for n in self._files(r)}
+        r['files_sha256'] = {n: hashlib.sha256(b).hexdigest() for n, b in files.items()}
+        self._validate(r, files)
+        if len(encoded(r)) > 32*1024**2 or sum(map(len, files.values())) > 400*1024**2:
+            raise ValueError('记录或关键帧过大，请缩短分析时长。')
+        self._write(r, files)
+        return r['id']
+
+    def _write(self, record, files):
+        with STORE_LOCK:
+            target = self.root/identifier(record['id'])
+            target.mkdir(exist_ok=True)
+            for name, content in files.items():
+                (target/name).write_bytes(content)
+            temp = target/(uuid4().hex+'.tmp')
+            temp.write_bytes(encoded(record))
+            temp.replace(target/'record.json')
+
+    def history(self):
+        return [(json.loads(p.read_text(encoding='utf-8'))['filename']+' · '+p.parent.name[:8], p.parent.name)
+                for p in sorted(self.root.glob('*/record.json'))]
+
+    def load(self, identity):
+        if self.active:
+            raise ValueError('请先停止当前视频。')
+        if not identity:
+            raise ValueError('请先在历史列表中选择一个任务。')
+        path = self.root/identifier(identity)
+        record = json.loads((path/'record.json').read_text(encoding='utf-8'))
+        files = {n: (path/n).read_bytes() for n in self._files(record)}
+        self._validate(record, files)
+        target = self.directory/record['id']
+        target.mkdir(exist_ok=True)
+        for name, content in files.items():
+            (target/name).write_bytes(content)
+        self.record = record
+
+    def export(self, identity):
+        if not identity:
+            raise ValueError('请先选择已保存的历史任务。')
+        path = self.root/identifier(identity)
+        record = json.loads((path/'record.json').read_text(encoding='utf-8'))
+        names = self._files(record) | {'record.json'}
+        if sum((path/n).stat().st_size for n in names) > 512*1024**2:
+            raise ValueError('项目超过 512 MB，请缩短视频任务。')
+        output = self.directory/(uuid4().hex+'.zip')
+        with zipfile.ZipFile(output, 'w', zipfile.ZIP_DEFLATED) as z:
+            for name in sorted(names):
+                z.write(path/name, name)
+        return str(output)
+
+    def import_project(self, path):
+        if Path(path).stat().st_size > 512*1024**2:
+            raise ValueError('项目包超过 512 MB。')
+        with zipfile.ZipFile(path) as z:
+            infos = z.infolist()
+            names = [i.filename for i in infos]
+            if len(names) > 1201 or len(set(names)) != len(names) or sum(i.file_size for i in infos) > 512*1024**2 or any(i.file_size > 32*1024**2 for i in infos) or 'record.json' not in names:
+                raise ValueError('项目包大小、文件数量或结构无效。')
+            import re
+            if any(n != 'record.json' and not re.fullmatch(r'(frame|original)_\d{5}\.png', n) for n in names):
+                raise ValueError('项目包含不允许的路径或文件。')
+            if z.getinfo('record.json').file_size > 32*1024**2:
+                raise ValueError('记录过大。')
+            record = json.loads(z.read('record.json'))
+            files = {n: z.read(n) for n in names if n != 'record.json'}
+        self._validate(record, files)
+        fingerprint = hashlib.sha256(encoded(record)).hexdigest()
+        with STORE_LOCK:
+            for p in self.root.glob('*/record.json'):
+                old = json.loads(p.read_text(encoding='utf-8'))
+                if encoded(old) == encoded(record) or old.get('import_fingerprint') == fingerprint:
+                    return old['id']
+            if (self.root/record['id']).exists():
+                record.update(imported_from=record['id'], id=uuid4().hex, import_fingerprint=fingerprint)
+            self._write(record, files)
+        return record['id']
+
+    def _validate(self, r, files):
+        import io
+        import re
+        identifier(r['id'])
+        if not isinstance(r['filename'], str) or not isinstance(r['created_at'], str) or not re.fullmatch('[a-f0-9]{64}', r['source_sha256']):
+            raise ValueError('视频来源信息不完整。')
+        if r['schema_version'] != 1 or r['status'] not in ('success', 'failed', 'cancelled') or not isinstance(r['frames'], list) or not 1 <= len(r['frames']) <= 600:
+            raise ValueError('视频记录版本、状态或关键帧数量无效。')
+        validate_profile(r['profile'])
+        if set(files) != self._files(r) or set(files) != set(r['files_sha256']):
+            raise ValueError('关键帧文件不完整。')
+        for name, content in files.items():
+            if not re.fullmatch(r'(frame|original)_\d{5}\.png', name) or hashlib.sha256(content).hexdigest() != r['files_sha256'][name]:
+                raise ValueError('关键帧路径或校验无效。')
+            with Image.open(io.BytesIO(content)) as image:
+                if image.format != 'PNG' or image.width*image.height > 1280**2:
+                    raise ValueError('关键帧图片无效。')
+                image.verify()
+        for frame in r['frames']:
+            if not isinstance(frame['time'], (int, float)) or not math.isfinite(frame['time']) or frame['time'] < 0:
+                raise ValueError('关键帧时间无效。')
+            for person in frame['persons']:
+                if person['decision']['status'] not in TEXT or not re.fullmatch(r'\d+:\d+', person['track_id']):
+                    raise ValueError('人员结果无效。')
+                box = person['bbox']
+                if len(box) != 4 or any(type(v) not in (int, float) or not math.isfinite(v) for v in box) or box[2] <= box[0] or box[3] <= box[1]:
+                    raise ValueError('人员坐标无效。')
+                if set(person['decision']['checks']) != set(r['profile']['checks']) or any(v not in TEXT for v in person['decision']['checks'].values()):
+                    raise ValueError('人员检查项无效。')
+        for review in r['reviews']:
+            index = review['frame_index']
+            if type(index) is not int or not 0 <= index < len(r['frames']) or review['decision'] not in TEXT or not isinstance(review['note'], str) or len(review['note']) > 2000 or review['track_id'] not in [p['track_id'] for p in r['frames'][index]['persons']]:
+                raise ValueError('复核版本无效。')
+        if not isinstance(r['events'], list) or not isinstance(r['manifest'], dict):
+            raise ValueError('缺少事件或运行信息。')
+        track_ids = {p['track_id'] for f in r['frames'] for p in f['persons']}
+        for e in r['events']:
+            if e['track_id'] not in track_ids or e['check'] not in r['profile']['checks'] or not e['keyframes'] or any(n not in files for n in e['keyframes']):
+                raise ValueError('事件引用无效。')
+            times = [e[k] for k in ('start', 'confirmed_at', 'last_observed')]
+            if any(type(v) not in (int, float) or not math.isfinite(v) or v < 0 for v in times) or times != sorted(times):
+                raise ValueError('事件时间无效。')
+        encoded(r)

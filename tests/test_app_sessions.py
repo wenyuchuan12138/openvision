@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 from PIL import Image
-import app
+from src import recognition_service as app
 
 
 class AppSessionTests(unittest.TestCase):

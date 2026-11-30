@@ -13,6 +13,7 @@ class QueryPlan:
     targets: list = field(default_factory=list)
     attributes: list = field(default_factory=list)
     relation: dict | None = None
+    relations: list = field(default_factory=list)
     position: str | None = None
     object_id: int | None = None
 
@@ -38,16 +39,18 @@ def validate_plan(data):
         raise QueryError("对象编号无效。")
     if plan.action == "inspect" and plan.object_id is None:
         raise QueryError("请指定图片中显示的对象编号。")
-    if plan.action == "inspect" and (plan.targets or plan.attributes or plan.relation or plan.position):
+    if plan.action == "inspect" and (plan.targets or plan.attributes or plan.relation or plan.relations or plan.position):
         raise QueryError("查看编号与条件筛选请分开提问。")
     if plan.action != "inspect" and plan.object_id is not None:
         raise QueryError("对象编号只用于查看该对象，请明确请求。")
-    if plan.relation is not None:
-        if not isinstance(plan.relation, dict) or set(plan.relation) != {"predicate", "reference"}:
+    if not isinstance(plan.relations, list) or len(plan.relations) > 4:
+        raise QueryError("最多支持四个同时成立的关系条件。")
+    for relation in ([plan.relation] if plan.relation is not None else []) + plan.relations:
+        if not isinstance(relation, dict) or set(relation) != {"predicate", "reference"}:
             raise QueryError("关系条件格式无效。")
-        if plan.relation["predicate"] not in ("left_of", "right_of", "above", "below", "near", "on", "inside", "behind"):
+        if relation["predicate"] not in ("left_of", "right_of", "above", "below", "near", "on", "inside", "behind"):
             raise QueryError("这个关系暂不支持可靠核对。")
-        if not isinstance(plan.relation["reference"], str) or not re.fullmatch(r"[a-zA-Z][a-zA-Z -]{0,79}", plan.relation["reference"]):
+        if not isinstance(relation["reference"], str) or not re.fullmatch(r"[a-zA-Z][a-zA-Z -]{0,79}", relation["reference"]):
             raise QueryError("参照物应是英文物体类别。")
     return plan
 

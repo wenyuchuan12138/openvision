@@ -82,12 +82,12 @@ class AssistantTests(unittest.TestCase):
         self.detector.predict = lambda *a: ([{"label": "cup", "bbox": [i*10, 1, i*10+8, 9], "score": .9} for i in range(9)], None)
         class VLM:
             def verify(self, image, objects, plan):
-                assert len(objects) == 8
+                assert len(objects) <= 8
                 return {o["object_id"]: {"status": "match", "reason": "颜色可见"} for o in objects}
         assistant = VisualAssistant(lambda: self.detector, lambda: VLM())
         _, _, details, _ = assistant.run(self.path, "红色杯子")
-        self.assertEqual(details["matched_count"], 8)
-        self.assertEqual(details["unknown_count"], 1)
+        self.assertEqual(details["matched_count"], 9)
+        self.assertEqual(details["unknown_count"], 0)
 
     def test_failed_verification_never_falls_back_to_positive(self):
         class VLM:

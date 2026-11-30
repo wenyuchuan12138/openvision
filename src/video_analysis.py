@@ -1,0 +1,133 @@
+"""Bounded video sampling with geometric tracking and merged observation events."""
+import math
+from pathlib import Path
+
+import cv2
+from scipy.optimize import linear_sum_assignment
+import numpy as np
+from PIL import Image, ImageDraw
+from src.safety_geometry import calculate_iou
+
+
+class Tracker:
+    def __init__(self, threshold=.3, max_gap=2):
+        self.threshold, self.max_gap = threshold, max_gap
+        self.tracks = {}
+        self.next_id = 1
+
+    def update(self, objects, step, timestamp):
+        active = [t for t in self.tracks.values() if step - t["last_step"] <= self.max_gap]
+        scores = np.zeros((len(active), len(objects)))
+        for i, track in enumerate(active):
+            for j, obj in enumerate(objects):
+                if track["label"] == obj["label"]:
+                    overlap = calculate_iou(track["bbox"], obj["bbox"])
+                    if overlap >= self.threshold:
+                        scores[i, j] = 1 + overlap / (1 + min(scores.shape))
+        assigned = {}
+        if scores.size:
+            left, right = linear_sum_assignment(-scores)
+            assigned = {int(j): active[i] for i, j in zip(left, right) if scores[i, j] > 0}
+        result = []
+        for j, obj in enumerate(objects):
+            track = assigned.get(j)
+            if track is None:
+                track = {"track_id": self.next_id, "label": obj["label"], "first_seen": timestamp,
+                         "observations": 0, "confirmed_observations": 0, "streak": 0, "last_step": -100}
+                self.tracks[self.next_id] = track
+                self.next_id += 1
+            confirmed = obj.get("verification", {}).get("status", "match") == "match"
+            adjacent = track["last_step"] == step - 1
+            track["streak"] = (track["streak"] + 1 if track["last_step"] == step - 1 else 1) if confirmed else 0
+            for kind, status in obj.get("ppe_status", {}).items():
+                history = track.setdefault("ppe_history", {}).setdefault(kind, {"streak": 0, "events": []})
+                if status == "absent":
+                    if not adjacent or history["streak"] == 0:
+                        history["first_pending"] = timestamp
+                        history["streak"] = 0
+                    history["streak"] += 1
+                    if history["streak"] == 3:
+                        history["events"].append({"first_observed": history["first_pending"], "confirmed_at": timestamp, "last_observed": timestamp})
+                    elif history["streak"] > 3:
+                        history["events"][-1]["last_observed"] = timestamp
+                else:
+                    history["streak"] = 0
+            track.update(bbox=list(obj["bbox"]), last_step=step, last_seen=timestamp,
+                         observations=track["observations"] + 1,
+                         confirmed_observations=track["confirmed_observations"] + int(confirmed))
+            track["persistent"] = track.get("persistent", False) or track["streak"] >= 3
+            result.append({**obj, "track_id": track["track_id"], "persistent": track["persistent"]})
+        return result
+
+
+def analyze_video(api, path, scene, query, directory, interval=2, max_samples=30, small_objects=False):
+    interval, max_samples = float(interval), int(max_samples)
+    if not math.isfinite(interval) or not 1 <= interval <= 60 or not 1 <= max_samples <= 60:
+        raise ValueError("抽帧间隔为 1～60 秒，最多分析 1～60 帧。")
+    if scene not in ("general", "construction") or (scene == "general" and not query.strip()):
+        raise ValueError("请选择场景并填写完整目标指令。")
+    if not path or Path(path).stat().st_size > 200 * 1024**2:
+        raise ValueError("请选择不超过 200 MB 的视频。")
+    capture = cv2.VideoCapture(str(path))
+    tracker, frames, pictures = Tracker(), [], {}
+    try:
+        fps, total = capture.get(cv2.CAP_PROP_FPS), capture.get(cv2.CAP_PROP_FRAME_COUNT)
+        if not capture.isOpened() or not math.isfinite(fps) or fps <= 0 or not math.isfinite(total) or total <= 0:
+            raise ValueError("无法读取视频帧率或长度，请使用可解码的 MP4/AVI 视频。")
+        width, height = capture.get(cv2.CAP_PROP_FRAME_WIDTH), capture.get(cv2.CAP_PROP_FRAME_HEIGHT)
+        if width * height > 25_000_000:
+            raise ValueError("视频画面超过 2500 万像素。")
+        stride = max(1, round(fps * interval))
+        indexes = range(0, int(total), stride)
+        for step, frame_index in enumerate(indexes):
+            if step >= max_samples:
+                break
+            timestamp = frame_index / fps
+            capture.set(cv2.CAP_PROP_POS_FRAMES, frame_index)
+            ok, frame = capture.read()
+            if not ok:
+                frames.append({"step": step, "time_seconds": timestamp, "error": "帧解码失败"})
+                continue
+            image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+            if not small_objects:
+                image.thumbnail((1280, 1280))
+            image_path = Path(directory) / "frame_input.png"
+            image.save(image_path)
+            try:
+                result = api.run(scene, str(image_path), query if scene == "general" else "", state={},
+                                 **({'small_objects': True} if small_objects else {}))
+                candidates = result.details.get("objects", result.details.get("detections", []))
+                candidates = [r for r in candidates if r.get("verification", {}).get("status", "match") != "no_match"]
+                persons = (result.details.get("spatial_report") or {}).get("person_results", [])
+                candidates = [dict(r) for r in candidates]
+                for obj in candidates:
+                    if obj["label"] == "person":
+                        matching = [p for p in persons if calculate_iou(p["person_bbox"], obj["bbox"]) >= .99]
+                        obj["ppe_status"] = {kind: matching[0].get(kind + "_status", "unknown") if matching else "unknown" for kind in ("helmet", "vest")}
+                tracked = tracker.update(candidates, step, timestamp)
+                canvas = image.copy()
+                draw = ImageDraw.Draw(canvas)
+                for obj in tracked:
+                    color = "lime" if obj.get("verification", {}).get("status", "match") == "match" else "orange"
+                    draw.rectangle(obj["bbox"], outline=color, width=3)
+                    draw.text((obj["bbox"][0], obj["bbox"][1]), f"T{obj['track_id']} {obj['label']}", fill=color, stroke_width=1, stroke_fill="black")
+                filename = f"frame_{step:03d}.png"
+                pictures[filename] = canvas
+                frames.append({"step": step, "time_seconds": timestamp, "image": filename,
+                               "objects": tracked, "result": result.report(), "analysis_size": list(image.size)})
+            except Exception as error:
+                frames.append({"step": step, "time_seconds": timestamp, "error": str(error)})
+                # Stop GPU allocation attempts after an OOM instead of repeating failures.
+                if isinstance(error, MemoryError) or "out of memory" in str(error).lower():
+                    break
+        if not frames:
+            raise ValueError("没有可分析的视频帧。")
+        return {"schema_version": 1, "scene": scene, "query": query, "duration_seconds": total / fps,
+                "sampling_interval_seconds": stride / fps, "sample_limit": max_samples,
+                "truncated": len(frames) < len(indexes), "frames": frames,
+                "events": list(tracker.tracks.values()),
+                "ppe_events": [{"track_id": t["track_id"], "equipment": kind, **event}
+                               for t in tracker.tracks.values() for kind, history in t.get("ppe_history", {}).items() for event in history["events"]],
+                "note": "事件按几何轨迹合并；连续三次采样匹配标记 persistent，不代表安全合规。快速移动、遮挡和镜头切换可能换号；未采样时段未检查。"}, pictures
+    finally:
+        capture.release()

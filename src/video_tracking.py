@@ -1,0 +1,119 @@
+"""ByteTrack adapter and timestamp-based evidence, independent of frontends."""
+from types import SimpleNamespace
+import numpy as np
+from src.safety_geometry import calculate_iou
+
+
+class PersonTracker:
+    def __init__(self, fps=5):
+        import os
+        from pathlib import Path
+        os.environ.setdefault('YOLO_CONFIG_DIR', str(Path(__file__).resolve().parents[1]/'.runtime/yolo'))
+        os.environ.setdefault('YOLO_AUTOINSTALL', 'false')
+        from ultralytics.trackers.byte_tracker import BYTETracker
+        from ultralytics.trackers.basetrack import BaseTrack
+        from src.execution_context import MODEL_LOCK
+        with MODEL_LOCK:
+            previous = BaseTrack._count
+            try:
+                self.engine = BYTETracker(SimpleNamespace(track_high_thresh=.25, track_low_thresh=.1,
+                    new_track_thresh=.3, track_buffer=max(1, round(fps)), match_thresh=.8, fuse_score=True))
+            finally:
+                BaseTrack._count = previous
+        self.counter = 0
+
+    def update(self, detections):
+        from ultralytics.engine.results import Boxes
+        rows = [[*d['bbox'], d['score'], 0] for d in detections if d['label'] == 'person']
+        boxes = Boxes(np.asarray(rows, dtype=np.float32).reshape(-1, 6), (1280, 1280))
+        from ultralytics.trackers.basetrack import BaseTrack
+        from src.execution_context import MODEL_LOCK
+        with MODEL_LOCK:
+            previous = BaseTrack._count
+            try:
+                BaseTrack._count = self.counter
+                tracks = self.engine.update(boxes)
+                self.counter = BaseTrack._count
+            finally:
+                BaseTrack._count = previous
+        return [{'bbox': list(map(float, r[:4])), 'local_id': int(r[4]), 'score': float(r[5])}
+                for r in tracks]
+
+
+def associate(tracks, persons, threshold=.5, margin=.15):
+    """Require mutually unique matches. Crossings do not inherit a neighbour's PPE."""
+    matches = {}
+    for i, track in enumerate(tracks):
+        candidates = sorted([(calculate_iou(track['bbox'], p['person_bbox']), j)
+                             for j, p in enumerate(persons)], reverse=True)
+        if not candidates or candidates[0][0] < threshold:
+            continue
+        best, j = candidates[0]
+        if len(candidates) > 1 and best - candidates[1][0] < margin:
+            continue
+        competitors = [calculate_iou(t['bbox'], persons[j]['person_bbox']) for k, t in enumerate(tracks) if k != i]
+        if competitors and best - max(competitors) < margin:
+            continue
+        matches[i] = persons[j]
+    return matches
+
+
+class TemporalEvidence:
+    """Unknown interrupts confirmation; historical events remain immutable evidence."""
+    def __init__(self, checks, enter=2., clear=1., ttl=2., minimum=3):
+        self.checks, self.enter, self.clear, self.ttl, self.minimum = checks, enter, clear, ttl, minimum
+        self.states, self.events = {}, []
+
+    def observe(self, track, kind, status, timestamp, frame):
+        key = (track, kind)
+        state = self.states.setdefault(key, {'status': 'unknown', 'last': None, 'pending': None,
+                                             'count': 0, 'event': None})
+        if state['last'] is not None and timestamp - state['last'] > self.ttl:
+            self._unknown(state, 'evidence_expired')
+        state['last'] = timestamp
+        if status not in ('present', 'absent'):
+            self._unknown(state, 'insufficient_evidence')
+            return 'unknown'
+        if state['pending'] != status:
+            state.update(pending=status, since=timestamp, count=0)
+        state['count'] += 1
+        required = self.enter if status == 'absent' else self.clear
+        if state['count'] >= self.minimum and timestamp - state['since'] >= required:
+            state['status'] = 'not_satisfied' if status == 'absent' else 'satisfied'
+            if status == 'absent' and state['event'] is None:
+                event = {'id': len(self.events) + 1, 'track_id': track, 'check': kind,
+                         'start': state['since'], 'confirmed_at': timestamp, 'last_observed': timestamp,
+                         'end_reason': None, 'keyframes': [frame]}
+                self.events.append(event)
+                state['event'] = event
+            elif status == 'present' and state['event']:
+                state['event']['end_reason'] = 'clear_evidence'
+                state['event'] = None
+        else:
+            # A change of observed state cannot keep the previous conclusion green/red.
+            state['status'] = 'unknown'
+        if state['event'] and status == 'absent':
+            state['event']['last_observed'] = timestamp
+            if frame not in state['event']['keyframes'] and len(state['event']['keyframes']) < 5:
+                state['event']['keyframes'].append(frame)
+        return state['status']
+
+    def _unknown(self, state, reason):
+        if state['event']:
+            state['event']['end_reason'] = reason
+        state.update(status='unknown', pending=None, count=0, event=None)
+
+    def expire(self, timestamp):
+        for state in self.states.values():
+            if state['last'] is not None and timestamp - state['last'] > self.ttl:
+                self._unknown(state, 'evidence_expired')
+
+    def reset(self, reason='scene_change'):
+        for state in self.states.values():
+            self._unknown(state, reason)
+
+    def decision(self, track):
+        statuses = {k: self.states.get((track, k), {}).get('status', 'unknown') for k in self.checks}
+        decision = ('not_satisfied' if 'not_satisfied' in statuses.values() else
+                    'satisfied' if statuses and all(v == 'satisfied' for v in statuses.values()) else 'unknown')
+        return {'status': decision, 'checks': statuses}

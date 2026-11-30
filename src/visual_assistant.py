@@ -94,7 +94,7 @@ class VisualAssistant:
                 raise
             context = [{"object_id": d["object_id"], "label": d["label"]} for d in current["objects"] if d["object_id"] in current["selected_ids"]]
             plan = vlm.plan(query, context)
-        semantic = bool(plan.attributes or plan.relation)
+        semantic = bool(plan.attributes or plan.relation or plan.relations)
         if semantic:
             vlm = vlm or self.vlm_factory()
             if vlm is None:
@@ -110,6 +110,9 @@ class VisualAssistant:
             if plan.targets:
                 detections, _ = self.detector_factory().predict(image_path, ". ".join(plan.targets)+".", threshold, text_threshold)
                 candidates = assign_ids(clean_candidates(detections, image.size), current["objects"])
+                if plan.action == "refine" and current["history"]:
+                    previous_ids = set(current["selected_ids"] + current["unknown_ids"])
+                    candidates = [o for o in candidates if o["object_id"] in previous_ids]
                 # Update known objects without changing existing IDs used by follow-up questions.
                 by_id = {o["object_id"]: o for o in current["objects"]}
                 by_id.update({o["object_id"]: o for o in candidates})
@@ -119,19 +122,30 @@ class VisualAssistant:
             else:
                 raise QueryError("请先指定要查找的物体，例如“框出杯子”或“person. car.”。")
             evidence = {}
+            verification_note = "模型未给出有效复核或超过单次 32 个候选复核上限"
             eligible = [o for o in candidates if in_position(o, plan.position, image.size)]
             if semantic and eligible:
-                # One bounded visual verification per request; excess objects remain unknown.
-                try:
-                    evidence = vlm.verify(image, eligible[:8], plan)
-                except QueryError:
-                    evidence = {}
+                # Bound total GPU work while checking more than one crowded-image batch.
+                for offset in range(0, min(len(eligible), 32), 4):
+                    try:
+                        evidence.update(vlm.verify(image, eligible[offset:offset + 4], plan))
+                    except QueryError:
+                        continue
+                    except (MemoryError, RuntimeError) as error:
+                        if isinstance(error, MemoryError) or "out of memory" in str(error).lower():
+                            verification_note = "显存或内存不足，停止后续复核；未完成的候选保留为无法确认"
+                            break
+                        raise
             for obj in candidates:
                 identity = obj["object_id"]
                 if obj not in eligible:
                     evidence[identity] = {"status": "no_match", "reason": "目标中心不在指定画面半区"}
                 elif semantic:
-                    evidence.setdefault(identity, {"status": "unknown", "reason": "模型未给出有效复核或超过单次 8 个候选复核上限"})
+                    evidence.setdefault(identity, {"status": "unknown", "reason": verification_note})
+                    # A follow-up is an AND with the previous selection. Resolving a
+                    # new attribute cannot erase uncertainty about an earlier one.
+                    if (not plan.targets or (plan.action == "refine" and current["history"])) and identity in current["unknown_ids"] and evidence[identity]["status"] == "match":
+                        evidence[identity] = {"status": "unknown", "reason": "本轮条件匹配，但上一轮条件仍未确认"}
                 elif not plan.targets and identity in current["unknown_ids"]:
                     evidence[identity] = {"status": "unknown", "reason": "上一轮条件尚未确认"}
                 else:
