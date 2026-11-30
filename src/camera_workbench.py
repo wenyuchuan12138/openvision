@@ -1,15 +1,34 @@
-"""Colab detection with browser-local motion tracking between detections."""
-import threading
-import time
-import io
+"""Colab detection with browser-local motion tracking and far-range ROI/HD modes."""
 import base64
+import html
+import io
 import json
 import math
-import html
+import threading
+import time
 from pathlib import Path
 from PIL import ImageDraw
 from src.camera_vocabulary import camera_plan
 from src.execution_context import MODEL_LOCK
+
+FAR_TRANSFER_LABEL = '远距离（1600）'
+FOCUS_ZONES = {
+    '全画面': None,
+    '中心远距（1:1 原画裁剪）': [0.25, 0.20, 0.75, 0.80],
+    '中上远景（1:1 原画裁剪）': [0.20, 0.08, 0.80, 0.68],
+}
+
+
+def _min_box_summary(boxes):
+    sizes = [
+        (round(b['bbox'][2] - b['bbox'][0]), round(b['bbox'][3] - b['bbox'][1]))
+        for b in (boxes or [])
+        if isinstance(b, dict) and isinstance(b.get('bbox'), (list, tuple)) and len(b['bbox']) == 4
+    ]
+    if not sizes:
+        return ''
+    smallest = min(sizes, key=lambda s: s[0] * s[1])
+    return f' · 最小框 {smallest[0]}×{smallest[1]} px'
 
 
 class CameraSession:
@@ -34,15 +53,16 @@ class CameraSession:
     def close(self):
         self.configure('', False)
 
-    def process(self, image, threshold=.25, details=False):
-        result = self._process(image, threshold)
+    def process(self, image, threshold=.25, details=False, far_range=False):
+        result = self._process(image, threshold, far_range=far_range)
         return result if details else result[:2]
 
-    def _process(self, image, threshold):
+    def _process(self, image, threshold, far_range=False):
         if image is None:
             return None, '请先开启摄像头。', []
+        max_dim = (1920, 1080) if far_range else (960, 720)
         frame = image.convert('RGB').copy()
-        frame.thumbnail((960, 720))
+        frame.thumbnail(max_dim)
         with self.guard:
             version, query, enabled, mode = self.version, self.query, self.enabled, self.mode
         if not enabled:
@@ -51,16 +71,22 @@ class CameraSession:
         if mode == '工地检查':
             if not MODEL_LOCK.acquire(blocking=False):
                 return None, '模型忙，跳过当前帧。', None
+            boxes = None
             try:
                 from src.camera_construction import inspect_frame
-                frame, message = inspect_frame(frame, float(threshold))
-                message = '工地单帧检查（较慢；未检出不代表安全）\n' + message
+                outcome = inspect_frame(frame, float(threshold), far_range, True)
+                if isinstance(outcome, tuple) and len(outcome) >= 3:
+                    frame, message, boxes = outcome[0], outcome[1], outcome[2]
+                else:
+                    frame, message = outcome[0], outcome[1]
+                tag = '工地远距级联检查' if far_range else '工地检查'
+                message = f'{tag}（处理 {time.monotonic()-started:.2f} 秒{_min_box_summary(boxes)}；未检出不代表安全）\n' + message
             except Exception as error:
                 message = '工地检查未完成：' + str(error)
             finally:
                 MODEL_LOCK.release()
             with self.guard:
-                return (None, None, None) if version != self.version else (frame, message, None)
+                return (None, None, None) if version != self.version else (frame, message, boxes)
         found = []
         try:
             plan = camera_plan(query)
@@ -73,18 +99,23 @@ class CameraSession:
                 if self.detector is None:
                     from src.camera_detector import get_camera_detector
                     self.detector = get_camera_detector()
-                found = self.detector.predict_targets(frame, plan.targets, conf=float(threshold))
-                engine = '开放词汇联合检测'
+                if far_range and getattr(self.detector, 'supports_far_range', False):
+                    found = self.detector.predict_targets(frame, plan.targets, conf=float(threshold), far_range=True)
+                    engine = '开放词汇远距分块联合检测'
+                else:
+                    found = self.detector.predict_targets(frame, plan.targets, conf=float(threshold))
+                    engine = '开放词汇联合检测'
             finally:
                 MODEL_LOCK.release()
             draw = ImageDraw.Draw(frame)
             for d in found:
                 draw.rectangle(d['bbox'], outline='#18b88b', width=3)
                 draw.text(d['bbox'][:2], d['label'], fill='#18b88b', stroke_width=1, stroke_fill='black')
-            message = f'识别目标：{query}\n' + (f'当前帧：{len(found)} 个目标' if found else '当前帧未发现目标') + f' · {engine} · 处理 {time.monotonic()-started:.2f} 秒'
+            count_msg = f'当前帧：{len(found)} 个目标{_min_box_summary(found)}' if found else '当前帧未发现目标'
+            message = f'识别目标：{query}\n{count_msg} · {engine} · 处理 {time.monotonic()-started:.2f} 秒'
         except Exception as error:
             frame = image.convert('RGB').copy()
-            frame.thumbnail((960, 720))
+            frame.thumbnail(max_dim)
             message = '识别未完成：' + str(error)
             found = []
         with self.guard:
@@ -93,30 +124,42 @@ class CameraSession:
         return frame, message, found
 
 
-def decode_camera_frame(data):
-    import base64
-    import io
+def decode_camera_frame(data, max_size=(960, 720), max_bytes=2000000):
     from PIL import Image
-    if not isinstance(data, str) or not data.startswith('data:image/jpeg;base64,') or len(data) > 2000000:
+    if not isinstance(data, str) or not data.startswith('data:image/jpeg;base64,') or len(data) > max_bytes:
         raise ValueError('摄像头帧格式无效或过大')
     raw = base64.b64decode(data.split(',', 1)[1], validate=True)
     with Image.open(io.BytesIO(raw)) as image:
-        if image.width > 960 or image.height > 720:
+        if image.width > max_size[0] or image.height > max_size[1]:
             raise ValueError('摄像头帧尺寸过大')
         return image.convert('RGB').copy()
 
 
-def unpack_camera_payload(data):
+def _validate_roi(roi):
+    if roi is None:
+        return None
+    if (not isinstance(roi, list) or len(roi) != 4
+            or not all(type(v) in (int, float) and math.isfinite(v) for v in roi)):
+        raise ValueError('关注区域坐标无效')
+    x1, y1, x2, y2 = (float(v) for v in roi)
+    if not (0.0 <= x1 < x2 <= 1.0 and 0.0 <= y1 < y2 <= 1.0) or (x2 - x1) < 0.1 or (y2 - y1) < 0.1:
+        raise ValueError('关注区域范围无效')
+    return [round(x1, 4), round(y1, 4), round(x2, 4), round(y2, 4)]
+
+
+def unpack_camera_payload(data, max_bytes=2100000):
     """Validate frame time and request identity before decoding its image."""
-    if not isinstance(data, str) or len(data) > 2100000:
+    if not isinstance(data, str) or len(data) > max_bytes:
         raise ValueError('摄像头数据过大或格式无效')
     packet = json.loads(data)
     captured = packet.get('captured_ms') if isinstance(packet, dict) else None
     if type(captured) not in (int, float) or not math.isfinite(captured) or not 0 <= captured <= 1e15:
         raise ValueError('摄像头时间戳无效')
     epoch, seq = packet.get('epoch'), packet.get('seq')
-    if not isinstance(epoch, str) or not 1<=len(epoch)<=80 or type(seq) is not int or not 0<=seq<=1e15:
+    if not isinstance(epoch, str) or not 1 <= len(epoch) <= 80 or type(seq) is not int or not 0 <= seq <= 1e15:
         raise ValueError('摄像头请求序号无效')
+    if 'roi' in packet:
+        packet['roi'] = _validate_roi(packet.get('roi'))
     return packet
 
 
@@ -139,11 +182,11 @@ def build_camera_workbench():
         return args;
     }"""
     with gr.Tab('摄像头识别'):
-        gr.Markdown('### 摄像头识别 · 通用物体与遮挡跟踪 · 连续跟踪增强版 v4\n输入物体名称并按回车。通用模式由 Colab 联合检测，浏览器跟随物体运动；全画面模式扫描常见物体、工具和工地设备。短暂漏检时，虚线表示仍在跟踪、等待检测复核。')
-        state = gr.State(CameraSession, time_to_live=3600, delete_callback=lambda c:c.close())
-        mode = gr.Radio(['通用识别','工地检查'], value='通用识别', label='识别用途', info='工地模式复用人员、安全帽、反光背心和逐人穿戴检查；多模型处理较慢，不保证实时。')
+        gr.Markdown('### 摄像头识别 · 工地安全优先 & 通用多类别远距增强版 v5\n支持 **工地检查**（人员、安全帽、反光背心远距上下文复核与像素不足三态护栏）与 **通用识别**（开放词汇轮转分块）。远距离场景建议选择 **远距离（1600）** 或开启 **1:1 原画裁剪关注区**。')
+        state = gr.State(CameraSession, time_to_live=3600, delete_callback=lambda c: c.close())
+        mode = gr.Radio(['通用识别', '工地检查'], value='通用识别', label='识别用途', info='工地模式执行人员、安全帽、反光背心级联复核并叠加实时合规跟踪框（绿=合规，红=明确缺失，黄虚线=远距/待复核）。')
         with gr.Row():
-            query = gr.Textbox(label='识别目标', value='所有物体', placeholder='所有物体，或指定目标，例如保温杯、手机、笔', scale=4)
+            query = gr.Textbox(label='识别目标', value='所有物体', placeholder='所有物体，或指定目标，例如人、汽车、保温杯、手机', scale=4)
             start = gr.Button('开始 / 更新目标', variant='primary')
             pause = gr.Button('暂停识别')
         with gr.Row():
@@ -173,6 +216,8 @@ def build_camera_workbench():
                     }
                     return [];
                 }
+                document.getElementById('ov-still-result').style.display='none';
+                document.getElementById('ov-live-result').style.display='block';
                 const accepted=root?._ov?.accept(data);
                 if(accepted){
                     const now=performance.now(),last=Number(label.dataset.last||0);
@@ -191,66 +236,84 @@ def build_camera_workbench():
             return [];
         }""")
         payload = gr.Textbox(visible=False)
-        threshold = gr.Slider(.1,.9,value=.25,step=.05,label='检测阈值')
-        transfer = gr.Radio(['高清（960）','清晰（640）','流畅（480）'], value='高清（960）', label='传输画面大小', info='细小物体优先使用高清；网络较慢时可选 640 或 480。实际清晰度也取决于摄像头。')
+        threshold = gr.Slider(.1, .9, value=.25, step=.05, label='检测阈值')
+        with gr.Row():
+            transfer = gr.Radio([FAR_TRANSFER_LABEL, '高清（960）', '清晰（640）', '流畅（480）'], value='高清（960）', label='传输画面大小', info='10–20 米目标优先选“远距离（1600）”；网络慢可选 640 或 480。上限取决于本机摄像头实际分辨率。')
+            focus_zone = gr.Radio(list(FOCUS_ZONES), value='全画面', label='远距关注区域（1:1 数码变焦）', info='固定盯远处通道/工位时开启：按摄像头原始像素 1:1 裁取区域，不缩放模糊且往返更快。')
         timer = gr.Timer(.1, active=False)
-        def configure(c,q,selected_mode='通用识别'):
+        def configure(c, q, selected_mode='通用识别'):
             c.configure(q, mode=selected_mode)
             return None, '目标已更新，等待摄像头画面。' if c.enabled else '请输入目标。', gr.Timer(active=c.enabled)
-        start.click(configure,[state,query,mode],[result,status,timer],queue=False,js=start_js)
-        query.submit(configure,[state,query,mode],[result,status,timer],queue=False,js=start_js)
+        start.click(configure, [state, query, mode], [result, status, timer], queue=False, js=start_js)
+        query.submit(configure, [state, query, mode], [result, status, timer], queue=False, js=start_js)
         def suspend(c, message):
             c.close()
             return None, message, gr.Timer(active=False)
-        query.input(lambda c:suspend(c,'目标已修改，请点击开始或按回车。'),state,[result,status,timer],queue=False,js=stop_js)
-        pause.click(lambda c:suspend(c,'已暂停识别和帧上传，镜头预览保留。'),state,[result,status,timer],queue=False,js=stop_js)
-        mode.change(lambda c,m:(*suspend(c,'用途已切换，请点击开始。'),gr.update(visible=m=='通用识别')), [state,mode],[result,status,timer,query],queue=False,js=stop_js)
-        def received(c,data,confidence,transfer_mode='高清（960）'):
+        query.input(lambda c: suspend(c, '目标已修改，请点击开始或按回车。'), state, [result, status, timer], queue=False, js=stop_js)
+        pause.click(lambda c: suspend(c, '已暂停识别和帧上传，镜头预览保留。'), state, [result, status, timer], queue=False, js=stop_js)
+        mode.change(lambda c, m: (*suspend(c, '用途已切换，请点击开始。'), gr.update(visible=m == '通用识别')), [state, mode], [result, status, timer, query], queue=False, js=stop_js)
+        def received(c, data, confidence, transfer_mode='高清（960）'):
             with c.guard:
                 if not c.enabled:
                     return gr.skip(), gr.skip()
             if not data:
                 with c.guard:
                     return (gr.skip(), '尚未收到画面，请点击“开启摄像头”并检查预览。') if c.enabled else (gr.skip(), gr.skip())
+            far_range = transfer_mode == FAR_TRANSFER_LABEL
+            max_frame_bytes = 4500000 if far_range else 2000000
+            max_size = (1920, 1080) if far_range else (960, 720)
             try:
-                packet = unpack_camera_payload(data)
-                frame = decode_camera_frame(packet.get('image'))
+                packet = unpack_camera_payload(data, max_bytes=max_frame_bytes + 120000)
+                if packet.get('roi'):
+                    far_range = True
+                    max_size = (1920, 1080)
+                    max_frame_bytes = 4500000
+                frame = decode_camera_frame(packet.get('image'), max_size=max_size, max_bytes=max_frame_bytes)
             except Exception as error:
                 return None, '画面接收失败：' + str(error)
-            pic, message, boxes = c.process(frame,confidence,details=True)
+            pic, message, boxes = c.process(frame, confidence, details=True, far_range=far_range)
             if message is None:
-                return gr.skip(),gr.skip()
+                return gr.skip(), gr.skip()
             if pic is None:
                 return gr.skip(), message
-            response = dict(epoch=packet['epoch'],seq=packet['seq'],captured_ms=packet['captured_ms'],
-                            width=frame.width,height=frame.height,boxes=boxes)
+            response = dict(epoch=packet['epoch'], seq=packet['seq'], captured_ms=packet['captured_ms'],
+                            width=frame.width, height=frame.height, boxes=boxes)
+            if packet.get('roi'):
+                response['roi'] = packet['roi']
             if boxes is None:
-                buffer=io.BytesIO();pic.save(buffer,format='JPEG',quality=80)
-                response['still']='data:image/jpeg;base64,'+base64.b64encode(buffer.getvalue()).decode('ascii')
-            return '<div data-ov-detection hidden>'+html.escape(json.dumps(response,ensure_ascii=False))+'</div>', message
+                buffer = io.BytesIO()
+                pic.save(buffer, format='JPEG', quality=82)
+                response['still'] = 'data:image/jpeg;base64,' + base64.b64encode(buffer.getvalue()).decode('ascii')
+            return '<div data-ov-detection hidden>' + html.escape(json.dumps(response, ensure_ascii=False)) + '</div>', message
         # Single-flight in the browser; direct requests avoid a queue/SSE round trip
         # for each frame. MODEL_LOCK still protects the shared models server-side.
-        timer.tick(received,[state,payload,threshold,transfer],[result,status],queue=False,
-                   trigger_mode='once',show_progress='hidden',
+        timer.tick(received, [state, payload, threshold, transfer], [result, status], queue=False,
+                   trigger_mode='once', show_progress='hidden',
                    js="""(state, unused, confidence, transfer) => {
                        const root=document.getElementById('ov-camera-v4');
-                       const maxWidth=transfer==='流畅（480）' ? 480 : transfer==='清晰（640）' ? 640 : 960;
+                       const maxWidth=transfer==='流畅（480）' ? 480 : transfer==='清晰（640）' ? 640 : transfer==='远距离（1600）' ? 1600 : 960;
                        return [state,root?._ov?.capture(maxWidth)||'',confidence,transfer];
                    }""")
-        open_button.click(fn=None,inputs=[],outputs=[],queue=False,js="async () => {\n"+browser_source+"\n"+"""
+        open_button.click(fn=None, inputs=[], outputs=[], queue=False, js="async () => {\n" + browser_source + "\n" + """
             const root=document.getElementById('ov-camera-v4');
             const video=root.querySelector('video'), status=root.querySelector('.camera-status');
             const runtime=installOpenVisionCamera(root);
             if(root.dataset.opening==='true' || video.srcObject) return [];
             root.dataset.opening='true';
             const token=String(Number(root.dataset.token||0)+1);root.dataset.token=token;
-            status.textContent='正在连接摄像头…';
+            status.textContent='正在连接摄像头（优先请求 1080p）…';
             try {
-                const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:1280},height:{ideal:720}},audio:false});
+                let stream;
+                try {
+                    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:1920},height:{ideal:1080}},audio:false});
+                } catch(_) {
+                    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:1280},height:{ideal:720}},audio:false});
+                }
                 if(!root.isConnected || root.dataset.token!==token){stream.getTracks().forEach(t=>t.stop());return [];}
                 video.srcObject=stream;video.muted=true;await video.play();
                 runtime.sync();runtime.run();
-                status.textContent='摄像头已开启；点击开始识别';
+                const spec=(video.videoWidth&&video.videoHeight)?('（实际镜头分辨率 '+video.videoWidth+'×'+video.videoHeight+'）'):'';
+                status.textContent='摄像头已开启'+spec+'；点击开始识别';
             } catch(error) {
                 if(root.dataset.token!==token)return [];
                 if(video.srcObject)video.srcObject.getTracks().forEach(t=>t.stop());
@@ -258,8 +321,8 @@ def build_camera_workbench():
             } finally {if(root.dataset.token===token)root.dataset.opening='false';}
             return [];
         }""")
-        close.click(lambda c:suspend(c,'摄像头已关闭；可点击“开启摄像头”重新连接。'),
-                    state,[result,status,timer],queue=False,js="""(state) => {
+        close.click(lambda c: suspend(c, '摄像头已关闭；可点击“开启摄像头”重新连接。'),
+                    state, [result, status, timer], queue=False, js="""(state) => {
                         const root=document.getElementById('ov-camera-v4');
                         root.dataset.token=String(Number(root.dataset.token||0)+1);
                         root.dataset.opening='false';
@@ -271,5 +334,13 @@ def build_camera_workbench():
                         root.querySelector('.camera-status').textContent='摄像头已关闭';
                         return [state];
                     }""")
-        gr.Markdown('右侧为实时画面与运动跟踪框，检测更新率与画面帧率分别显示。目标消失、匹配失败或检测证据超过 3 秒会撤框；新检测返回后重新定位。工地检查显示单帧复核结果，处理较慢。')
-    return {'configure':configure,'received':received,'suspend':suspend}
+        focus_zone.change(fn=None, inputs=focus_zone, outputs=[], queue=False, js="""(zone) => {
+            const root=document.getElementById('ov-camera-v4');
+            if(!root) return [];
+            const map={'中心远距（1:1 原画裁剪）':'0.25,0.20,0.75,0.80','中上远景（1:1 原画裁剪）':'0.20,0.08,0.80,0.68'};
+            root.dataset.roi=map[zone]||'';
+            root._ov?.clear();
+            return [];
+        }""")
+        gr.Markdown('右侧为实时画面与运动跟踪框，检测更新率与画面帧率分别显示。受广角镜头物理像素限制，超远小目标将提示“像素过小·待复核”，不会误报未戴或假判合规。')
+    return {'configure': configure, 'received': received, 'suspend': suspend}

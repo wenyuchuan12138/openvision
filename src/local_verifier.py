@@ -1,11 +1,52 @@
-"""Person-conditioned PPE re-detection. Disagreement is unknown, not noncompliance."""
+"""Person-conditioned PPE re-detection with native-resolution context windows for far targets."""
 import math
 from src.safety_geometry import person_regions, equipment_cost, filter_equipment, calculate_iou, intersection, area
 from src.postprocess import nms_by_label
 from src.spatial_analyzer import assign_equipment
 
 
-def refine_with_local_ppe(image, detections, poses, ppe_detector, threshold=.3):
+def build_distant_context_windows(persons, image_size, window_size=352, max_windows=4, max_person_height=140):
+    """Group small/distant persons into native-resolution context crops without extreme stretching."""
+    width, height = image_size
+    if width < 640 or height < 480:
+        return []
+    candidates = []
+    for idx, person in enumerate(persons):
+        x1, y1, x2, y2 = person["bbox"]
+        ph = y2 - y1
+        if 12 <= ph <= max_person_height:
+            candidates.append((idx, (x1 + x2) / 2.0, (y1 + y2) / 2.0, ph))
+    # Prioritize smaller (farther) persons first.
+    candidates.sort(key=lambda item: item[3])
+    windows = []
+    covered = set()
+    half = window_size / 2.0
+    for idx, cx, cy, _ in candidates:
+        if idx in covered:
+            continue
+        left = max(0, min(width - window_size, int(round(cx - half))))
+        top = max(0, min(height - window_size, int(round(cy - half))))
+        right = min(width, left + window_size)
+        bottom = min(height, top + window_size)
+        members = []
+        for other_idx, ox, oy, _ in candidates:
+            b = persons[other_idx]["bbox"]
+            if b[0] >= left + 4 and b[1] >= top + 4 and b[2] <= right - 4 and b[3] <= bottom - 4:
+                members.append(other_idx)
+                covered.add(other_idx)
+        if idx not in covered:
+            members.append(idx)
+            covered.add(idx)
+        windows.append({"crop_box": [left, top, right, bottom], "person_indices": members})
+        if len(windows) >= max_windows:
+            break
+    return windows
+
+
+def refine_with_local_ppe(image, detections, poses, ppe_detector, threshold=.3, far_range=None):
+    if far_range is None:
+        from src.execution_context import SMALL_OBJECTS
+        far_range = bool(SMALL_OBJECTS.get())
     persons = [d for d in detections if d["label"] == "person"]
     regions = person_regions(persons, poses)
     geometry, rejected = filter_equipment(detections, poses)
@@ -13,64 +54,111 @@ def refine_with_local_ppe(image, detections, poses, ppe_detector, threshold=.3):
     full_vests = [d for d in full_specialist if d["label"] == "safety vest"]
     full_assignment = assign_equipment(persons, full_vests,
         lambda i, p, e: equipment_cost(p, e, regions[i]["body"], "vest"))
+
+    context_windows = build_distant_context_windows(persons, image.size) if far_range else []
+    window_proposals_by_person = {i: [] for i in range(len(persons))}
+    window_audits = []
+    for win in context_windows:
+        wx1, wy1, wx2, wy2 = win["crop_box"]
+        raw_win = ppe_detector.predict(image.crop((wx1, wy1, wx2, wy2)), conf=max(0.18, float(threshold) * 0.85))
+        mapped = []
+        for d in raw_win:
+            box = [d["bbox"][0] + wx1, d["bbox"][1] + wy1, d["bbox"][2] + wx1, d["bbox"][3] + wy1]
+            mapped.append({**d, "bbox": box, "source": f"{d.get('source', 'SH17')} context"})
+        # Also recover distant persons discovered inside the native context window if missed full-frame?
+        # Keep person count/order stable here; attach equipment/bare-head proposals to covered persons.
+        for p_idx in win["person_indices"]:
+            window_proposals_by_person[p_idx].extend(mapped)
+        window_audits.append({"crop_box": win["crop_box"], "person_indices": win["person_indices"], "raw_count": len(mapped)})
+
     # Preserve baseline person order/IDs and DINO helmet candidates.
     result = [dict(d) for d in geometry if d["label"] != "safety vest"]
     verification, audits = {}, []
     for i, (person, region) in enumerate(zip(persons, regions), 1):
         p = person["bbox"]
-        # Include head and upper body, with context. Coordinates are not resized manually.
         x1 = max(0, math.floor(min(p[0], region["body"][0]) - .05*(p[2]-p[0])))
         x2 = min(image.width, math.ceil(max(p[2], region["body"][2]) + .05*(p[2]-p[0])))
         y1 = max(0, math.floor(min(p[1], region["head"][1])))
         y2 = min(image.height, math.ceil(max(region["head"][3], region["body"][3])))
         evidence = {"status": "unknown", "reason": "no_local_vest_confirmation"}
+        helmet_evidence = None
         local, accepted = [], []
         if i-1 in full_assignment:
             d = full_vests[full_assignment[i-1]]
-            accepted.append({**d, "source": "SH17 full", "person_id": i})
-        if x2-x1 >= 16 and y2-y1 >= 16:
-            local = ppe_detector.predict(image.crop((x1, y1, x2, y2)), conf=threshold)
-            for d in local:
-                d["bbox"] = [d["bbox"][0]+x1, d["bbox"][1]+y1, d["bbox"][2]+x1, d["bbox"][3]+y1]
-                if d["label"] not in ("helmet", "safety vest"):
-                    continue
-                kind = "helmet" if d["label"] == "helmet" else "vest"
-                if kind == "vest" and intersection(p, d["bbox"])/max(area(d["bbox"]), 1e-9) < .7:
-                    continue  # a neighbor at the crop border is not this person's garment
-                roi = region["head"] if kind == "helmet" else region["body"]
-                if equipment_cost(p, d["bbox"], roi, kind) >= 2:
-                    continue
-                candidate = {**d, "source": "SH17 local", "person_id": i}
-                accepted.append(candidate)
-        else:
-            evidence["reason"] = "crop_too_small"
+            accepted.append({**d, "source": f"{d.get('source', 'SH17')} full", "person_id": i})
+
+        raw_candidates = list(window_proposals_by_person.get(i-1, []))
+        # Skip tight crop if person is already covered by a native context window, avoiding 20x blur stretch.
+        covered_by_window = bool(raw_candidates)
+        if not covered_by_window:
+            if x2-x1 >= 16 and y2-y1 >= 16:
+                local = ppe_detector.predict(image.crop((x1, y1, x2, y2)), conf=threshold)
+                for d in local:
+                    raw_candidates.append({
+                        **d,
+                        "bbox": [d["bbox"][0]+x1, d["bbox"][1]+y1, d["bbox"][2]+x1, d["bbox"][3]+y1],
+                        "source": f"{d.get('source', 'SH17')} local",
+                    })
+            else:
+                evidence["reason"] = "crop_too_small"
+
+        bare_heads = []
+        for d in raw_candidates:
+            if d["label"] == "head" and far_range:
+                if equipment_cost(p, d["bbox"], region["head"], "helmet") < 1.6 and d.get("score", 0.0) >= max(float(threshold), 0.45):
+                    bare_heads.append(d)
+                continue
+            if d["label"] not in ("helmet", "safety vest"):
+                continue
+            kind = "helmet" if d["label"] == "helmet" else "vest"
+            if kind == "vest" and intersection(p, d["bbox"])/max(area(d["bbox"]), 1e-9) < .7:
+                continue  # a neighbor at the crop border is not this person's garment
+            roi = region["head"] if kind == "helmet" else region["body"]
+            if equipment_cost(p, d["bbox"], roi, kind) >= 2:
+                continue
+            accepted.append({**d, "source": d.get("source", "SH17 local"), "person_id": i})
+
         accepted = nms_by_label(accepted)
         vest_candidates = [d for d in accepted if d["label"] == "safety vest"]
         if vest_candidates:
-            # Prefer a complete full-frame proposal to crop fragments. One garment per person.
-            best_vest = max(vest_candidates, key=lambda d: (d["source"] == "SH17 full", d["score"]))
+            best_vest = max(vest_candidates, key=lambda d: (str(d["source"]).endswith("full"), d["score"]))
             selected = [d for d in accepted if d["label"] != "safety vest"] + [best_vest]
         else:
             selected = accepted
+        has_local_helmet = any(d["label"] == "helmet" for d in selected)
         for d in selected:
             if d["label"] == "safety vest":
                 result.append(d)
                 evidence = {"status": "present", "reason": "specialist_detection", "score": d["score"]}
             elif not any(e["label"] == "helmet" and calculate_iou(e["bbox"], d["bbox"]) > .4 for e in result):
                 result.append(d)
-        verification[i] = {"vest": evidence}
+
+        head_w = region["head"][2] - region["head"][0]
+        head_h = region["head"][3] - region["head"][1]
+        if bare_heads and not has_local_helmet and min(head_w, head_h) >= 12.0 and (p[3] - p[1]) >= 48.0:
+            best_head = max(bare_heads, key=lambda d: d["score"])
+            helmet_evidence = {
+                "status": "absent",
+                "visible": True,
+                "explicit_negative": True,
+                "reason": "bare_head_detected",
+                "score": best_head["score"],
+            }
+
+        entry = {"vest": evidence}
+        if helmet_evidence is not None:
+            entry["helmet"] = helmet_evidence
+        verification[i] = entry
         audits.append({"person_id": i, "crop_box": [x1, y1, x2, y2],
+                       "used_context_window": covered_by_window,
                        "regions": region, "raw_local": local, "accepted": accepted,
-                       "selected": selected, "verification": evidence})
+                       "selected": selected, "verification": evidence,
+                       "helmet_verification": helmet_evidence})
     for d in geometry:
         if d["label"] == "safety vest":
             rejected.append({**d, "rejection_reason": "replaced_by_local_specialist_proposals"})
-    # Two overlapping person crops can rediscover the same physical garment.
-    # Deduplicate the actual proposals while preserving original person order/IDs.
     result = [d for d in result if d["label"] != "safety vest"] + nms_by_label(
         [d for d in result if d["label"] == "safety vest"])
-    # Keep audit/evidence consistent with the final proposals. NMS may remove a
-    # duplicate owned by another person; its old positive evidence is now stale.
     surviving_owners = {d["person_id"] for d in result if d["label"] == "safety vest"}
     for audit in audits:
         owner = audit["person_id"]
@@ -79,4 +167,9 @@ def refine_with_local_ppe(image, detections, poses, ppe_detector, threshold=.3):
             verification[owner]["vest"] = evidence
             audit["verification"] = evidence
             audit["selected"] = [d for d in audit["selected"] if d["label"] != "safety vest"]
-    return result, verification, {"rejected": rejected, "local_checks": audits, "full_specialist": full_specialist}
+    return result, verification, {
+        "rejected": rejected,
+        "local_checks": audits,
+        "context_windows": window_audits,
+        "full_specialist": full_specialist,
+    }

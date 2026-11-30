@@ -229,3 +229,39 @@ impostor.step({...different,seq:2,t:201});
 assert.equal(impostor.tracks.length,0,'different texture at nearby position must not inherit class');
 impostor.stop();assert.equal(impostor.recovering.length,0);
 console.log('PASS: recovery rejects unrelated appearance and clears on stop');
+
+// Far-range small 8x8 object (e.g. distant helmet on 320w frame = 24x24 on 960w hi frame)
+const tinyHiTex=Uint8Array.from({length:24*24},noise);
+function distantFrame(hx,hy,visible=true) {
+    const hiGray=new Uint8Array(960*540).fill(35);
+    if(visible) for(let y=0;y<24;y++) for(let x=0;x<24;x++) hiGray[(hy+y)*960+hx+x]=tinyHiTex[y*24+x];
+    const loGray=new Uint8Array(320*180).fill(35);
+    if(visible) for(let y=0;y<8;y++) for(let x=0;x<8;x++) loGray[(Math.floor(hy/3)+y)*320+Math.floor(hx/3)+x]=tinyHiTex[y*3*24+x*3];
+    return {width:320,height:180,gray:loGray,hi:{width:960,height:540,gray:hiGray}};
+}
+let farPrev=distantFrame(300,180), farBox=[100,60,108,68];
+for(let s=1;s<=6;s++) {
+    const farNext=distantFrame(300+s*6,180+s*3);
+    farBox=OpenVisionFlow.advance(farPrev,farNext,farBox);
+    assert.ok(farBox,`small distant target lost at step ${s}`);
+    assert.ok(Math.abs(farBox[0]-(100+s*2))<1.2);
+    assert.ok(Math.abs(farBox[1]-(60+s))<1.2);
+    farPrev=farNext;
+}
+assert.equal(OpenVisionFlow.advance(farPrev,distantFrame(0,0,false),farBox),null,'vanished distant target clears');
+console.log('PASS: native hi-res local window tracking for 8x8 distant targets');
+
+// 1:1 ROI zoom coordinate back-projection and construction state confirmation
+const roiTracker=new OpenVisionCameraTrack();roiTracker.start('roi-ppe');
+roiTracker.step({...distantFrame(360,210),seq:1,t:100});
+assert.equal(roiTracker.accept({
+    epoch:'roi-ppe',seq:1,width:480,height:324,roi:[0.25,0.20,0.75,0.80],
+    boxes:[{bbox:[120,102,144,126],label:'人员#1 · 未戴安全帽',score:.88,state:'violation'}]
+},120),true);
+assert.equal(roiTracker.tracks.length,1);
+assert.equal(roiTracker.tracks[0].state,'violation');
+assert.equal(roiTracker.tracks[0].confirmations,2,'server-verified construction state displays immediately');
+assert.ok(Math.abs(roiTracker.tracks[0].bbox[0]-120)<1 && Math.abs(roiTracker.tracks[0].bbox[1]-70)<1,
+    'ROI crop coordinates project accurately onto full tracking frame');
+console.log('PASS: 1:1 ROI zoom projection and construction compliance state');
+

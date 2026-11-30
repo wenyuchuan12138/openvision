@@ -1,10 +1,11 @@
-"""Grounded camera detection with bounded prompts and exact phrase labels."""
+"""Grounded camera detection with bounded prompts, exact labels, and far-range tiling."""
 from functools import lru_cache
 import os
 from pathlib import Path
 from src.execution_context import MODEL_LOCK
 from src.camera_vocabulary import COMMON_CLASSES, prompts_for, canonical_label
 from src.postprocess import nms_by_label, calculate_iou
+from src.sliced_detection import merge_slice_detections, tile_regions
 
 
 def merge_detections(primary, supplementary):
@@ -17,7 +18,36 @@ def merge_detections(primary, supplementary):
     return result
 
 
+def gate_small_candidates(grounded, fast, conf, previous_candidates=()):
+    """Accept sub-threshold small boxes only when dual-model or two-step corroborated."""
+    confirmed = [d for d in grounded if d['score'] >= conf]
+    fast_confirmed = [d for d in fast if d['score'] >= conf]
+    confirmed = merge_detections(confirmed, fast_confirmed)
+
+    sub_grounded = [d for d in grounded if d['score'] < conf]
+    sub_fast = [d for d in fast if d['score'] < conf]
+    corroborated = []
+    for item in sub_grounded + sub_fast:
+        box = item['bbox']
+        if min(box[2] - box[0], box[3] - box[1]) > 48:
+            continue  # Large objects do not need sub-threshold relaxation.
+        dual_agree = (
+            any(o['label'] == item['label'] and calculate_iou(box, o['bbox']) >= .40
+                for o in (fast if item in sub_grounded else grounded))
+        )
+        temporal_agree = any(
+            o['label'] == item['label'] and calculate_iou(box, o['bbox']) >= .35
+            for o in previous_candidates
+        )
+        if dual_agree or temporal_agree:
+            corroborated.append(item)
+    next_memory = [dict(d) for d in (sub_grounded + sub_fast)[:32]]
+    return merge_detections(confirmed, corroborated), next_memory
+
+
 class CameraDetector:
+    supports_far_range = True
+
     def __init__(self, detector=None, image_size=800, use_fast=None):
         self.use_fast = detector is None if use_fast is None else use_fast
         if detector is None:
@@ -30,8 +60,11 @@ class CameraDetector:
         self.default_classes = COMMON_CLASSES
         self.fast_model = None
         self.fast_prompts = None
+        self._tile_cursor = 0
+        self._recent_subthreshold = []
+        self._recent_key = None
 
-    def _fast_targets(self, image, targets, conf):
+    def _fast_targets(self, image, targets, conf, imgsz=640):
         if self.fast_model is None:
             root = Path(__file__).resolve().parents[1]
             os.environ.setdefault('YOLO_CONFIG_DIR', str(root/'.runtime/yolo'))
@@ -46,7 +79,7 @@ class CameraDetector:
         if prompts != self.fast_prompts:
             self.fast_model.set_classes(list(prompts))
             self.fast_prompts = prompts
-        result = self.fast_model.predict(image, conf=float(conf), imgsz=640,
+        result = self.fast_model.predict(image, conf=float(conf), imgsz=int(imgsz),
                                         iou=.5, agnostic_nms=False, verbose=False)[0]
         found = [dict(bbox=row[:4], score=row[4], label=canonical_label(result.names[int(row[5])], targets))
                  for row in result.boxes.data.cpu().tolist() if result.names[int(row[5])] in requested]
@@ -81,15 +114,80 @@ class CameraDetector:
             result.append((group, text, spans))
         return result
 
-    def predict_targets(self, image, targets, conf):
-        with MODEL_LOCK:
-            primary = self._grounded_targets(image, targets, conf)
-            if not self.use_fast:
-                return primary
-            return merge_detections(primary, self._fast_targets(image, targets, conf))
+    def _next_tiles(self, width, height, tile_size=640, tiles_per_step=2):
+        regions = tile_regions(width, height, size=tile_size, overlap=.2, max_tiles=25)
+        if len(regions) <= 1 or tiles_per_step <= 0:
+            return []
+        count = min(int(tiles_per_step), len(regions))
+        start = self._tile_cursor % len(regions)
+        self._tile_cursor = (start + count) % len(regions)
+        return [regions[(start + i) % len(regions)] for i in range(count)]
 
-    def _grounded_targets(self, image, targets, conf):
+    def _map_tile_boxes(self, items, region, image_size):
+        left, top, right, bottom = region
+        width, height = image_size
+        mapped = []
+        for item in items:
+            x1, y1, x2, y2 = item['bbox']
+            if ((left and x1 <= 2) or (top and y1 <= 2) or
+                    (right < width and x2 >= right - left - 2) or
+                    (bottom < height and y2 >= bottom - top - 2)):
+                continue
+            box = [max(left, left + x1), max(top, top + y1),
+                   min(right, left + x2), min(bottom, top + y2)]
+            if box[2] > box[0] and box[3] > box[1]:
+                mapped.append({**item, 'bbox': box})
+        return mapped
+
+    def predict_targets(self, image, targets, conf, far_range=False, tiles_per_step=2):
+        conf = float(conf)
+        with MODEL_LOCK:
+            if not far_range:
+                primary = self._grounded_targets(image, targets, conf)
+                if not self.use_fast:
+                    return primary
+                return merge_detections(primary, self._fast_targets(image, targets, conf))
+
+            key = tuple(targets)
+            if key != self._recent_key:
+                self._recent_subthreshold = []
+                self._recent_key = key
+            relaxed = max(.18, round(conf * .78, 4))
+            grounded_full = self._grounded_targets(
+                image, targets, relaxed, shortest_edge=max(self.image_size, 1024), longest_edge=1600
+            )
+            fast_full = self._fast_targets(image, targets, relaxed, imgsz=1280) if self.use_fast else []
+            full_merged, next_mem = gate_small_candidates(
+                grounded_full, fast_full, conf, self._recent_subthreshold
+            )
+
+            tiles = self._next_tiles(image.width, image.height, tile_size=640, tiles_per_step=tiles_per_step)
+            tile_grounded, tile_fast = [], []
+            for region in tiles:
+                crop = image.crop(region)
+                # Scan tiles with Grounding DINO when single/few targets are requested, or fast YOLO-World on __all__
+                if list(targets) != ['__all__'] or not self.use_fast:
+                    raw_g = self._grounded_targets(crop, targets, relaxed, shortest_edge=800, longest_edge=1333)
+                    tile_grounded.extend(self._map_tile_boxes(raw_g, region, image.size))
+                if self.use_fast:
+                    raw_f = self._fast_targets(crop, targets, relaxed, imgsz=640)
+                    tile_fast.extend(self._map_tile_boxes(raw_f, region, image.size))
+
+            if tile_grounded or tile_fast:
+                tile_merged, tile_mem = gate_small_candidates(
+                    tile_grounded, tile_fast, conf, self._recent_subthreshold
+                )
+                next_mem = (next_mem + tile_mem)[:32]
+                self._recent_subthreshold = next_mem
+                return merge_slice_detections(
+                    sorted(tile_merged, key=lambda d: d['score'], reverse=True), primary=full_merged
+                )
+            self._recent_subthreshold = next_mem
+            return full_merged
+
+    def _grounded_targets(self, image, targets, conf, shortest_edge=None, longest_edge=1333):
         import torch
+        shortest_edge = self.image_size if shortest_edge is None else int(shortest_edge)
         requested = tuple(prompts_for(list(targets), self.default_classes))
         # Competing scene categories help distinguish an object from its wearer
         # or background. Requested phrases come first and are never truncated.
@@ -101,7 +199,7 @@ class CameraDetector:
                 if not any(label in requested for label in group):
                     continue
                 inputs = self.processor(images=image, text=text, return_tensors='pt',
-                    size={'shortest_edge': self.image_size, 'longest_edge': 1333}).to(self.detector.device)
+                    size={'shortest_edge': shortest_edge, 'longest_edge': int(longest_edge)}).to(self.detector.device)
                 output = self.model(**inputs)
                 probabilities = output.logits[0].sigmoid()
                 # Score complete phrases, not token fragments or joined labels.

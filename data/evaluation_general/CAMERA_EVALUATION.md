@@ -73,3 +73,17 @@
 实际回调补充测试（`outputs/camera_joint_hd_api.json`）：JPEG 质量 85，853×540 的两只杯子均匹配，IoU 为 0.965、0.990，返回坐标尺寸正确。587×386 工地样图在通用识别模式下匹配 3 顶安全帽和 1 件背心，另一件部分遮挡背心未匹配，因此该测试整体失败。
 
 同图另以 `camera_construction.inspect_frame(image, .25)` 执行专用工地完整链路，真实模型检出 3 人、3 顶安全帽和 2 件背心；人工查看输出图确认对应目标有框。第三人的背心保留无法判断。证据为 `outputs/camera_construction_current.json` 与同名 JPG。本机 CPU 含加载约 50.84 秒。这只能确认该静态样图的专用流程有效，不能等同于现场视频、Colab GPU 或通用模式全类别验收。
+
+## 2026-11-30：5–20 米远距离仿真测评与训练准入
+
+新增按广角镜头视场角（默认 70°）与目标物理尺寸投影的距离测评脚本，按像素高度分五档（`<12px`、`12–24px`、`24–48px`、`48–96px`、`≥96px`）统计召回与每帧未匹配预测：
+
+```powershell
+# Colab GPU 上下载公开工地测试集并运行 5/10/15/20 米双模式测评
+python tests/benchmark_camera_distance.py --download-public --mode both --output outputs/camera_distance_baseline.json
+
+# Colab GPU 上微调 YOLOv8s-P2 远距工地模型并执行准入门槛对比
+python train_far_ppe.py --epochs 45 --output outputs/far_ppe_training/gate_report.json
+```
+
+本机无 GPU，已完成光学投影数学关系、远距上下文窗口合并、像素不足三态护栏、轮转分块防误报、准入门槛与浏览器 `8×8` 小框局部高分跟踪的单元回归测试；真实 Colab T4 下的 `yolov8s-p2` 训练指标与 15–20 米端到端延迟需在 Colab GPU 运行上述命令生成实测报告。

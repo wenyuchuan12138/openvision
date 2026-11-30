@@ -27,7 +27,8 @@ class YOLODetector:
     def predict(
             self,
             image_path,
-            conf = 0.3
+            conf = 0.3,
+            imgsz = None
     ):
         """
         对图片进行YOLO检测
@@ -39,10 +40,15 @@ class YOLODetector:
         输出：
         detections: 统一格式检测结果
         """
+        if imgsz is None:
+            from src.execution_context import SMALL_OBJECTS
+            imgsz = 1280 if SMALL_OBJECTS.get() else 640
 
         results = self.model(
             image_path,
-            conf = conf
+            conf = conf,
+            imgsz = int(imgsz),
+            verbose = False
         )
 
         detections = []

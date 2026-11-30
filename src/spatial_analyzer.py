@@ -1,9 +1,12 @@
-"""One-to-one matching with explicit present/absent/unknown PPE states."""
+"""One-to-one matching with explicit present/absent/unknown PPE states and resolution guardrails."""
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 from src.safety_geometry import get_pose_head_region, person_regions, equipment_cost  # get_pose_head_region re-exported
 
 STATUS_TEXT = {"present": "已佩戴", "absent": "明确未佩戴", "unknown": "无法判断"}
+MIN_PERSON_HEIGHT_PX = 40.0
+MIN_HEAD_SIDE_PX = 10.0
+MIN_BODY_SIDE_PX = 14.0
 
 
 def assign_equipment(persons, equipment, cost_fn):
@@ -18,8 +21,20 @@ def assign_equipment(persons, equipment, cost_fn):
     return {int(r): int(c) for r, c in zip(rows, cols) if c < len(equipment) and costs[r, c] < 2.}
 
 
-def decide_status(matched, evidence=None):
-    """Absence requires explicit local negative evidence, never just a missing box."""
+def _resolution_insufficient(person_box, region, kind):
+    ph = person_box[3] - person_box[1]
+    if ph < MIN_PERSON_HEIGHT_PX:
+        return True
+    roi = region["head"] if kind == "helmet" else region["body"]
+    rw, rh = roi[2] - roi[0], roi[3] - roi[1]
+    limit = MIN_HEAD_SIDE_PX if kind == "helmet" else MIN_BODY_SIDE_PX
+    return min(rw, rh) < limit
+
+
+def decide_status(matched, evidence=None, resolution_insufficient=False):
+    """Absence requires explicit local negative evidence and sufficient pixel resolution."""
+    if resolution_insufficient and not matched:
+        return "unknown", "distance_or_resolution_insufficient"
     if evidence is None:
         return ("present", "geometric_match") if matched else ("unknown", "no_positive_match")
     state = evidence.get("status", "unknown")
@@ -46,13 +61,15 @@ def analyze_person_safety_by_spatial_relation(detections, pose_results=None, ver
         row = {"person_id": i+1, "person_bbox": person["bbox"], "regions": regions[i], "risks": []}
         for kind, key in [("helmet", "has_helmet"), ("vest", "has_safety_vest")]:
             matched = assignments[kind].get(i)
-            status, reason = decide_status(matched is not None, evidence.get(kind))
+            low_res = _resolution_insufficient(person["bbox"], regions[i], kind)
+            status, reason = decide_status(matched is not None, evidence.get(kind), resolution_insufficient=low_res)
             row[kind+"_status"], row[kind+"_reason"] = status, reason
             row[kind+"_match_index"] = matched
             row[key] = {"present": True, "absent": False, "unknown": None}[status]
             if status != "present":
                 name = "安全帽" if kind == "helmet" else "反光背心"
-                row["risks"].append(f"{name}：{STATUS_TEXT[status]}")
+                suffix = "（像素过小·待复核）" if reason == "distance_or_resolution_insufficient" else ""
+                row["risks"].append(f"{name}：{STATUS_TEXT[status]}{suffix}")
         if not row["risks"]:
             row["risks"].append("两项装备均有穿戴证据")
         results.append(row)
