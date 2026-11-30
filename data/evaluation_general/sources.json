@@ -2,5 +2,13 @@
   "cats.png": {
     "url": "https://huggingface.co/datasets/huggingface/documentation-images/resolve/main/coco_sample.png",
     "purpose": "Research smoke test; not included in deployment bundle"
+  },
+  "bus.jpg": {
+    "url": "https://ultralytics.com/images/bus.jpg",
+    "purpose": "Research smoke test; copied from installed Ultralytics assets, excluded from deployment bundle"
+  },
+  "zidane.jpg": {
+    "url": "https://ultralytics.com/images/zidane.jpg",
+    "purpose": "Research smoke test; copied from installed Ultralytics assets, excluded from deployment bundle"
   }
 }

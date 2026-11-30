@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "annotation_provenance": "assistant_visual_reference_requires_user_confirmation",
+  "note": "根据示例图可见目标给出的近似框，仅作固定回归基线，不是独立人工验收集。",
+  "samples": [
+    {"image": "cats.png", "query": "框出所有猫", "scene": "general", "expected": [
+      {"label": "cat", "bbox": [8, 52, 320, 475]},
+      {"label": "cat", "bbox": [345, 22, 639, 375]}
+    ]},
+    {"image": "cats.png", "query": "框出遥控器", "scene": "general", "expected": [
+      {"label": "remote control", "bbox": [40, 72, 175, 118]},
+      {"label": "remote control", "bbox": [332, 75, 374, 190]}
+    ]}
+  ]
+}

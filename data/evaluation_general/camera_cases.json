@@ -1,0 +1,14 @@
+{
+  "note": "Development smoke cases with approximate visual annotations, not an independent accuracy benchmark. Coordinates refer to original images.",
+  "cases": [
+    {"image": "data/evaluation_general/cats.png", "query": "猫", "label": "cat", "boxes": [[8,52,320,475],[345,22,639,375]]},
+    {"image": "data/evaluation_general/cats.png", "query": "遥控器", "label": "remote control", "boxes": [[40,72,175,118],[332,75,374,190]]},
+    {"image": "data/evaluation_general/cats.png", "query": "杯子", "label": "cup", "boxes": []},
+    {"image": "data/images/a271fbaff968c95c89a852f5d646f1a.png", "query": "安全帽", "label": "helmet", "boxes": [[100,63,130,95],[211,64,241,94],[239,54,269,85]]},
+    {"image": "data/images/a271fbaff968c95c89a852f5d646f1a.png", "query": "反光背心", "label": "safety vest", "boxes": [[75,96,151,169],[191,101,242,178]]},
+    {"image": "data/evaluation_general/cats.png", "query": "沙发", "label": "couch", "boxes": [[0,0,640,480]]},
+    {"image": "data/evaluation_general/bus.jpg", "query": "公交车", "label": "bus", "boxes": [[0,230,810,760]]},
+    {"image": "data/evaluation_general/zidane.jpg", "query": "领带", "label": "tie", "boxes": [[431,430,517,715],[976,295,1141,710]]},
+    {"image": "data/evaluation_general/bus.jpg", "query": "遥控器", "label": "remote control", "boxes": []}
+  ]
+}
