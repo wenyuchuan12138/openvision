@@ -1,0 +1,29 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>工作服局部标注</title><style>body{font:17px/1.6 system-ui;margin:24px;background:#f3f5f7;color:#183044}main{max-width:1200px;margin:auto}canvas{max-width:100%;height:auto;touch-action:none;background:#ddd}button,select,input,textarea{font:inherit;margin:5px;padding:8px}textarea{width:90%}section{background:white;padding:16px;margin:12px 0}#message{color:#9c3500}li button{font-size:14px}</style>
+<main><h1>工作服局部标注</h1><p>仅显示你已接受的样本。拖动框选一件衣物的可见部分；同一人叠穿不同衣物可分别标注。无需完整人体。保存到列表后再导出；关闭页面前请导出文件。</p>
+<button id="prev">上一张</button><span id="title"></span><button id="next">下一张</button><button id="export">导出标注草稿</button>
+<p id="note"></p><canvas id="canvas"></canvas><section>
+<label>工作服 <select id="state"><option value="unknown">无法确认</option><option value="present">是</option><option value="absent">否（普通服装）</option></select></label>
+<label>款式 <select id="style"><option value="unknown">未知</option><option value="vest">背心</option><option value="short_sleeve">短袖</option><option value="long_sleeve">长袖</option><option value="jacket">外套</option><option value="coverall">连体</option></select></label>
+<label>可见部位 <select id="region"><option value="upper_body">上身</option><option value="full">完整服装</option><option value="chest_shoulder">胸肩</option><option value="torso">躯干</option><option value="sleeve">袖子</option><option value="other">其他</option></select></label>
+<label>反光条外观 <select id="reflective"><option value="unknown">未知</option><option value="present">可见</option><option value="absent">无</option></select></label>
+<input id="person" placeholder="人员编号，例如 P1"><input id="color" placeholder="颜色，例如橙/深蓝/拼色">
+<textarea id="evidence" placeholder="判断依据：衣物边缘、口袋、袖口、反光条组合等。不能仅填写在工地或戴帽子。"></textarea>
+<button id="save">保存当前框</button><p id="message"></p><ul id="list"></ul></section>
+<p>导出的是标注草稿，不自动进入训练；来源许可、场景分组及复核完成后才能准备训练集。</p></main>
+<script>
+const samples=__SAMPLES__;let index=0,box=null,start=null,dirty=false;
+const $=id=>document.getElementById(id), canvas=$('canvas'),ctx=canvas.getContext('2d'),img=new Image();
+function draw(){ctx.clearRect(0,0,canvas.width,canvas.height);ctx.drawImage(img,0,0,canvas.width,canvas.height);const rows=samples[index].annotations||[];for(const [i,a] of rows.entries())paint(a.visible_garment_box,'#00b36b',i+1);if(box)paint(box,'#ff5500','新');}
+function paint(b,color,label){ctx.strokeStyle=color;ctx.lineWidth=3;ctx.strokeRect(b[0]*canvas.width,b[1]*canvas.height,(b[2]-b[0])*canvas.width,(b[3]-b[1])*canvas.height);ctx.fillStyle=color;ctx.font='20px sans-serif';ctx.fillText(label,b[0]*canvas.width+3,b[1]*canvas.height+22);}
+function load(){box=null;start=null;$('message').textContent='';$('title').textContent=`${index+1}/${samples.length} ${samples[index].sample_id}`;$('note').textContent=samples[index].scope_note;img.onload=()=>{canvas.width=Math.min(1100,img.naturalWidth);canvas.height=Math.round(canvas.width*img.naturalHeight/img.naturalWidth);draw();};img.src=samples[index].preview;list();}
+function point(e){const r=canvas.getBoundingClientRect();return [Math.max(0,Math.min(1,(e.clientX-r.left)/r.width)),Math.max(0,Math.min(1,(e.clientY-r.top)/r.height))];}
+canvas.onpointerdown=e=>{start=point(e);canvas.setPointerCapture(e.pointerId);};
+canvas.onpointermove=e=>{if(!start)return;const p=point(e);box=[Math.min(start[0],p[0]),Math.min(start[1],p[1]),Math.max(start[0],p[0]),Math.max(start[1],p[1])];draw();};
+canvas.onpointerup=()=>{start=null;};canvas.onpointercancel=()=>{start=null;};
+function list(){$('list').replaceChildren();for(const [i,a] of (samples[index].annotations||[]).entries()){const li=document.createElement('li');li.textContent=`${i+1}: ${a.workwear} / ${a.style} / ${a.visible_region} `;const b=document.createElement('button');b.textContent='删除';b.onclick=()=>{samples[index].annotations.splice(i,1);dirty=true;list();draw();};li.append(b);$('list').append(li);}}
+$('save').onclick=()=>{if(!box||box[2]<=box[0]||box[3]<=box[1]){$('message').textContent='请先拖动绘制有效框。';return;}if($('state').value==='present'&&!$('evidence').value.trim()){$('message').textContent='请填写可见判断依据。';return;}const s=samples[index];s.annotations??=[];s.annotations.push({workwear:$('state').value,style:$('style').value,visible_region:$('region').value,reflective_appearance:$('reflective').value,person_id:$('person').value.trim(),color:$('color').value.trim()||'unknown',evidence:$('evidence').value.trim(),visible_garment_box:box,review_status:'draft'});dirty=true;box=null;list();draw();$('message').textContent='已加入草稿，记得导出。';};
+$('prev').onclick=()=>{index=(index+samples.length-1)%samples.length;load();};$('next').onclick=()=>{index=(index+1)%samples.length;load();};
+$('export').onclick=()=>{const rows=samples.map(({preview,...s})=>({...s,training_eligible:false,annotation_status:'draft'}));const blob=new Blob([JSON.stringify({schema_version:2,task:'construction_workwear',samples:rows},null,2)],{type:'application/json'});const u=URL.createObjectURL(blob),a=document.createElement('a');a.href=u;a.download='workwear_annotations_draft.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),10000);$('message').textContent='请确认下载文件已保存；草稿尚未完成复核。';};
+window.onbeforeunload=e=>{if(dirty){e.preventDefault();e.returnValue='';}};load();
+</script></html>
