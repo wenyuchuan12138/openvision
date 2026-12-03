@@ -33,7 +33,7 @@ def _resolve_ppe_test_dir(hint_dir):
         ROOT / ".runtime/far_ppe_build/dataset",
     ]
     for c in candidates:
-        if (c / "images/test").is_dir():
+        if any((c / f"labels/{s}").is_dir() and any((c / f"labels/{s}").glob("*.txt")) for s in ("test", "val")):
             return c
     from src.far_range_benchmark import download_construction_ppe
     target = ROOT / ".runtime/far_ppe_build/raw/construction-ppe"

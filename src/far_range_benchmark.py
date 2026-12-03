@@ -190,7 +190,7 @@ def download_construction_ppe(target_dir):
     import zipfile
 
     target_dir = Path(target_dir)
-    if (target_dir / 'images/test').is_dir():
+    if any((target_dir / f'labels/{s}').is_dir() and any((target_dir / f'labels/{s}').glob('*.txt')) for s in ('test', 'val')):
         return target_dir
     target_dir.parent.mkdir(parents=True, exist_ok=True)
     archive = target_dir.parent / 'construction-ppe.zip'
@@ -215,6 +215,9 @@ def load_yolo_split(dataset_dir, split='test', class_map=None, limit=30):
                      if (dataset_dir / 'far_ppe.yaml').is_file() else CONSTRUCTION_PPE_CLASSES)
     img_dir = dataset_dir / 'images' / split
     lbl_dir = dataset_dir / 'labels' / split
+    if split == 'test' and (not lbl_dir.is_dir() or not any(lbl_dir.glob('*.txt'))):
+        img_dir = dataset_dir / 'images/val'
+        lbl_dir = dataset_dir / 'labels/val'
     items = []
     if not img_dir.is_dir():
         return items
