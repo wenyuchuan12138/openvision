@@ -130,7 +130,8 @@ def build_studio():
                             selected = gr.Dropdown([], label='图片 / 视频关键帧', scale=6, show_label=False)
                             next_button = gr.Button('→', min_width=42, scale=0)
                         view = gr.Radio([('标注', 'result'), ('原图', 'original'), ('复核', 'review')], value='result', label='视图', scale=3, min_width=0, show_label=False, elem_id='studio-view')
-                        picture = gr.Image(type='pil', interactive=False, height=365, label='识别画面', elem_id='studio-picture', buttons=['download', 'fullscreen'])
+                        picture = gr.Image(type='pil', interactive=False, height=365, label='识别画面（小目标不遮挡文字，点击任意框查看详情）', elem_id='studio-picture', buttons=['download', 'fullscreen'])
+                        box_inspect = gr.Textbox(label='点选框详情', show_label=False, placeholder='点击画面中的检测框，此处显示该目标详细说明与像素尺寸', lines=1, interactive=False)
                         summary = gr.Textbox(label='结论摘要', show_label=False, lines=2, max_lines=5, interactive=False)
                         with gr.Row(elem_id='studio-actions'):
                             save = gr.Button('保存结果', variant='primary')
@@ -273,4 +274,7 @@ def build_studio():
             return choice,gr.update(selected='review'),*updates
         event_open.click(locate_event,[c,event_pick,view],[selected,panels]+display_outputs)
         report_export.click(lambda ctrl:gr.update(value=ctrl.export_report(),visible=True),c,report_file)
+        def on_picture_select(ctrl, evt: gr.SelectData):
+            return ctrl.inspect_point(evt.index[0], evt.index[1])
+        picture.select(on_picture_select, [c], [box_inspect], queue=False)
     return {'show':show,'poll':poll,'begin':begin,'changed':changed,'opened':opened,'events':events,'locate_event':locate_event}

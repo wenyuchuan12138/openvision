@@ -239,9 +239,11 @@ globalThis.OpenVisionCameraTrack = class {
             ];
             if(bbox[2]<=bbox[0] || bbox[3]<=bbox[1]) return [];
             const state=d.state ? String(d.state) : null;
+            const detail=d.detail ? String(d.detail) : '';
             return [{
                 bbox,
                 label:String(d.label),
+                detail,
                 score:Number(d.score||0),
                 state,
                 detected:first.t,

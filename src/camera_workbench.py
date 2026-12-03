@@ -109,8 +109,9 @@ class CameraSession:
                 MODEL_LOCK.release()
             draw = ImageDraw.Draw(frame)
             for d in found:
-                draw.rectangle(d['bbox'], outline='#18b88b', width=3)
-                draw.text(d['bbox'][:2], d['label'], fill='#18b88b', stroke_width=1, stroke_fill='black')
+                draw.rectangle(d['bbox'], outline='#18b88b', width=2)
+                if (d['bbox'][2] - d['bbox'][0]) >= 68 and (d['bbox'][3] - d['bbox'][1]) >= 56:
+                    draw.text(d['bbox'][:2], d['label'], fill='#18b88b', stroke_width=1, stroke_fill='black')
             count_msg = f'当前帧：{len(found)} 个目标{_min_box_summary(found)}' if found else '当前帧未发现目标'
             message = f'识别目标：{query}\n{count_msg} · {engine} · 处理 {time.monotonic()-started:.2f} 秒'
         except Exception as error:
@@ -196,7 +197,7 @@ def build_camera_workbench():
         with gr.Row():
             gr.HTML('<section id="ov-camera-v4"><p class="camera-status" role="status">摄像头未开启</p><video autoplay playsinline muted style="display:block;width:100%;height:360px;object-fit:contain;background:#14202c;border-radius:12px"></video></section>')
             with gr.Column():
-                gr.HTML('<p id="ov-result-rate">检测更新：等待画面</p><p id="ov-track-status">实时跟踪：等待摄像头</p><canvas id="ov-live-result" style="display:block;width:100%;height:360px;object-fit:contain;background:#14202c;border-radius:12px"></canvas><img id="ov-still-result" alt="工地单帧复核" style="display:none;width:100%;height:360px;object-fit:contain">')
+                gr.HTML('<p id="ov-result-rate">检测更新：等待画面</p><p id="ov-track-status">实时跟踪：等待摄像头</p><canvas id="ov-live-result" style="display:block;width:100%;height:360px;object-fit:contain;background:#14202c;border-radius:12px"></canvas><div id="ov-target-chips" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;min-height:26px;font-size:13px;color:#cbd5e1">悬停或点击画面检测框查看详情</div><img id="ov-still-result" alt="工地单帧复核" style="display:none;width:100%;height:360px;object-fit:contain">')
                 result = gr.HTML(label='当前识别画面')
         result.change(fn=None, inputs=result, outputs=[], queue=False, js="""(html) => {
             const label=document.getElementById('ov-result-rate');

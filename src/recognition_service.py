@@ -356,7 +356,8 @@ def openvision_predict(
         detection_image = draw_detections(
             image = pil_image,
             detections = detections,
-            save_path = output("detection_result.jpg")
+            save_path = output("detection_result.jpg"),
+            spatial_report = spatial_report,
         )
 
         # 第五步 生成检测报告

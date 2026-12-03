@@ -80,7 +80,7 @@ def main():
                 canvas, proj_refs, _ = simulate_distance_frame(img, refs, d, canvas_size=(cw, ch))
                 sent, scale = resize_like_browser(canvas)
                 t0 = time.perf_counter()
-                out = inspect_frame(sent, args.threshold, far_range=max_w > 960, details=True)
+                out = inspect_frame(sent, args.threshold, far_range=max_w > 960, details=True, include_equipment=True)
                 elapsed = (time.perf_counter() - t0) * 1000.0
                 boxes = out[2] if len(out) >= 3 and out[2] is not None else []
                 preds = [{**b, 'bbox': [v / scale for v in b['bbox']]} for b in boxes]

@@ -211,8 +211,9 @@ class ImageWorkspace:
                 continue
             color = {'satisfied': '#16a765', 'not_satisfied': '#e03d3d', 'unknown': '#e0a020'}[row['status']]
             draw.rectangle(row['bbox'], outline=color, width=2)
-            text = f"#{row['object_id']} {row['label']}"[:25]
-            draw.text((row['bbox'][0], max(0, row['bbox'][1]-17)), text, font=font, fill=color, stroke_width=1, stroke_fill='black')
+            if (row['bbox'][2] - row['bbox'][0]) >= 68 and (row['bbox'][3] - row['bbox'][1]) >= 56:
+                text = f"#{row['object_id']} {row['label']}"[:25]
+                draw.text((row['bbox'][0], max(0, row['bbox'][1]-17)), text, font=font, fill=color, stroke_width=1, stroke_fill='black')
         return image
 
     def table(self, ids=None):

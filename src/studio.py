@@ -177,6 +177,39 @@ class Studio:
         picture = None if task.get('input_error') else self.images.workspace.render(self.selected, view)
         return picture, summary, rows, boxes, persons, [], task
 
+    def inspect_point(self, x, y):
+        if self.selected is None:
+            return ''
+        if self.kind == 'video':
+            rec = self.video.snapshot() or {}
+            frames = rec.get('keyframes') or []
+            idx = int(self.selected)
+            if not (0 <= idx < len(frames)):
+                return ''
+            candidates = []
+            for p in frames[idx].get('persons') or []:
+                bx = p['bbox']
+                if bx[0] - 6 <= x <= bx[2] + 6 and bx[1] - 6 <= y <= bx[3] + 6:
+                    area = max(1.0, (bx[2] - bx[0]) * (bx[3] - bx[1]))
+                    st = (p.get('decision') or {}).get('status', 'unknown')
+                    candidates.append((area, f"轨迹 {p['track_id']} · {STATUS_TEXT.get(st, st)}（{round(bx[2]-bx[0])}×{round(bx[3]-bx[1])} px）"))
+            return min(candidates)[1] if candidates else '未点中目标框（请点击框内区域）'
+        task = self.images.workspace.tasks.get(self.selected) or {}
+        r = task.get('result') or {}
+        persons_map = {p['person_id']: p for p in r.get('persons') or []}
+        candidates = []
+        for o in r.get('objects') or []:
+            bx = o['bbox']
+            if bx[0] - 6 <= x <= bx[2] + 6 and bx[1] - 6 <= y <= bx[3] + 6:
+                area = max(1.0, (bx[2] - bx[0]) * (bx[3] - bx[1]))
+                oid = o.get('object_id')
+                p_info = persons_map.get(oid) if o.get('label') == 'person' else None
+                extra = ''
+                if p_info:
+                    extra = f" ｜ 安全帽：{p_info.get('helmet_status')} · 背心：{p_info.get('vest_status')}"
+                candidates.append((area, f"#{oid} {o['label']} · {STATUS_TEXT.get(o.get('status'), '')}{extra}（{round(bx[2]-bx[0])}×{round(bx[3]-bx[1])} px）"))
+        return min(candidates)[1] if candidates else '未点中目标框（小目标已隐藏框边文字，点击任意框查看详情）'
+
     def review(self, boxes, persons, track, verdict, note):
         if self.active or self.selected is None:
             raise ValueError('请先等待任务结束并选择结果。')

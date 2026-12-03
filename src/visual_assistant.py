@@ -66,9 +66,10 @@ def render_objects(image, objects, selected_ids, unknown_ids=()):
             continue
         color = "lime" if identity in selected_ids else "orange"
         draw.rectangle(obj["bbox"], outline=color, width=max(2, image.width//450))
-        draw.text((obj["bbox"][0], max(0, obj["bbox"][1]-20)),
-                  f"#{identity} {obj['label']}" + (" ?" if identity in unknown_ids else ""),
-                  fill=color, font=font, stroke_width=1, stroke_fill="black")
+        if (obj["bbox"][2] - obj["bbox"][0]) >= 68 and (obj["bbox"][3] - obj["bbox"][1]) >= 56:
+            draw.text((obj["bbox"][0], max(0, obj["bbox"][1]-20)),
+                      f"#{identity} {obj['label']}" + (" ?" if identity in unknown_ids else ""),
+                      fill=color, font=font, stroke_width=1, stroke_fill="black")
     return result
 
 

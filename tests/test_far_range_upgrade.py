@@ -182,6 +182,34 @@ class FarRangeUpgradeTests(unittest.TestCase):
         self.assertTrue(check_promotion_gate(base, good)['passed'])
         self.assertFalse(check_promotion_gate(base, bad_fp)['passed'])
 
+    def test_single_person_box_merging_and_hover_preview_without_text_clutter(self):
+        from src.interactive_preview import interactive_boxes_html
+        from src.visualizer import draw_detections
+
+        detections = [
+            {'label': 'person', 'bbox': [100, 100, 124, 152], 'score': 0.88},
+            {'label': 'helmet', 'bbox': [106, 98, 118, 110], 'score': 0.81},
+            {'label': 'safety vest', 'bbox': [103, 115, 121, 136], 'score': 0.84},
+        ]
+        report = analyze(detections)
+        boxes = build_live_construction_boxes({'detections': detections, 'spatial_report': report})
+        # Matched helmet & vest are merged into the single person box instead of 3 stacked boxes.
+        self.assertEqual(len(boxes), 1)
+        self.assertEqual(boxes[0]['state'], 'compliant')
+        self.assertIn('安全帽：已佩戴', boxes[0]['detail'])
+        self.assertIn('反光背心：已佩戴', boxes[0]['detail'])
+
+        # Small box (<68x56) draws border at (100, 100) without dark #17212B text banner above it.
+        canvas = Image.new('RGB', (300, 300), (255, 255, 255))
+        rendered = draw_detections(canvas, detections, spatial_report=report)
+        self.assertNotEqual(rendered.getpixel((100, 100)), (255, 255, 255))
+        self.assertEqual(rendered.getpixel((104, 88)), (255, 255, 255))
+
+        preview = interactive_boxes_html(canvas, boxes, title='远距测试', crop_region=(80, 80, 200, 200))
+        self.assertIn('ovp-tip', preview)
+        self.assertIn('安全帽：已佩戴', preview)
+        self.assertIn('24×52 px', preview)
+
 
 if __name__ == '__main__':
     unittest.main()
