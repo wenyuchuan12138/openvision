@@ -35,15 +35,13 @@ def _resolve_ppe_test_dir(hint_dir):
     for c in candidates:
         if (c / "images/test").is_dir():
             return c
-    from tests.benchmark_camera_distance import download_construction_ppe
+    from src.far_range_benchmark import download_construction_ppe
     target = ROOT / ".runtime/far_ppe_build/raw/construction-ppe"
-    download_construction_ppe(target)
-    return target if (target / "images/test").is_dir() else target.parent
+    return download_construction_ppe(target)
 
 
 def _run_distance_eval(weights_path, ppe_dir, limit=20, eval_imgsz=960):
-    from tests.benchmark_camera_distance import load_yolo_split
-    from src.far_range_benchmark import evaluate_by_pixel_height, simulate_distance_frame
+    from src.far_range_benchmark import evaluate_by_pixel_height, load_yolo_split, simulate_distance_frame
     from src.ppe_detector import PPEDetector
 
     resolved_dir = _resolve_ppe_test_dir(ppe_dir)

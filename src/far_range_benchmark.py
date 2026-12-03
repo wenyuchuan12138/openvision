@@ -176,3 +176,68 @@ def evaluate_by_pixel_height(samples, iou_threshold=0.5):
         'height_bins': bins,
         'by_label': by_label,
     }
+
+
+CONSTRUCTION_PPE_URL = 'https://github.com/ultralytics/assets/releases/download/v0.0.0/construction-ppe.zip'
+CONSTRUCTION_PPE_CLASSES = {0: 'helmet', 2: 'safety vest', 6: 'person', 7: 'head'}
+REMAPPED_FAR_PPE_CLASSES = {0: 'person', 1: 'helmet', 2: 'safety vest', 3: 'head'}
+
+
+def download_construction_ppe(target_dir):
+    """Download official Ultralytics construction-ppe dataset (research/eval only; not committed)."""
+    from pathlib import Path
+    import urllib.request
+    import zipfile
+
+    target_dir = Path(target_dir)
+    if (target_dir / 'images/test').is_dir():
+        return target_dir
+    target_dir.parent.mkdir(parents=True, exist_ok=True)
+    archive = target_dir.parent / 'construction-ppe.zip'
+    if not archive.is_file():
+        print(f'Downloading {CONSTRUCTION_PPE_URL} -> {archive} ...', flush=True)
+        urllib.request.urlretrieve(CONSTRUCTION_PPE_URL, archive)
+    with zipfile.ZipFile(archive) as zf:
+        for member in zf.infolist():
+            dest = (target_dir.parent / member.filename).resolve()
+            if not dest.is_relative_to(target_dir.parent.resolve()):
+                raise ValueError('Unsafe path in archive')
+        zf.extractall(target_dir.parent)
+    return target_dir if (target_dir / 'images/test').is_dir() else target_dir.parent
+
+
+def load_yolo_split(dataset_dir, split='test', class_map=None, limit=30):
+    from pathlib import Path
+
+    dataset_dir = Path(dataset_dir)
+    if class_map is None:
+        class_map = (REMAPPED_FAR_PPE_CLASSES
+                     if (dataset_dir / 'far_ppe.yaml').is_file() else CONSTRUCTION_PPE_CLASSES)
+    img_dir = dataset_dir / 'images' / split
+    lbl_dir = dataset_dir / 'labels' / split
+    items = []
+    if not img_dir.is_dir():
+        return items
+    for img_path in sorted(img_dir.glob('*.*'))[:limit]:
+        lbl_path = lbl_dir / (img_path.stem + '.txt')
+        if not lbl_path.is_file():
+            continue
+        with Image.open(img_path) as im:
+            rgb = im.convert('RGB').copy()
+        w, h = rgb.size
+        refs = []
+        for line in lbl_path.read_text(encoding='utf-8').splitlines():
+            parts = line.split()
+            if len(parts) < 5:
+                continue
+            cid = int(parts[0])
+            if cid not in class_map:
+                continue
+            cx, cy, bw, bh = map(float, parts[1:5])
+            refs.append({
+                'label': class_map[cid],
+                'bbox': [(cx - bw / 2) * w, (cy - bh / 2) * h, (cx + bw / 2) * w, (cy + bh / 2) * h],
+            })
+        if refs:
+            items.append((img_path.name, rgb, refs))
+    return items
