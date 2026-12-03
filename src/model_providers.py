@@ -9,7 +9,7 @@ from src.runtime import vlm_enabled
 from src.detector import GroundingDINODetector
 from src.yolo_detector import YOLODetector
 from src.pose_detector import YOLOPoseDetector
-from src.ppe_detector import PPEDetector
+from src.ppe_detector import PPEDetector, resolve_ppe_weights
 from src.segmenter import SAMSegmenter
 
 # 初始化YOLO模型
@@ -46,9 +46,27 @@ ppe_detector = None
 
 def get_ppe_detector():
     global ppe_detector
-    if ppe_detector is None:
-        ppe_detector = PPEDetector()
+    expected = resolve_ppe_weights()
+    if ppe_detector is None or getattr(ppe_detector, "model_path", None) != expected:
+        ppe_detector = PPEDetector(expected)
     return ppe_detector
+
+
+def release_gpu_models():
+    """Free cached heavy GPU models in the notebook process before training."""
+    import gc
+    global segmenter, ppe_detector
+    segmenter = None
+    ppe_detector = None
+    for cached in (get_vlm, get_detector, get_yolo_detector, get_pose_detector):
+        cached.cache_clear()
+    gc.collect()
+    try:
+        import torch
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
 
 def get_segmenter():
     """

@@ -138,13 +138,15 @@ def prepare_far_ppe_dataset(source_dir, output_dir, augment_distant_train=True, 
     return yaml_path, manifest
 
 
-def build_far_ppe_train_args(data_yaml, project_dir, epochs=45, imgsz=960, batch=8, device=0):
+def build_far_ppe_train_args(data_yaml, project_dir, epochs=45, imgsz=960, batch=8, device=0, workers=2):
     return {
         "data": str(data_yaml),
         "epochs": int(epochs),
         "imgsz": int(imgsz),
         "batch": int(batch),
+        "workers": int(workers),
         "device": device,
+        "amp": True,
         "scale": 0.8,
         "mosaic": 1.0,
         "copy_paste": 0.25,
@@ -196,12 +198,22 @@ def check_promotion_gate(baseline_distances, candidate_distances, max_fp_ratio=1
 
 def train_far_ppe_on_colab(root=None, epochs=45, imgsz=960, batch=8, promote_if_passed=True):
     """End-to-end Colab GPU workflow: download dataset -> train YOLOv8s-P2 -> gate check -> optional install."""
+    import gc
     import torch
     from ultralytics import YOLO
     from src.ppe_detector import FAR_PPE_WEIGHTS
 
     if not torch.cuda.is_available():
         raise RuntimeError("Far-PPE training requires a CUDA GPU (run on Colab free GPU, not local CPU).")
+    free_bytes, _ = torch.cuda.mem_get_info()
+    free_gb = free_bytes / (1024 ** 3)
+    if free_gb < 7.5 and batch > 4:
+        print(f"GPU 空闲显存仅 {free_gb:.1f} GB，自动将 batch 调整为 4 防止显存溢出。", flush=True)
+        batch = 4
+    if free_gb < 5.0 and imgsz > 800:
+        print(f"GPU 空闲显存不足 5 GB（{free_gb:.1f} GB），自动将 imgsz 调整为 800。", flush=True)
+        imgsz = 800
+
     root = Path(root or Path(__file__).resolve().parents[1])
     work = root / ".runtime/far_ppe_build"
     archive = download_public_ppe_zip(work / "construction-ppe.zip")
@@ -212,14 +224,21 @@ def train_far_ppe_on_colab(root=None, epochs=45, imgsz=960, batch=8, promote_if_
     model = YOLO("yolov8s-p2.yaml").load("yolov8s.pt")
     train_args = build_far_ppe_train_args(
         yaml_path, project_dir=root / "outputs/far_ppe_training",
-        epochs=epochs, imgsz=imgsz, batch=batch, device=0,
+        epochs=epochs, imgsz=imgsz, batch=batch, device=0, workers=2,
     )
     model.train(**train_args)
-    best_pt = Path(train_args["project"]) / train_args["name"] / "weights/best.pt"
-    if not best_pt.is_file():
-        raise FileNotFoundError(f"Expected trained checkpoint not found: {best_pt}")
+    trainer_best = getattr(getattr(model, "trainer", None), "best", None)
+    fallback_dir = Path(train_args["project"]) / train_args["name"] / "weights"
+    candidates = [Path(trainer_best)] if trainer_best else []
+    candidates.extend([fallback_dir / "best.pt", fallback_dir / "last.pt"])
+    best_pt = next((p for p in candidates if p.is_file()), None)
+    del model
+    gc.collect()
+    torch.cuda.empty_cache()
+    if best_pt is None:
+        raise FileNotFoundError(f"Expected trained checkpoint not found in {fallback_dir}")
 
-    summary = {"manifest": manifest, "checkpoint": str(best_pt), "promoted": False}
+    summary = {"manifest": manifest, "raw_root": str(raw_root), "checkpoint": str(best_pt), "promoted": False}
     if promote_if_passed:
         FAR_PPE_WEIGHTS.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(best_pt, FAR_PPE_WEIGHTS)

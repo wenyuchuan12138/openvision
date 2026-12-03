@@ -101,11 +101,23 @@ notebook_session = show_notebook_ui()
 
 需要针对 **10–20 米远距离工地人员/安全帽/背心** 增强时运行下方单元格：自动拉取公开 `construction-ppe` 数据集，微调带 `P2/4` 超小目标检测头的 `yolov8s-p2` 模型，并在 5m / 10m / 15m / 20m 距离仿真测评通过准入门槛（远距召回提升、近距不退化、误报不超标）后自动安装到 `.runtime/models/far-ppe-yolov8s-p2.pt` 供下方摄像头直接调用。若无需重新训练，可跳过此步直接使用默认权重。
 '''), code('''
-# 可选：在 Colab 免费 GPU 上训练并验证远距工地 PPE 专精模型（约需数十分钟，视 T4 配额而定）
+# 可选：在 Colab 免费 GPU 上训练并验证远距工地 PPE 专精模型
 RUN_FAR_PPE_TRAINING = False #@param {type:"boolean"}
 EPOCHS = 45 #@param {type:"integer"}
 if RUN_FAR_PPE_TRAINING:
-    subprocess.run([sys.executable, "train_far_ppe.py", "--epochs", str(EPOCHS)], check=True)
+    from src.model_providers import release_gpu_models
+    release_gpu_models()  # 先释放第 3 步预载的 Qwen 显存，避免 T4 显存不足或降速
+    proc = subprocess.Popen(
+        [sys.executable, "-u", "train_far_ppe.py", "--epochs", str(EPOCHS)],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+    )
+    tail = []
+    for line in proc.stdout:
+        tail.append(line)
+        tail = tail[-40:]
+        print(line, end="", flush=True)
+    if proc.wait() != 0:
+        raise RuntimeError("远距 PPE 训练异常退出，末尾日志：\\n" + "".join(tail))
 else:
     print("已跳过远距 PPE 微调；如需训练请勾选 RUN_FAR_PPE_TRAINING 后运行。")
 '''), markdown('''
