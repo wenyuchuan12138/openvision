@@ -47,7 +47,7 @@ def main():
     parser.add_argument('--distances', type=float, nargs='+', default=[5.0, 10.0, 15.0, 20.0])
     parser.add_argument('--canvas', default='1920x1080', help='Simulated sensor WxH, e.g. 1920x1080 or 1280x720')
     parser.add_argument('--transfer', default='远距离（1600）')
-    parser.add_argument('--ppe-dir', type=Path, default=ROOT / '.runtime/datasets/construction-ppe')
+    parser.add_argument('--ppe-dir', type=Path, default=ROOT / 'data/construction_ppe')
     parser.add_argument('--download-public', action='store_true')
     parser.add_argument('--limit', type=int, default=16)
     parser.add_argument('--threshold', type=float, default=0.25)

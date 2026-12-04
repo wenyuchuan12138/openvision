@@ -28,6 +28,8 @@ def _free_cuda():
 def _resolve_ppe_test_dir(hint_dir):
     candidates = [
         Path(hint_dir),
+        ROOT / "data/construction_ppe/construction-ppe",
+        ROOT / "data/construction_ppe",
         ROOT / ".runtime/far_ppe_build/raw/construction-ppe",
         ROOT / ".runtime/far_ppe_build/raw",
         ROOT / ".runtime/far_ppe_build/dataset",
