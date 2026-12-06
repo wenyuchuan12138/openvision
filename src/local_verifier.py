@@ -5,7 +5,7 @@ from src.postprocess import nms_by_label
 from src.spatial_analyzer import assign_equipment
 
 
-def build_distant_context_windows(persons, image_size, window_size=352, max_windows=4, max_person_height=140):
+def build_distant_context_windows(persons, image_size, window_size=352, max_windows=6, max_person_height=140):
     """Group small/distant persons into native-resolution context crops without extreme stretching."""
     width, height = image_size
     if width < 640 or height < 480:

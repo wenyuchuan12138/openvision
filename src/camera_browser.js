@@ -1,15 +1,16 @@
-/* Browser camera lifecycle, 1:1 ROI zoom capture, high-res small-object tracking,
-   unobstructed small boxes, and hover/click floating detail bubbles. */
+/* Browser camera lifecycle, full-frame 1:1 far-range capture, click-to-zoom,
+   and hover-only floating tooltips (hide immediately on mouseleave). */
 globalThis.installOpenVisionCamera = (root) => {
     if(root._ov) return root._ov;
     const video=root.querySelector('video'), output=document.getElementById('ov-live-result');
+    const shell=document.getElementById('ov-canvas-shell');
     const chipsHost=document.getElementById('ov-target-chips');
     const tracker=new OpenVisionCameraTrack();
     const small=document.createElement('canvas'), hiCanvas=document.createElement('canvas'), sample=document.createElement('canvas');
     const ctx=small.getContext('2d',{willReadFrequently:true});
     const hiCtx=hiCanvas.getContext('2d',{willReadFrequently:true});
     let sequence=0,raf=0,lastFlow=0,lastPaint=0,lastChips=0,paintCount=0;
-    let pointer=null, pinnedIndex=-1, chipHoverIndex=-1, latestBoxes=[];
+    let pointer=null, chipHoverIndex=-1, latestBoxes=[], zoomed=false;
     const api={tracker};
 
     function parseRoi() {
@@ -24,6 +25,17 @@ globalThis.installOpenVisionCamera = (root) => {
         const gray=new Uint8Array(dw*dh);
         for(let i=0;i<gray.length;i++) gray[i]=(rgba[i*4]*77+rgba[i*4+1]*150+rgba[i*4+2]*29)>>8;
         return gray;
+    }
+    function setZoom(next) {
+        zoomed=Boolean(next);
+        if(!shell || !output) return;
+        if(zoomed) {
+            shell.style.cssText='position:fixed;inset:0;z-index:9999;background:rgba(15,23,42,0.88);backdrop-filter:blur(3px);display:flex;align-items:center;justify-content:center;padding:20px;box-sizing:border-box;cursor:zoom-out;margin:0';
+            output.style.cssText='box-sizing:border-box;display:block;width:92vw;height:88vh;margin:0;object-fit:contain;background:#14202c;border-radius:12px;cursor:zoom-out';
+        } else {
+            shell.style.cssText='margin:0;padding:0';
+            output.style.cssText='box-sizing:border-box;display:block;width:100%;height:380px;margin:0;object-fit:contain;background:#14202c;border-radius:12px;cursor:zoom-in';
+        }
     }
     function canvasCoords(event) {
         if(!output || !output.width || !output.height) return null;
@@ -50,21 +62,23 @@ globalThis.installOpenVisionCamera = (root) => {
         return bestIdx;
     }
     if(output) {
+        output.style.cursor='zoom-in';
         output.addEventListener('mousemove', e=>{
             pointer=canvasCoords(e);
-            output.style.cursor=hitTest(pointer)>=0 ? 'pointer' : 'crosshair';
+            output.style.cursor=hitTest(pointer)>=0 ? 'pointer' : (zoomed ? 'zoom-out' : 'zoom-in');
         });
-        output.addEventListener('mouseleave', ()=>{pointer=null;output.style.cursor='default';});
-        output.addEventListener('click', e=>{
-            const hit=hitTest(canvasCoords(e));
-            pinnedIndex=(hit>=0 && pinnedIndex===hit) ? -1 : hit;
+        output.addEventListener('mouseleave', ()=>{pointer=null;});
+    }
+    if(shell) {
+        shell.addEventListener('click', ()=>{
+            setZoom(!zoomed);
         });
     }
 
     api.sync=()=>{
         if(root.dataset.active==='true') tracker.start(root.dataset.epoch);
         else tracker.stop();
-        pinnedIndex=-1;chipHoverIndex=-1;
+        chipHoverIndex=-1;
         if(video.srcObject) {
             const spec=(video.videoWidth&&video.videoHeight)?('（'+video.videoWidth+'×'+video.videoHeight+'）'):'';
             root.querySelector('.camera-status').textContent=
@@ -94,7 +108,8 @@ globalThis.installOpenVisionCamera = (root) => {
         if(roi) {
             const sx=Math.round(roi[0]*vw), sy=Math.round(roi[1]*vh);
             const sw=Math.max(32,Math.round((roi[2]-roi[0])*vw)), sh=Math.max(32,Math.round((roi[3]-roi[1])*vh));
-            const scale=Math.min(1,1920/sw,1080/sh);
+            const capW=Math.max(maxWidth, 1600), capH=capW>=1600 ? 1080 : capW*.75;
+            const scale=Math.min(1,capW/sw,capH/sh);
             sample.width=Math.max(1,Math.round(sw*scale));sample.height=Math.max(1,Math.round(sh*scale));
             sample.getContext('2d').drawImage(video,sx,sy,sw,sh,0,0,sample.width,sample.height);
             return JSON.stringify({epoch:tracker.epoch,seq:frame.seq,captured_ms,roi,
@@ -109,9 +124,9 @@ globalThis.installOpenVisionCamera = (root) => {
             image:sample.toDataURL('image/jpeg',quality)});
     };
     api.accept=packet=>tracker.accept(packet,Date.now());
-    api.clear=()=>{tracker.tracks=[];tracker.recovering=[];pinnedIndex=-1;chipHoverIndex=-1;};
+    api.clear=()=>{tracker.tracks=[];tracker.recovering=[];chipHoverIndex=-1;};
 
-    function drawBubble(draw, item, idx, isPinned) {
+    function drawBubble(draw, item, idx) {
         const [x1,y1,x2,y2]=item.rect;
         const bw=Math.round(x2-x1), bh=Math.round(y2-y1);
         const track=item.track;
@@ -119,7 +134,7 @@ globalThis.installOpenVisionCamera = (root) => {
             track.state ? track.label : track.label+' ('+Math.round(track.score*100)+'%)');
         const lines=[title];
         if(track.detail) lines.push(track.detail);
-        lines.push('框像素：'+bw+'×'+bh+' px · '+(isPinned ? '已固定（点击空白取消）' : '点击可固定说明'));
+        lines.push('框像素：'+bw+'×'+bh+' px');
 
         draw.save();
         draw.font='14px sans-serif';
@@ -131,14 +146,13 @@ globalThis.installOpenVisionCamera = (root) => {
         const above=y1-cardH-16>=8;
         const by=above ? y1-cardH-16 : Math.min(output.height-cardH-8, y2+16);
 
-        // Connector line from box edge to floating tooltip
         draw.strokeStyle=item.color;draw.lineWidth=1.5;
         draw.beginPath();
         draw.moveTo(cx, above ? y1 : y2);
         draw.lineTo(Math.max(bx+10, Math.min(bx+cardW-10, cx)), above ? by+cardH : by);
         draw.stroke();
 
-        draw.fillStyle='rgba(15, 23, 42, 0.92)';
+        draw.fillStyle='rgba(15, 23, 42, 0.93)';
         draw.strokeStyle=item.color;draw.lineWidth=2;
         draw.fillRect(bx,by,cardW,cardH);
         draw.strokeRect(bx,by,cardW,cardH);
@@ -154,21 +168,19 @@ globalThis.installOpenVisionCamera = (root) => {
         if(!chipsHost || now-lastChips<250) return;
         lastChips=now;
         if(!latestBoxes.length) {
-            chipsHost.textContent=tracker.active ? '当前画面暂无目标（小目标框自动隐藏文字，鼠标移至框上弹出详情）' : '悬停或点击画面检测框可查看详情气泡';
+            chipsHost.textContent=tracker.active ? '当前画面暂无目标（鼠标移至框上显示说明，单击画面可放大/恢复）' : '鼠标移至检测框显示浮动说明，移走消失；单击画面可放大/恢复';
             return;
         }
         chipsHost.innerHTML='';
         latestBoxes.forEach((item, idx)=>{
-            const chip=document.createElement('button');
-            chip.type='button';
+            const chip=document.createElement('span');
             const shortText='#'+(idx+1)+' '+((item.track.confirmations||1)<2 ? '待确认' : item.track.label);
             chip.textContent=shortText;
-            const active=pinnedIndex===idx || chipHoverIndex===idx;
+            const active=chipHoverIndex===idx;
             chip.style.cssText='padding:2px 8px;border-radius:999px;font-size:12px;cursor:pointer;background:'+(active?'#1e293b':'#0f172a')+
                 ';color:#f8fafc;border:1.5px solid '+item.color+';';
             chip.onmouseenter=()=>{chipHoverIndex=idx;};
             chip.onmouseleave=()=>{if(chipHoverIndex===idx)chipHoverIndex=-1;};
-            chip.onclick=()=>{pinnedIndex=pinnedIndex===idx ? -1 : idx;};
             chipsHost.appendChild(chip);
         });
     }
@@ -184,14 +196,16 @@ globalThis.installOpenVisionCamera = (root) => {
                 const draw=output.getContext('2d');draw.drawImage(video,0,0,output.width,output.height);
                 const roi=parseRoi();
                 if(roi) {
-                    const rx=roi[0]*output.width, ry=roi[1]*output.height;
-                    const rw=(roi[2]-roi[0])*output.width, rh=(roi[3]-roi[1])*output.height;
+                    const inset=3;
+                    const rx=Math.max(inset, roi[0]*output.width), ry=Math.max(inset, roi[1]*output.height);
+                    const rw=Math.min(output.width-inset*2, (roi[2]-roi[0])*output.width);
+                    const rh=Math.min(output.height-inset*2, (roi[3]-roi[1])*output.height);
                     draw.save();
-                    draw.strokeStyle='#38bdf8';draw.lineWidth=2;draw.setLineDash([8,6]);
+                    draw.strokeStyle='rgba(56, 189, 248, 0.72)';draw.lineWidth=2;draw.setLineDash([8,6]);
                     draw.strokeRect(rx,ry,rw,rh);
-                    draw.font='14px sans-serif';draw.fillStyle='rgba(15,23,42,0.78)';
-                    draw.fillRect(rx,Math.max(0,ry-22),150,22);
-                    draw.fillStyle='#bae6fd';draw.fillText('1:1 原画远距关注区',rx+6,Math.max(15,ry-6));
+                    draw.font='13px sans-serif';draw.fillStyle='rgba(15,23,42,0.78)';
+                    draw.fillRect(rx+6,ry+6,156,22);
+                    draw.fillStyle='#bae6fd';draw.fillText('1:1 全画面远距增强中',rx+12,ry+21);
                     draw.restore();
                 }
                 const current=tracker.frames.at(-1);
@@ -204,15 +218,12 @@ globalThis.installOpenVisionCamera = (root) => {
                         const color=isViolation ? '#ef4444' : uncertain ? '#f1b543' : '#24e3a4';
                         latestBoxes.push({track, rect, color, uncertain, isViolation});
                     });
-                    if(pinnedIndex>=latestBoxes.length) pinnedIndex=-1;
                     const hoverIdx=chipHoverIndex>=0 && chipHoverIndex<latestBoxes.length ? chipHoverIndex : hitTest(pointer);
-                    const activeIdx=hoverIdx>=0 ? hoverIdx : pinnedIndex;
 
                     latestBoxes.forEach((item, idx)=>{
                         const [x1,y1,x2,y2]=item.rect;
                         const bw=x2-x1, bh=y2-y1;
-                        const isSmall=bw<72 || bh<64;
-                        const isActive=idx===activeIdx;
+                        const isActive=idx===hoverIdx;
                         draw.save();
                         if(isActive) {
                             draw.strokeStyle='#ffffff';draw.lineWidth=4.5;
@@ -220,34 +231,20 @@ globalThis.installOpenVisionCamera = (root) => {
                         }
                         draw.strokeStyle=item.color;
                         draw.setLineDash(item.uncertain && !item.isViolation ? [6,4] : []);
-                        draw.lineWidth=isSmall ? 2 : 3;
+                        draw.lineWidth=(bw<72 || bh<64) ? 2 : 2.5;
                         draw.strokeRect(x1,y1,bw,bh);
                         draw.setLineDash([]);
-                        // Small targets omit inline text banners so the object & neighbors remain completely clear.
-                        if(!isSmall && !isActive) {
-                            const track=item.track;
-                            const label=(track.confirmations||1)<2 ? '目标 · 类别待确认' :
-                                track.state ? track.label+(track.misses ? ' · 跟踪复核' : '') :
-                                track.label+(track.misses ? ' · 跟踪待复核' : ' '+Math.round(track.score*100)+'%');
-                            draw.font='15px sans-serif';
-                            const textWidth=Math.min(output.width,draw.measureText(label).width+12);
-                            const tx=Math.max(0,Math.min(x1,output.width-textWidth));
-                            const ty=Math.max(20,Math.min(y1,output.height));
-                            draw.fillStyle=item.isViolation ? '#450a0a' : item.uncertain ? '#3b2f0b' : '#102d27';
-                            draw.fillRect(tx,ty-20,textWidth,20);
-                            draw.fillStyle='#ffffff';draw.fillText(label,tx+6,ty-5,textWidth-12);
-                        }
                         draw.restore();
                     });
-                    if(activeIdx>=0 && activeIdx<latestBoxes.length) {
-                        drawBubble(draw, latestBoxes[activeIdx], activeIdx, activeIdx===pinnedIndex && hoverIdx<0);
+                    if(hoverIdx>=0 && hoverIdx<latestBoxes.length) {
+                        drawBubble(draw, latestBoxes[hoverIdx], hoverIdx);
                     }
                 }
                 updateChips(now);
                 paintCount++;
                 if(now-lastPaint>=1000) {
                     const label=document.getElementById('ov-track-status');
-                    if(label) label.textContent=(tracker.active ? '实时跟踪：'+tracker.tracks.length+' 个目标（鼠标指框看详情）' : '预览中，识别已暂停')+
+                    if(label) label.textContent=(tracker.active ? '实时跟踪：'+tracker.tracks.length+' 个目标（移至框上看说明）' : '预览中，识别已暂停')+
                         ' · 画面 '+Math.round(paintCount*1000/(now-lastPaint))+' 帧/秒';
                     lastPaint=now;paintCount=0;
                 }
@@ -257,6 +254,7 @@ globalThis.installOpenVisionCamera = (root) => {
     }
     api.run=()=>{if(!raf)raf=requestAnimationFrame(paint);};
     api.shutdown=()=>{
+        setZoom(false);
         cancelAnimationFrame(raf);raf=0;tracker.stop();
         if(video.srcObject)video.srcObject.getTracks().forEach(t=>t.stop());
         video.pause();video.srcObject=null;

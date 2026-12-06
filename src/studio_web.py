@@ -72,8 +72,8 @@ STUDIO_CSS = """
 #studio-result-nav>.form>.block {min-width:0!important;flex:1 1 0!important}
 #studio-view {align-self:flex-start;min-width:0!important}
 #studio-view .wrap {gap:6px!important}
-#studio-picture {height:clamp(220px,calc(100vh - 500px),520px)!important;min-height:220px!important;border-radius:8px!important;background:#f7f9fc!important;border:1px solid #e2e8f0!important}
-#studio-picture img {object-fit:contain!important}
+#studio-picture {height:auto!important;min-height:0!important;padding:0!important;margin:0!important;background:transparent!important;border:0!important;box-shadow:none!important;overflow:visible!important}
+#studio-picture .html-container,#studio-picture .prose {padding:0!important;margin:0!important;overflow:visible!important}
 #studio-event-actions {align-items:end!important}
 .ov-mobile-jump {display:none}
 #studio-actions {display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px!important}
@@ -90,11 +90,12 @@ STUDIO_CSS = """
 footer {display:none!important}
 #camera-actions {display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px!important}
 #camera-actions button {min-width:0!important;white-space:normal;min-height:42px;height:auto;line-height:1.5}
-#camera-views {display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px!important}
-#camera-views>* {min-width:0!important;width:100%!important}
+#camera-views {display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px!important;align-items:start!important}
+#camera-views>* {min-width:0!important;width:100%!important;padding:0!important;margin:0!important}
+#ov-camera-packet {display:none!important;height:0!important;min-height:0!important;margin:0!important;padding:0!important}
 @media(max-width:800px){#camera-actions{grid-template-columns:repeat(2,minmax(0,1fr))}#camera-views{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:1050px){#studio-shell{grid-template-columns:270px minmax(0,1fr);gap:14px!important}#studio-input{padding:16px!important}#studio-tabs>.tabitem{padding:16px!important}.ov-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:800px){.gradio-container{padding:16px!important}#studio-shell{grid-template-columns:minmax(0,1fr)}#studio-input{position:static}.ov-mobile-jump{display:block;font-size:13px;line-height:1.6;color:#176b63;padding:4px 0}#studio-brand .badge{display:none}#studio-tabs>.tab-wrapper [role="tablist"]{flex-wrap:wrap!important}#studio-picture{height:320px!important}#studio-actions{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:800px){.gradio-container{padding:16px!important}#studio-shell{grid-template-columns:minmax(0,1fr)}#studio-input{position:static}.ov-mobile-jump{display:block;font-size:13px;line-height:1.6;color:#176b63;padding:4px 0}#studio-brand .badge{display:none}#studio-tabs>.tab-wrapper [role="tablist"]{flex-wrap:wrap!important}#studio-picture{height:auto!important}#studio-actions{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:420px){.gradio-container{padding:12px!important}#studio-tabs>.tabitem{padding:12px!important}#studio-tabs>.tab-wrapper [role="tablist"]{padding:6px 6px 0!important}#studio-tabs>.tab-wrapper [role="tablist"] button{padding:9px 8px!important;font-size:12px!important}#studio-actions{grid-template-columns:minmax(0,1fr)}.ov-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.ov-metric{padding:10px}.ov-metric strong{font-size:17px}}
 """
 
@@ -135,8 +136,7 @@ def build_studio():
                             selected = gr.Dropdown([], label='图片 / 视频关键帧', scale=6, show_label=False)
                             next_button = gr.Button('→', min_width=42, scale=0)
                         view = gr.Radio([('标注', 'result'), ('原图', 'original'), ('复核', 'review')], value='result', label='视图', scale=3, min_width=0, show_label=False, elem_id='studio-view')
-                        picture = gr.Image(type='pil', interactive=False, height=365, label='识别画面（小目标不遮挡文字，点击任意框查看详情）', elem_id='studio-picture', buttons=['download', 'fullscreen'])
-                        box_inspect = gr.Textbox(label='点选框详情', show_label=False, placeholder='点击画面中的检测框，此处显示该目标详细说明与像素尺寸', lines=1, interactive=False)
+                        picture = gr.HTML(elem_id='studio-picture')
                         summary = gr.Textbox(label='结论摘要', show_label=False, lines=2, max_lines=5, interactive=False)
                         with gr.Row(elem_id='studio-actions'):
                             save = gr.Button('保存结果', variant='primary')
@@ -211,9 +211,10 @@ def build_studio():
         display_outputs = [picture,summary,evidence,boxes,persons,track,detail,image_review,video_review]
         def show(ctrl, choice, mode):
             ctrl.select(choice)
-            pic, text, rows, b, p, tracks, raw = ctrl.result(mode)
+            _, text, rows, b, p, tracks, raw = ctrl.result(mode)
+            stage_html = ctrl.web_stage(mode)
             target = ctrl.selected_track if ctrl.selected_track in tracks else tracks[0] if tracks else None
-            return pic,text,rows,b,p,gr.update(choices=tracks,value=target),raw,gr.update(visible=ctrl.kind=='image'),gr.update(visible=ctrl.kind=='video')
+            return stage_html,text,rows,b,p,gr.update(choices=tracks,value=target),raw,gr.update(visible=ctrl.kind=='image'),gr.update(visible=ctrl.kind=='video')
         def changed(ctrl, paths):
             if not paths and not ctrl.paths and ctrl.selected is not None:
                 # Clearing the upload display when opening history must not clear that history.
@@ -243,7 +244,7 @@ def build_studio():
             return ctrl.progress(),gr.update(choices=choices,value=ctrl.selected) if signature!=old else gr.skip(),signature,gr.update(interactive=not ctrl.active),gr.update(interactive=not ctrl.active),*updates
         timer.tick(poll,[c,stamp,view],[progress,selected,stamp,files,run]+display_outputs,queue=False)
         selected.input(show,[c,selected,view],display_outputs)
-        view.change(lambda ctrl,mode:ctrl.result(mode)[:2],[c,view],[picture,summary])
+        view.change(lambda ctrl,mode:(ctrl.web_stage(mode), ctrl.result(mode)[1]),[c,view],[picture,summary])
         previous.click(lambda ctrl:ctrl.move(-1),c,selected).then(show,[c,selected,view],display_outputs)
         next_button.click(lambda ctrl:ctrl.move(1),c,selected).then(show,[c,selected,view],display_outputs)
         review.click(lambda ctrl,b,p,t,v,n:ctrl.review(b,p,t,v,n),[c,boxes,persons,track,verdict,note],message).then(show,[c,selected,view],display_outputs)
@@ -279,7 +280,4 @@ def build_studio():
             return choice,gr.update(selected='review'),*updates
         event_open.click(locate_event,[c,event_pick,view],[selected,panels]+display_outputs)
         report_export.click(lambda ctrl:gr.update(value=ctrl.export_report(),visible=True),c,report_file)
-        def on_picture_select(ctrl, evt: gr.SelectData):
-            return ctrl.inspect_point(evt.index[0], evt.index[1])
-        picture.select(on_picture_select, [c], [box_inspect], queue=False)
     return {'show':show,'poll':poll,'begin':begin,'changed':changed,'opened':opened,'events':events,'locate_event':locate_event}

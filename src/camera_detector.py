@@ -140,7 +140,7 @@ class CameraDetector:
                 mapped.append({**item, 'bbox': box})
         return mapped
 
-    def predict_targets(self, image, targets, conf, far_range=False, tiles_per_step=2):
+    def predict_targets(self, image, targets, conf, far_range=False, tiles_per_step=4):
         conf = float(conf)
         with MODEL_LOCK:
             if not far_range:

@@ -207,8 +207,43 @@ class FarRangeUpgradeTests(unittest.TestCase):
 
         preview = interactive_boxes_html(canvas, boxes, title='远距测试', crop_region=(80, 80, 200, 200))
         self.assertIn('ovp-tip', preview)
+        self.assertIn('ovp-zoom-chk', preview)
+        self.assertNotIn(':focus .ovp-tip', preview)  # Tooltip hides immediately when mouse leaves
         self.assertIn('安全帽：已佩戴', preview)
         self.assertIn('24×52 px', preview)
+
+    def test_studio_adaptive_web_stage_and_full_frame_focus_zone(self):
+        from src.camera_workbench import FOCUS_ZONES
+        from src.recognition_api import RecognitionResult
+        from src.site_profiles import DEFAULT_PROFILE
+        from src.studio import Studio
+
+        self.assertEqual(FOCUS_ZONES['全画面远距增强（1:1 原画全幅）'], [0.0, 0.0, 1.0, 1.0])
+
+        class StubAPI:
+            def run(self, scene, image, query='', state=None, *args, **kwargs):
+                return RecognitionResult(
+                    Image.open(image).convert('RGB'),
+                    '识别完成',
+                    {'objects': [{'object_id': 1, 'label': 'person', 'bbox': [5, 6, 35, 76], 'score': 0.91}]},
+                    scene=scene,
+                )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            img_path = Path(tmp) / 'site.png'
+            Image.new('RGB', (120, 90), (200, 210, 220)).save(img_path)
+            studio = Studio(Path(tmp) / 'store', StubAPI())
+            studio.upload([img_path])
+            studio.start('general', '框出所有人', DEFAULT_PROFILE)
+            studio.worker.join(10)
+            studio.select(None)
+            stage_result = studio.web_stage('result')
+            stage_orig = studio.web_stage('original')
+            self.assertIn('ovp-zoom-chk', stage_result)
+            self.assertIn('#1 person', stage_result)
+            self.assertIn('30×70 px', stage_result)
+            self.assertNotIn('ovp-box"', stage_orig)
+            studio.close()
 
 
 if __name__ == '__main__':

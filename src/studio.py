@@ -200,6 +200,106 @@ class Studio:
         picture = None if task.get('input_error') else self.images.workspace.render(self.selected, view)
         return picture, summary, rows, boxes, persons, [], task
 
+    def web_stage(self, view='result'):
+        """Render an aspect-adaptive HTML stage (click to zoom/restore, hover box for tooltip)."""
+        if self.selected is None:
+            return ''
+        from PIL import Image
+        from src.interactive_preview import interactive_boxes_html
+        from src.video_presenter import OBSERVED
+
+        if self.kind == 'video':
+            r = self.video.snapshot() or {}
+            frames = r.get('frames') or []
+            index = int(self.selected)
+            if not (0 <= index < len(frames)):
+                return ''
+            orig_path = self.video.frame_path(index, True)
+            if not orig_path:
+                return ''
+            with Image.open(orig_path) as src:
+                image = src.convert('RGB').copy()
+            if view == 'original':
+                return interactive_boxes_html(image, [], show_legend=False)
+            frame = frames[index]
+            latest = ({v['track_id']: v for v in r.get('reviews', []) if v['frame_index'] == index}
+                      if view == 'review' else {})
+            boxes = []
+            if r.get('scene') == 'general':
+                for obj in frame.get('objects', []):
+                    rev = latest.get(obj['track_id'])
+                    decision = (rev['decision'] if rev else
+                                ('unknown' if obj.get('verification', {}).get('status') == 'unknown' else 'satisfied'))
+                    boxes.append({
+                        'bbox': obj['bbox'],
+                        'label': f"轨迹 T{obj['track_id']} · {obj['label']}" + ('（已复核）' if rev else ''),
+                        'detail': f"状态：{STATUS_TEXT.get(decision, decision)}",
+                        'state': decision,
+                    })
+            else:
+                for p in frame.get('persons', []):
+                    rev = latest.get(p['track_id'])
+                    decision = rev['decision'] if rev else p['decision']['status']
+                    ev = p.get('evidence') or {}
+                    detail = ' ｜ '.join(
+                        f"{name}：{OBSERVED.get(ev.get(k+'_status'), '证据不足')}"
+                        for k, name in (('helmet', '安全帽'), ('vest', '反光背心'))
+                    )
+                    boxes.append({
+                        'bbox': p['bbox'],
+                        'label': f"轨迹 T{p['track_id']} · {STATUS_TEXT.get(decision, decision)}" + ('（已复核）' if rev else ''),
+                        'detail': detail,
+                        'state': decision,
+                    })
+            return interactive_boxes_html(image, boxes, show_legend=False)
+
+        task = self.images.workspace.tasks.get(self.selected) or {}
+        if task.get('input_error'):
+            return ''
+        orig_file = self.images.workspace.directory / self.selected / 'original.png'
+        if not orig_file.is_file():
+            return ''
+        with Image.open(orig_file) as src:
+            image = src.convert('RGB').copy()
+        if view == 'original':
+            return interactive_boxes_html(image, [], show_legend=False)
+        if view == 'review' and task.get('reviews'):
+            rev = task['reviews'][-1]
+            p_map = {str(p['person_id']): p for p in rev.get('persons') or []}
+            boxes = []
+            for idx, b in enumerate(rev.get('boxes') or [], 1):
+                p_info = p_map.get(str(idx)) if b.get('label') == 'person' else None
+                detail = (f"安全帽：{OBSERVED.get(p_info['helmet_status'], p_info['helmet_status'])} ｜ "
+                          f"背心：{OBSERVED.get(p_info['vest_status'], p_info['vest_status'])}"
+                          if p_info else '人工复核目标')
+                boxes.append({
+                    'bbox': b['bbox'],
+                    'label': f"#{idx} {b['label']}（已复核）",
+                    'detail': detail,
+                    'state': 'satisfied',
+                })
+            return interactive_boxes_html(image, boxes, show_legend=False)
+
+        r = task.get('result') or {}
+        if task.get('scene') == 'construction' and r.get('persons'):
+            from src.camera_construction import build_live_construction_boxes
+            boxes = build_live_construction_boxes({
+                'detections': r.get('objects') or [],
+                'spatial_report': {'person_results': r.get('persons') or []},
+            })
+        else:
+            boxes = [
+                {
+                    'bbox': o['bbox'],
+                    'label': f"#{o['object_id']} {o['label']}",
+                    'detail': f"状态：{STATUS_TEXT.get(o.get('status'), '待复核')} ｜ 来源：{o.get('source', 'model')}",
+                    'state': o.get('status', 'unknown'),
+                    'score': o.get('score'),
+                }
+                for o in (r.get('objects') or [])
+            ]
+        return interactive_boxes_html(image, boxes, show_legend=False)
+
     def inspect_point(self, x, y):
         if self.selected is None:
             return ''

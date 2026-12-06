@@ -13,9 +13,8 @@ from src.execution_context import MODEL_LOCK
 
 FAR_TRANSFER_LABEL = '远距离（1600）'
 FOCUS_ZONES = {
-    '全画面': None,
-    '中心远距（1:1 原画裁剪）': [0.25, 0.20, 0.75, 0.80],
-    '中上远景（1:1 原画裁剪）': [0.20, 0.08, 0.80, 0.68],
+    '全画面远距增强（1:1 原画全幅）': [0.0, 0.0, 1.0, 1.0],
+    '标准全画面': None,
 }
 
 
@@ -194,10 +193,29 @@ def build_camera_workbench():
             pause = gr.Button('暂停识别', min_width=130)
             close = gr.Button('关闭摄像头', variant='stop', min_width=130)
         with gr.Row(elem_id='camera-views'):
-            gr.HTML('<section id="ov-camera-v4"><p class="camera-status" role="status" style="min-height:50px;margin:0;padding:8px 0">摄像头未开启</p><video autoplay playsinline muted style="display:block;width:100%;height:360px;object-fit:contain;background:#14202c;border-radius:12px"></video></section>')
-            with gr.Column():
-                gr.HTML('<div style="min-height:50px;padding:8px 0"><p id="ov-result-rate" style="margin:0">检测更新：等待画面</p><p id="ov-track-status" style="margin:0">实时跟踪：等待摄像头</p></div><canvas id="ov-live-result" style="display:block;width:100%;height:360px;object-fit:contain;background:#14202c;border-radius:12px"></canvas><div id="ov-target-chips" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;min-height:26px;font-size:13px;color:#52677a">悬停或点击画面检测框查看详情</div><img id="ov-still-result" alt="工地单帧复核" style="display:none;width:100%;height:360px;object-fit:contain">')
-                result = gr.HTML(label='当前识别画面')
+            gr.HTML(
+                '<section id="ov-camera-v4" data-roi="0,0,1,1" style="margin:0;padding:0">'
+                '<div style="box-sizing:border-box;height:48px;margin:0 0 8px 0;padding:0;display:flex;flex-direction:column;justify-content:center">'
+                '<p class="camera-status" role="status" style="margin:0!important;padding:0!important;line-height:1.4;font-size:13px;color:#33465a">摄像头未开启</p>'
+                '</div>'
+                '<video autoplay playsinline muted style="box-sizing:border-box;display:block;width:100%;height:380px;margin:0;object-fit:contain;background:#14202c;border-radius:12px"></video>'
+                '<div style="box-sizing:border-box;min-height:26px;margin:8px 0 0 0;font-size:12.5px;color:#64748b">本机实时取景</div>'
+                '</section>'
+            )
+            gr.HTML(
+                '<section style="margin:0;padding:0">'
+                '<div style="box-sizing:border-box;height:48px;margin:0 0 8px 0;padding:0;display:flex;flex-direction:column;justify-content:center">'
+                '<p id="ov-result-rate" style="margin:0!important;padding:0!important;line-height:1.4;font-size:13px;color:#33465a">检测更新：等待画面</p>'
+                '<p id="ov-track-status" style="margin:0!important;padding:0!important;line-height:1.4;font-size:13px;color:#33465a">实时跟踪：等待摄像头</p>'
+                '</div>'
+                '<div id="ov-canvas-shell" style="margin:0;padding:0">'
+                '<canvas id="ov-live-result" style="box-sizing:border-box;display:block;width:100%;height:380px;margin:0;object-fit:contain;background:#14202c;border-radius:12px"></canvas>'
+                '</div>'
+                '<img id="ov-still-result" alt="工地单帧复核" style="box-sizing:border-box;display:none;width:100%;height:380px;margin:0;object-fit:contain;background:#14202c;border-radius:12px">'
+                '<div id="ov-target-chips" style="box-sizing:border-box;display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 0 0;min-height:26px;font-size:12.5px;color:#64748b">鼠标移至检测框显示浮动说明，移走消失；单击画面可放大/恢复</div>'
+                '</section>'
+            )
+        result = gr.HTML(label='当前识别画面', elem_id='ov-camera-packet')
         status = gr.Textbox(label='识别状态与检查报告', value='请先开启摄像头，再点击开始识别。', interactive=False, lines=2, max_lines=12)
         result.change(fn=None, inputs=result, outputs=[], queue=False, js="""(html) => {
             const label=document.getElementById('ov-result-rate');
@@ -240,7 +258,7 @@ def build_camera_workbench():
         threshold = gr.Slider(.1, .9, value=.25, step=.05, label='检测阈值')
         with gr.Row():
             transfer = gr.Radio([FAR_TRANSFER_LABEL, '高清（960）', '清晰（640）', '流畅（480）'], value='高清（960）', label='传输画面大小', info='10–20 米目标优先选“远距离（1600）”；网络慢可选 640 或 480。上限取决于本机摄像头实际分辨率。')
-            focus_zone = gr.Radio(list(FOCUS_ZONES), value='全画面', label='远距关注区域（1:1 数码变焦）', info='固定盯远处通道/工位时开启：按摄像头原始像素 1:1 裁取区域，不缩放模糊且往返更快。')
+            focus_zone = gr.Radio(list(FOCUS_ZONES), value='全画面远距增强（1:1 原画全幅）', label='远距关注区域', info='覆盖整幅摄像头画面并按原始像素（最高 1920×1080）执行全图远距分块与上下文复核。')
         timer = gr.Timer(.1, active=False)
         def configure(c, q, selected_mode='通用识别'):
             c.configure(q, mode=selected_mode)
@@ -338,8 +356,7 @@ def build_camera_workbench():
         focus_zone.change(fn=None, inputs=focus_zone, outputs=[], queue=False, js="""(zone) => {
             const root=document.getElementById('ov-camera-v4');
             if(!root) return [];
-            const map={'中心远距（1:1 原画裁剪）':'0.25,0.20,0.75,0.80','中上远景（1:1 原画裁剪）':'0.20,0.08,0.80,0.68'};
-            root.dataset.roi=map[zone]||'';
+            root.dataset.roi=zone==='全画面远距增强（1:1 原画全幅）' ? '0,0,1,1' : '';
             root._ov?.clear();
             return [];
         }""")
