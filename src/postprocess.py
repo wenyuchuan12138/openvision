@@ -47,6 +47,23 @@ def calculate_iou(box1, box2):
 
 
 # NMS去重是同一个目标如果被框好几次，只保留置信度最高的框；iou是两个框的重叠程度，重叠程度不高可保留
+def duplicate_box(box1, box2, iou_threshold=.5):
+    """Match overlapping boxes or substantial, almost fully contained fragments.
+
+    Tiny contained objects are retained: containment alone is not identity.
+    Callers must check category compatibility before using this predicate.
+    """
+    if calculate_iou(box1, box2) >= iou_threshold:
+        return True
+    areas = [max(0, b[2]-b[0])*max(0, b[3]-b[1]) for b in (box1, box2)]
+    smaller, larger = min(areas), max(areas)
+    if smaller <= 0 or smaller / larger < .4:
+        return False
+    intersection = (max(0, min(box1[2], box2[2])-max(box1[0], box2[0])) *
+                    max(0, min(box1[3], box2[3])-max(box1[1], box2[1])))
+    return intersection / smaller >= .92
+
+
 def nms_by_label(detections, iou_threshold = 0.5):
     """
     对于同一类别重复框左NMS去重
@@ -77,7 +94,7 @@ def nms_by_label(detections, iou_threshold = 0.5):
 
             same_label_dets = [
                 det for det in same_label_dets
-                if calculate_iou(best["bbox"], det["bbox"]) < iou_threshold
+                if not duplicate_box(best["bbox"], det["bbox"], iou_threshold)
             ]
 
         final_detections.extend(kept)

@@ -12,6 +12,10 @@ def status(c):
     if not r:
         return '先上传视频并选择工地配置。'
     label = {'queued': '排队', 'running': '处理中', 'success': '完成', 'failed': '失败', 'cancelled': '已停止'}[r['status']]
+    if r.get('scene') == 'general':
+        return (f"{r['filename']} · {label} · {r['progress']:.0%} · 已分析 {r['processed_seconds']:.1f} 秒"
+                f" · {len(r['frames'])} 张关键帧 · 目标：{r.get('query', '')}" +
+                (f"\n{r['error']}" if r['error'] else ''))
     return f"{r['filename']} · {label} · {r['progress']:.0%} · 已分析 {r['processed_seconds']:.1f} 秒 · {len(r['frames'])} 张关键帧 · {len(r['events'])} 个疑似不符合事件" + (f"\n{r['error']}" if r['error'] else '')
 
 
@@ -20,6 +24,12 @@ def frame_details(c, index):
     if not r or not r['frames']:
         return [], [], []
     frame = r['frames'][min(max(int(index), 0), len(r['frames'])-1)]
+    if r.get('scene') == 'general':
+        rows = [[o['track_id'], o['label'],
+                 '待复核' if o.get('verification', {}).get('status') == 'unknown' else '匹配',
+                 o.get('source', '检测模型'), '连续观察' if o.get('persistent') else '首次或短暂观察']
+                for o in frame.get('objects', [])]
+        return rows, [], [o['track_id'] for o in frame.get('objects', [])]
     people = [[p['track_id'], TEXT[p['decision']['status']],
                '；'.join(KINDS[k]+'：'+TEXT[v] for k, v in p['decision']['checks'].items()),
                '可靠匹配' if p['association_reliable'] else '待复核',

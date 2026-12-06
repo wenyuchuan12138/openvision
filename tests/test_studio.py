@@ -42,6 +42,17 @@ class StudioTests(unittest.TestCase):
             c.upload([video]);self.assertEqual(c.kind,'video');self.assertEqual(c.choices(),[])
             self.assertIsNone(c.result()[0]);c.close()
 
+    def test_video_start_passes_selected_scene_and_query(self):
+        with tempfile.TemporaryDirectory() as directory:
+            c = Studio(Path(directory)/'store', API())
+            path = Path(directory)/'a.mp4'; path.write_bytes(b'test')
+            c.upload([path])
+            with patch.object(c.video, 'start') as start:
+                c.start('general', '杯子', DEFAULT_PROFILE)
+                self.assertEqual(start.call_args.kwargs['scene'], 'general')
+                self.assertEqual(start.call_args.kwargs['query'], '杯子')
+            c.close()
+
     def test_video_review_renders_latest_decision_without_changing_model(self):
         with tempfile.TemporaryDirectory() as directory:
             c,image=self.create(directory)

@@ -46,6 +46,36 @@ class FakeTracker:
 
 
 class VideoTests(unittest.TestCase):
+    def test_general_video_honors_query_deduplicates_and_restores(self):
+        calls = []
+        class GeneralAPI:
+            def run(self, scene, path, **kwargs):
+                calls.append((scene, kwargs['query']))
+                return RecognitionResult(Image.open(path).convert('RGB'), 'cups',
+                    {'objects': [dict(label='cup', bbox=[20, 10, 70, 110], score=.9),
+                                 dict(label='cup', bbox=[27, 25, 63, 90], score=.6)]}, scene=scene)
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)/'clip.avi'
+            video(path, count=30)
+            workspace = VideoWorkspace(Path(root)/'store', api=GeneralAPI(),
+                detector=lambda _: self.fail('General video must not run person-only detection'))
+            try:
+                identity = workspace.start(path, scene='general', query='杯子', evidence_fps=1)
+                workspace.worker.join(20)
+                record = workspace.snapshot()
+                self.assertEqual(record['status'], 'success', record['error'])
+                self.assertEqual(calls, [('general', '杯子')]*3)
+                self.assertEqual([len(f['objects']) for f in record['frames']], [1, 1, 1])
+                self.assertEqual({f['objects'][0]['track_id'] for f in record['frames']}, {'1:1'})
+                workspace.review(0, '1:1', 'not_satisfied', '误识别，人工复核')
+                workspace.save()
+                workspace.load(identity)
+                self.assertEqual(workspace.record['query'], '杯子')
+                self.assertEqual(workspace.record['frames'][0]['objects'][0]['label'], 'cup')
+                self.assertEqual(workspace.record['reviews'][0]['decision'], 'not_satisfied')
+            finally:
+                workspace.close()
+
     def test_small_objects_preserve_decoded_resolution_and_api_setting(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root)/'hd.avi'

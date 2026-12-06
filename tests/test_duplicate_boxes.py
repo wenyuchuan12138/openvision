@@ -1,0 +1,46 @@
+import unittest
+
+from src.postprocess import nms_by_label
+from src.camera_detector import merge_detections
+
+
+def detection(box, label='person', score=.8):
+    return dict(bbox=box, label=label, score=score)
+
+
+class DuplicateBoxTests(unittest.TestCase):
+    def test_substantial_contained_fragment_is_one_object(self):
+        full = detection([0, 0, 100, 200])
+        fragment = detection([15, 30, 85, 160], score=.6)
+        self.assertEqual(nms_by_label([fragment, full]), [full])
+        self.assertEqual(merge_detections([full], [fragment]), [full])
+
+    def test_two_people_with_partial_overlap_remain(self):
+        people = [detection([0, 0, 100, 200]), detection([60, 0, 160, 200])]
+        self.assertEqual(len(nms_by_label(people)), 2)
+
+    def test_small_background_person_is_not_a_fragment(self):
+        people = [detection([0, 0, 100, 200]), detection([40, 40, 60, 90])]
+        self.assertEqual(len(nms_by_label(people)), 2)
+
+    def test_held_object_is_not_removed_by_containment(self):
+        person = detection([0, 0, 100, 200])
+        phone = detection([15, 30, 85, 160], 'cell phone')
+        self.assertEqual(len(merge_detections([person], [phone])), 2)
+
+    def test_primary_duplicates_are_cleaned_before_fusion(self):
+        full = detection([0, 0, 100, 200])
+        fragment = detection([15, 30, 85, 160], score=.6)
+        self.assertEqual(merge_detections([full, fragment], []), [full])
+
+    def test_video_duplicates_do_not_create_extra_track_ids(self):
+        from src.video_tracking import PersonTracker
+        tracker = PersonTracker(5)
+        ids = set()
+        for offset in range(5):
+            full = detection([offset, 0, 100+offset, 200])
+            fragment = detection([15+offset, 30, 85+offset, 160], score=.6)
+            tracks = tracker.update([full, fragment])
+            self.assertEqual(len(tracks), 1)
+            ids.add(tracks[0]['local_id'])
+        self.assertEqual(len(ids), 1)

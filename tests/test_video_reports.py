@@ -21,6 +21,19 @@ def record():
 
 
 class VideoReportTests(unittest.TestCase):
+    def test_general_report_counts_object_observations(self):
+        from src.video_reports import report_html
+        r = record()
+        r.update(scene='general', query='杯子', events=[])
+        for frame in r['frames']:
+            frame['persons'] = []
+            frame['objects'] = [{'label': 'cup', 'verification': {'status': 'unknown'}}]
+        result = runtime_report(r)
+        self.assertEqual(result['object_observations'], 2)
+        self.assertEqual(result['person_observations'], 0)
+        self.assertEqual(result['unknown_observation_fraction'], 1)
+        self.assertNotIn('疑似事件', report_html(r))
+
     def test_event_target_uses_matching_person_and_evidence(self):
         r=record()
         self.assertEqual(event_target(r,'1'),('0','1:2'))

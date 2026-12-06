@@ -11,7 +11,7 @@ STUDIO_CSS = """
 .gradio-container {max-width:1560px!important;width:100%!important;margin:0 auto!important;padding:20px 28px 32px!important;background:#f5f7fa!important;color:#243247;font-family:Segoe UI,Microsoft YaHei,sans-serif!important;font-size:14px!important}
 .gradio-container>.main {padding:0!important}
 .gradio-container .html-container:has(#studio-brand) {padding:0!important}
-#studio-brand {display:flex;align-items:center;gap:12px;padding:0 0 18px;color:#182c42}
+#studio-brand {display:flex;align-items:center;gap:12px;padding:0 0 6px;color:#182c42}
 #studio-brand .mark {display:grid;place-items:center;width:40px;height:40px;flex:none;border-radius:10px;background:#176b63;color:#fff;font-size:16px;font-weight:700;letter-spacing:1px}
 #studio-brand h1 {margin:0;font-size:21px;line-height:1.3;letter-spacing:-.4px}
 #studio-brand p {margin:3px 0 0;font-size:12px;line-height:1.5;color:#66758a}
@@ -51,8 +51,8 @@ STUDIO_CSS = """
 #studio-shell h3 {font-size:16px!important;line-height:1.5!important;margin:0!important;color:#22364b}
 #studio-shell .prose p {font-size:13px;line-height:1.7;color:#657589}
 #studio-input .compact-note {font-size:12px;color:#6e7d8c;line-height:1.6}
-#studio-upload {border:1px dashed #a8bdc9!important;border-radius:8px!important;background:#f8fafc!important;min-height:176px!important;height:auto!important}
-#studio-upload>button {min-height:174px!important;height:auto!important;padding:32px 12px 16px!important;color:#566f7c!important}
+#studio-upload {border:1px dashed #a8bdc9!important;border-radius:8px!important;background:#f8fafc!important;min-height:112px!important;height:auto!important}
+#studio-upload>button {min-height:110px!important;height:auto!important;padding:12px!important;color:#566f7c!important}
 #studio-upload>button .wrap {gap:4px!important;min-height:0!important;padding:0!important;font-size:14px!important;line-height:1.5!important}
 #studio-upload .file-preview {max-width:100%;overflow:auto}
 #studio-shell #studio-status textarea {background:#f1f6f5!important;color:#335b56!important;font-size:12px!important}
@@ -88,6 +88,11 @@ STUDIO_CSS = """
 .ov-report p {margin:6px 0;overflow-wrap:anywhere}
 .ov-report .ov-scope {padding:12px 14px;border-left:3px solid #b9cbd5;background:#fafbfc;font-size:12px}
 footer {display:none!important}
+#camera-actions {display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px!important}
+#camera-actions button {min-width:0!important;white-space:normal;min-height:42px;height:auto;line-height:1.5}
+#camera-views {display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px!important}
+#camera-views>* {min-width:0!important;width:100%!important}
+@media(max-width:800px){#camera-actions{grid-template-columns:repeat(2,minmax(0,1fr))}#camera-views{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:1050px){#studio-shell{grid-template-columns:270px minmax(0,1fr);gap:14px!important}#studio-input{padding:16px!important}#studio-tabs>.tabitem{padding:16px!important}.ov-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:800px){.gradio-container{padding:16px!important}#studio-shell{grid-template-columns:minmax(0,1fr)}#studio-input{position:static}.ov-mobile-jump{display:block;font-size:13px;line-height:1.6;color:#176b63;padding:4px 0}#studio-brand .badge{display:none}#studio-tabs>.tab-wrapper [role="tablist"]{flex-wrap:wrap!important}#studio-picture{height:320px!important}#studio-actions{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:420px){.gradio-container{padding:12px!important}#studio-tabs>.tabitem{padding:12px!important}#studio-tabs>.tab-wrapper [role="tablist"]{padding:6px 6px 0!important}#studio-tabs>.tab-wrapper [role="tablist"] button{padding:9px 8px!important;font-size:12px!important}#studio-actions{grid-template-columns:minmax(0,1fr)}.ov-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.ov-metric{padding:10px}.ov-metric strong{font-size:17px}}
@@ -106,7 +111,7 @@ class StudioBlocks(gr.Blocks):
 def build_studio():
     c = gr.State(Studio, time_to_live=3600, delete_callback=lambda x: x.close())
     stamp = gr.State('')
-    with gr.Tab('识别工作台', id='studio'):
+    with gr.Tab('图片与视频', id='studio'):
         with gr.Row(elem_id='studio-shell'):
             with gr.Column(scale=3, min_width=290, elem_id='studio-input'):
                 gr.Markdown('### 素材与任务')
@@ -149,7 +154,7 @@ def build_studio():
                             boxes = gr.Dataframe(headers=['类别', '左', '上', '右', '下'], type='array', interactive=True, label='对象框与类别', max_height=200)
                             persons = gr.Dataframe(headers=['人员编号', '安全帽', '背心', '工作服', '款式'], type='array', interactive=True, label='穿戴状态：present / absent / unknown', max_height=150)
                         with gr.Group(visible=False) as video_review:
-                            track = gr.Dropdown([], label='当前关键帧人员')
+                            track = gr.Dropdown([], label='当前关键帧目标')
                             verdict = gr.Radio([(v,k) for k,v in TEXT.items()], value='unknown', label='人工结论')
                         note = gr.Textbox(label='复核说明', placeholder='记录修改依据，原始模型结果始终保留')
                         review = gr.Button('记录复核版本')
@@ -214,9 +219,9 @@ def build_studio():
                 # Clearing the upload display when opening history must not clear that history.
                 return (gr.skip(),)*16
             kind = ctrl.upload(paths)
-            return (gr.update(value='construction' if kind=='video' else 'general',interactive=kind!='video'),
-                gr.update(visible=kind!='video'),gr.update(visible=kind=='video',choices=[('使用当前参数','')]+[(p['name'],k) for k,p in ctrl.images.profiles().items()]),
-                '视频 · 自动进入工地检查' if kind=='video' else '图片 · 支持单图和小批量',gr.update(choices=[],value=None),
+            return (gr.update(value='general',interactive=True),
+                gr.update(visible=True),gr.update(visible=False,choices=[('使用当前参数','')]+[(p['name'],k) for k,p in ctrl.images.profiles().items()]),
+                '视频 · 可选择通用识别或工地检查' if kind=='video' else '图片 · 支持单图和小批量',gr.update(choices=[],value=None),
                 *show(ctrl,None,'result'),gr.update(visible=False),gr.update(selected='result'))
         files.change(changed,[c,files],[scene,query,profile_pick,hint,selected]+display_outputs+[download,panels])
         def scene_changed(ctrl,value):
@@ -248,10 +253,10 @@ def build_studio():
         refresh_history.click(lambda ctrl:gr.update(choices=ctrl.history()),c,history)
         def opened(ctrl,key):
             ctrl.open(key)
-            s='construction' if ctrl.kind=='video' else ctrl.images.workspace.tasks[ctrl.selected]['scene']
-            q='' if ctrl.kind=='video' else ctrl.images.workspace.tasks[ctrl.selected]['query']
+            s=ctrl.video.record.get('scene','construction') if ctrl.kind=='video' else ctrl.images.workspace.tasks[ctrl.selected]['scene']
+            q=ctrl.video.record.get('query','') if ctrl.kind=='video' else ctrl.images.workspace.tasks[ctrl.selected]['query']
             return (gr.update(choices=ctrl.choices(),value=ctrl.selected),gr.update(selected='result'),*values(ctrl.profile),
-                    gr.update(value=None),gr.update(value=s,interactive=ctrl.kind!='video'),gr.update(value=q,visible=s=='general'),gr.update(visible=s=='construction'))
+                    gr.update(value=None),gr.update(value=s,interactive=True),gr.update(value=q,visible=s=='general'),gr.update(visible=s=='construction'))
         open_history.click(opened,[c,history],[selected,panels]+config_inputs+[files,scene,query,profile_pick]).then(show,[c,selected,view],display_outputs)
         export_history.click(lambda ctrl,key:gr.update(value=ctrl.export(key),visible=True),[c,history],history_download)
         restore.click(lambda ctrl,path:('备份已恢复',gr.update(choices=ctrl.history())) if ctrl.restore(path) else ('已恢复',gr.update(choices=ctrl.history())),[c,archive],[message,history])

@@ -151,23 +151,27 @@ def studio_widgets(api=None):
         event_pick.options=choices
         event_pick.value=old if old in [key for _,key in choices] else None
         runtime.value=report
-    def refresh():
+    def refresh_unlocked():
         progress.value=c.progress()
         old=selected.value
         syncing[0]=True
         selected.options=c.choices();c.select(old);selected.value=c.selected
         syncing[0]=False
         show()
+    def refresh():
+        with c.lock:
+            if not c.closed.is_set():
+                refresh_unlocked()
     def monitor():
         run.disabled=upload.disabled=True
         last=None
         try:
-            while c.active:
+            while c.active and not c.closed.is_set():
                 progress.value=c.progress()
                 choices=repr(c.choices())
                 if choices!=last:
                     refresh();last=choices
-                time.sleep(.5)
+                c.closed.wait(.5)
             refresh()
         finally: run.disabled=upload.disabled=False
     def begin():

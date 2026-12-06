@@ -183,22 +183,22 @@ def build_camera_workbench():
         return args;
     }"""
     with gr.Tab('摄像头识别'):
-        gr.Markdown('### 摄像头识别 · 工地安全优先 & 通用多类别远距增强版 v5\n支持 **工地检查**（人员、安全帽、反光背心远距上下文复核与像素不足三态护栏）与 **通用识别**（开放词汇轮转分块）。远距离场景建议选择 **远距离（1600）** 或开启 **1:1 原画裁剪关注区**。')
+        gr.Markdown('先开启摄像头，再开始识别。黄色虚线表示待复核；远处目标可调整下方画质或关注区。')
         state = gr.State(CameraSession, time_to_live=3600, delete_callback=lambda c: c.close())
-        mode = gr.Radio(['通用识别', '工地检查'], value='通用识别', label='识别用途', info='工地模式执行人员、安全帽、反光背心级联复核并叠加实时合规跟踪框（绿=合规，红=明确缺失，黄虚线=远距/待复核）。')
         with gr.Row():
-            query = gr.Textbox(label='识别目标', value='所有物体', placeholder='所有物体，或指定目标，例如人、汽车、保温杯、手机', scale=4)
-            start = gr.Button('开始 / 更新目标', variant='primary')
-            pause = gr.Button('暂停识别')
-        with gr.Row():
-            open_button = gr.Button('开启摄像头', variant='primary')
-            close = gr.Button('关闭摄像头', variant='stop')
-        status = gr.Textbox(label='识别状态与检查报告', value='请先开启摄像头，再点击开始识别。', interactive=False, lines=4, max_lines=12)
-        with gr.Row():
-            gr.HTML('<section id="ov-camera-v4"><p class="camera-status" role="status">摄像头未开启</p><video autoplay playsinline muted style="display:block;width:100%;height:360px;object-fit:contain;background:#14202c;border-radius:12px"></video></section>')
+            mode = gr.Radio(['通用识别', '工地检查'], value='通用识别', label='识别用途', scale=1, min_width=240)
+            query = gr.Textbox(label='识别目标', value='所有物体', placeholder='所有物体，或指定目标，例如人、汽车、保温杯、手机', scale=3)
+        with gr.Row(elem_id='camera-actions'):
+            open_button = gr.Button('开启摄像头', min_width=130)
+            start = gr.Button('开始 / 更新目标', variant='primary', min_width=160)
+            pause = gr.Button('暂停识别', min_width=130)
+            close = gr.Button('关闭摄像头', variant='stop', min_width=130)
+        with gr.Row(elem_id='camera-views'):
+            gr.HTML('<section id="ov-camera-v4"><p class="camera-status" role="status" style="min-height:50px;margin:0;padding:8px 0">摄像头未开启</p><video autoplay playsinline muted style="display:block;width:100%;height:360px;object-fit:contain;background:#14202c;border-radius:12px"></video></section>')
             with gr.Column():
-                gr.HTML('<p id="ov-result-rate">检测更新：等待画面</p><p id="ov-track-status">实时跟踪：等待摄像头</p><canvas id="ov-live-result" style="display:block;width:100%;height:360px;object-fit:contain;background:#14202c;border-radius:12px"></canvas><div id="ov-target-chips" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;min-height:26px;font-size:13px;color:#cbd5e1">悬停或点击画面检测框查看详情</div><img id="ov-still-result" alt="工地单帧复核" style="display:none;width:100%;height:360px;object-fit:contain">')
+                gr.HTML('<div style="min-height:50px;padding:8px 0"><p id="ov-result-rate" style="margin:0">检测更新：等待画面</p><p id="ov-track-status" style="margin:0">实时跟踪：等待摄像头</p></div><canvas id="ov-live-result" style="display:block;width:100%;height:360px;object-fit:contain;background:#14202c;border-radius:12px"></canvas><div id="ov-target-chips" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;min-height:26px;font-size:13px;color:#52677a">悬停或点击画面检测框查看详情</div><img id="ov-still-result" alt="工地单帧复核" style="display:none;width:100%;height:360px;object-fit:contain">')
                 result = gr.HTML(label='当前识别画面')
+        status = gr.Textbox(label='识别状态与检查报告', value='请先开启摄像头，再点击开始识别。', interactive=False, lines=2, max_lines=12)
         result.change(fn=None, inputs=result, outputs=[], queue=False, js="""(html) => {
             const label=document.getElementById('ov-result-rate');
             if(!label) return [];

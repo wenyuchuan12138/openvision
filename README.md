@@ -18,7 +18,7 @@ Colab 导出的报告增加 `schema_version` 和 `scene`，保留原有图片、
 
 - 本地：安装 requirements.txt，运行 `python app.py`。
 - Colab 免费 GPU：按 [Colab 使用说明](COLAB_GUIDE.md) 打开 [Notebook](notebooks/openvision_colab.ipynb)。
-- 生成 Colab 代码包：`python build_colab_bundle.py`，输出到 outputs/assistant_upgrade。
+- Colab 从 GitHub 拉取代码，随后打开统一 HTTPS 网页；不再需要上传代码包。
 - 本地准备检测模型：`python download_evaluation_models.py`；工地专用模型：`python download_ppe_evaluation.py`。
 
 ## 能力与边界

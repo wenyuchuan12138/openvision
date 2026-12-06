@@ -1,3 +1,4 @@
 # Keep Colab's preinstalled CUDA PyTorch. Do not replace it with a CPU wheel.
 -r requirements.txt
 ipywidgets>=7,<9
+pyngrok>=9.1,<10

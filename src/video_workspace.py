@@ -23,6 +23,10 @@ from src.workspace_store import encoded, identifier, STORE_LOCK
 TEXT = {'unknown': '待复核', 'satisfied': '符合', 'not_satisfied': '不符合'}
 
 
+def frame_targets(frame):
+    return frame.get('objects', frame.get('persons', []))
+
+
 class VideoWorkspace:
     def __init__(self, root=None, api=None, detector=None, tracker_factory=None):
         self.root = Path(root or Path(__file__).resolve().parents[1]/'.runtime/video_workbench')
@@ -51,11 +55,14 @@ class VideoWorkspace:
         if not self.active:
             self.temp.cleanup()
 
-    def start(self, path, profile=None, tracking_fps=5, evidence_fps=1, max_seconds=120, small_objects=False):
+    def start(self, path, profile=None, tracking_fps=5, evidence_fps=1, max_seconds=120, small_objects=False,
+              scene='construction', query=''):
         with self.guard:
             if self.active:
                 raise ValueError('已有视频正在处理，请等待或停止。')
             profile = validate_profile(profile or DEFAULT_PROFILE)
+            if scene not in ('general', 'construction') or (scene == 'general' and not query.strip()):
+                raise ValueError('请选择识别用途；通用视频需要填写查找目标。')
             if type(small_objects) is not bool:
                 raise ValueError('小目标增强开关应为布尔值。')
             values = [float(tracking_fps), float(evidence_fps), float(max_seconds)]
@@ -72,6 +79,7 @@ class VideoWorkspace:
             self.stop.clear()
             self.record = {'schema_version': 1, 'id': identity, 'created_at': now(), 'filename': path.name,
                 'source_sha256': hashlib.sha256(source.read_bytes()).hexdigest(), 'profile': profile,
+                'scene': scene, 'query': query.strip(),
                 'status': 'queued', 'error': None, 'frames': [], 'events': [], 'reviews': [],
                 'settings': {'tracking_fps': values[0], 'evidence_fps': values[1], 'max_seconds': values[2],
                              'small_objects': small_objects,
@@ -107,13 +115,15 @@ class VideoWorkspace:
             if not cap.isOpened() or not all(math.isfinite(v) and v > 0 for v in (fps, count, width, height)) or width*height > 25_000_000:
                 raise ValueError('无法读取视频或画面超过 2500 万像素。')
             settings = r['settings']
-            stride = max(1, round(fps/settings['tracking_fps']))
+            general = r.get('scene') == 'general'
+            stride = max(1, round(fps/settings['evidence_fps' if general else 'tracking_fps']))
             actual_fps = fps/stride
             r['duration_seconds'] = count/fps
             r['actual_tracking_fps'] = actual_fps
             r['covered_limit_seconds'] = min(count/fps, settings['max_seconds'])
             evidence = TemporalEvidence(r['profile']['checks'], ttl=settings['evidence_ttl_seconds'])
-            tracker = self.tracker_factory(actual_fps)
+            from src.video_analysis import Tracker
+            tracker = Tracker() if general else self.tracker_factory(actual_fps)
             epoch, previous, next_check = 1, None, 0.
             stored_bytes = 0
             if self.api is None:
@@ -121,7 +131,7 @@ class VideoWorkspace:
                 self.api = RecognitionAPI()
             r['manifest'] = run_manifest()
             r['manifest'].update(threshold=r['profile']['threshold'], text_threshold=r['profile']['text_threshold'],
-                                 tracker='ByteTrack', note='阈值为本任务配置快照；源代码摘要用于区分版本。')
+                                 tracker='IoU assignment' if general else 'ByteTrack', note='阈值为本任务配置快照；源代码摘要用于区分版本。')
             limit = min(int(count), math.ceil(settings['max_seconds']*fps))
             for index in range(limit):
                 if self.stop.is_set():
@@ -140,10 +150,19 @@ class VideoWorkspace:
                 # Conservative hard-cut heuristic; this is not a learned shot detector.
                 if previous is not None and float(np.mean(np.abs(small-previous))) > .35:
                     evidence.reset()
-                    tracker = self.tracker_factory(actual_fps)
+                    tracker = Tracker() if general else self.tracker_factory(actual_fps)
                     epoch += 1
                     r['scene_changes'] += 1
                 previous = small
+                if general:
+                    stored_bytes += self._general_frame(image, jobdir, tracker, index//stride, timestamp, epoch)
+                    calls += 1
+                    if stored_bytes > 400*1024**2:
+                        raise ValueError('关键帧已达 400 MB 限制，请缩短视频或降低检查频率。')
+                    with self.guard:
+                        r['processed_seconds'] = timestamp
+                        r['progress'] = (index+1)/limit
+                    continue
                 with MODEL_LOCK:
                     if self.stop.is_set():
                         break
@@ -221,6 +240,38 @@ class VideoWorkspace:
                 if torch and torch.cuda.is_available() else None)
             # No credentials, model weights or intermediate inference directories enter exports.
 
+    def _general_frame(self, image, jobdir, tracker, step, timestamp, epoch):
+        r = self.record
+        path = jobdir/'input.png'
+        image.save(path)
+        profile = r['profile']
+        token = OUTPUT_ROOT.set(str(jobdir/'intermediate'))
+        try:
+            result = self.api.run('general', str(path), query=r['query'], state={},
+                threshold=profile['threshold'], text_threshold=profile['text_threshold'],
+                small_objects=r['settings']['small_objects'])
+        finally:
+            OUTPUT_ROOT.reset(token)
+        candidates = result.details.get('objects', result.details.get('detections', []))
+        candidates = [o for o in candidates if o.get('verification', {}).get('status', 'match') != 'no_match']
+        objects = tracker.update(candidates, step, timestamp)
+        canvas = image.copy()
+        draw = ImageDraw.Draw(canvas)
+        for item in objects:
+            item['track_id'] = f'{epoch}:{item["track_id"]}'
+            color = 'orange' if item.get('verification', {}).get('status') == 'unknown' else 'lime'
+            draw.rectangle(item['bbox'], outline=color, width=2)
+            draw.text(item['bbox'][:2], f"T{item['track_id']} {item['label']}", fill=color,
+                      stroke_width=1, stroke_fill='black')
+        filename = f'frame_{len(r["frames"]):05d}.png'
+        original = filename.replace('frame_', 'original_')
+        canvas.save(jobdir/filename)
+        image.save(jobdir/original)
+        with self.guard:
+            r['frames'].append(dict(time=timestamp, image=filename, original=original,
+                                    persons=[], objects=objects, raw_result=result.report()))
+        return (jobdir/filename).stat().st_size + (jobdir/original).stat().st_size
+
     def frame_path(self, index=0, original=False):
         r = self.snapshot()
         if not r or not r['frames']:
@@ -235,8 +286,8 @@ class VideoWorkspace:
             raise ValueError('请选择有效结论并填写 1～2000 字复核说明。')
         r = self.record
         index = int(frame_index)
-        if not 0 <= index < len(r['frames']) or track_id not in [p['track_id'] for p in r['frames'][index]['persons']]:
-            raise ValueError('所选关键帧中没有该人员编号。')
+        if not 0 <= index < len(r['frames']) or track_id not in [p['track_id'] for p in frame_targets(r['frames'][index])]:
+            raise ValueError('所选关键帧中没有该目标编号。')
         r['reviews'].append({'version': len(r['reviews'])+1, 'created_at': now(), 'frame_index': index,
                              'track_id': track_id, 'decision': decision, 'note': note.strip()})
 
@@ -335,18 +386,29 @@ class VideoWorkspace:
         if r['schema_version'] != 1 or r['status'] not in ('success', 'failed', 'cancelled') or not isinstance(r['frames'], list) or not 1 <= len(r['frames']) <= 600:
             raise ValueError('视频记录版本、状态或关键帧数量无效。')
         validate_profile(r['profile'])
+        if r.get('scene', 'construction') not in ('general', 'construction'):
+            raise ValueError('视频识别用途无效。')
+        if r.get('scene') == 'general' and (not isinstance(r.get('query'), str) or not r['query'].strip()):
+            raise ValueError('通用视频缺少目标指令。')
         if set(files) != self._files(r) or set(files) != set(r['files_sha256']):
             raise ValueError('关键帧文件不完整。')
         for name, content in files.items():
             if not re.fullmatch(r'(frame|original)_\d{5}\.png', name) or hashlib.sha256(content).hexdigest() != r['files_sha256'][name]:
                 raise ValueError('关键帧路径或校验无效。')
             with Image.open(io.BytesIO(content)) as image:
-                if image.format != 'PNG' or image.width*image.height > 1280**2:
+                if image.format != 'PNG' or image.width*image.height > (25_000_000 if r.get('settings', {}).get('small_objects') else 1280**2):
                     raise ValueError('关键帧图片无效。')
                 image.verify()
         for frame in r['frames']:
             if not isinstance(frame['time'], (int, float)) or not math.isfinite(frame['time']) or frame['time'] < 0:
                 raise ValueError('关键帧时间无效。')
+            for obj in frame.get('objects', []):
+                box = obj.get('bbox', [])
+                if (not isinstance(obj.get('label'), str) or not obj['label'].strip() or
+                    not re.fullmatch(r'\d+:\d+', str(obj.get('track_id', ''))) or
+                    len(box) != 4 or any(type(v) not in (int, float) or not math.isfinite(v) for v in box) or
+                    box[2] <= box[0] or box[3] <= box[1]):
+                    raise ValueError('视频目标类别、编号或坐标无效。')
             for person in frame['persons']:
                 if person['decision']['status'] not in TEXT or not re.fullmatch(r'\d+:\d+', person['track_id']):
                     raise ValueError('人员结果无效。')
@@ -357,7 +419,7 @@ class VideoWorkspace:
                     raise ValueError('人员检查项无效。')
         for review in r['reviews']:
             index = review['frame_index']
-            if type(index) is not int or not 0 <= index < len(r['frames']) or review['decision'] not in TEXT or not isinstance(review['note'], str) or len(review['note']) > 2000 or review['track_id'] not in [p['track_id'] for p in r['frames'][index]['persons']]:
+            if type(index) is not int or not 0 <= index < len(r['frames']) or review['decision'] not in TEXT or not isinstance(review['note'], str) or len(review['note']) > 2000 or review['track_id'] not in [p['track_id'] for p in frame_targets(r['frames'][index])]:
                 raise ValueError('复核版本无效。')
         if not isinstance(r['events'], list) or not isinstance(r['manifest'], dict):
             raise ValueError('缺少事件或运行信息。')

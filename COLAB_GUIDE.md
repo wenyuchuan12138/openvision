@@ -1,10 +1,12 @@
 # VS Code → GitHub → Colab 免费 GPU
 
-当前仓库远程地址为 `https://github.com/wenyuchuan12138/openvision.git`，本地分支为 `main`。本轮没有推送或修改远程仓库。
+新版使用独立分支 `codex/unified-web`，不修改 `main`。
+
+[在 Colab 打开新版](https://colab.research.google.com/github/wenyuchuan12138/openvision/blob/codex/unified-web/notebooks/openvision_colab.ipynb)。选择免费 GPU 后依次运行第 1～4 步，再打开第 4 步输出的 HTTPS 网页，无需上传代码包。
 
 ## 在 VS Code 继续开发
 
-本地运行 `.venv\Scripts\python.exe app.py`。默认启动本地网页，不生成公网分享链接。首页是统一识别工作台：左侧添加图片或视频并开始，右侧切换结果、复核、参数和历史。原有完整入口位于“专业工具”。
+本地运行 `.venv\Scripts\python.exe app.py`。默认启动本地网页，不生成公网分享链接。首页“图片与视频”：左侧添加素材、选择通用识别或工地检查，右侧查看结果、复核、参数和历史。图片对话、分割、规则和验收位于“高级工具”。
 
 本地网页另有“检查模板”标签页：上传图片，填写模板名称，展开检查条目并勾选“启用此检查”，选择场景、填写完整指令，然后点击“执行所有已启用检查”。最多支持 8 条，工地场景使用内置检查。结果包含图片画廊、逐条报告和汇总 ZIP。通过“生成模板下载文件”保存配置，也可导入 Colab 导出的 JSON 模板。
 
@@ -12,26 +14,30 @@
 
 ## 在 Colab 运行
 
-1. 把升级代码和 `notebooks/openvision_colab.ipynb` 上传到自己的 GitHub 分支。不要上传 `.venv`、模型权重、访问令牌或测试输出；新 Notebook、src 文件和 requirements-colab.txt 必须包含在分支内。
+1. 使用上方新版入口；第 1 步的 `BRANCH` 保持 `codex/unified-web`。开发者自行发布时，需同时提交 Notebook、src 文件和 requirements-colab.txt，不要提交模型、访问令牌或测试输出。
 2. 在 Colab 选择“打开笔记本 → GitHub”，填写仓库地址，打开上述 Notebook。检查第 1 步的 `BRANCH` 与实际上传分支一致。
 3. 在“运行时 → 更改运行时类型”选择可用的免费 GPU。脚本不购买 GPU，不使用付费 API；资源不可用时停止。
 4. 按顺序运行单元格。首次安装依赖和下载权重需要时间；Qwen3-VL-4B 使用本进程内的开源权重，T4 使用 FP16，支持 BF16 的卡使用 BF16。
-5. 图片和视频文件在 Notebook 原生工作台处理。实时摄像头使用下文的独立网页入口。
+5. 第 4 步启动统一网页。打开输出的 HTTPS 链接，输入本次用户名和随机密码；图片、视频、摄像头及工地检查均在这个网页操作。Notebook 只负责维持 GPU 会话。
 
-免费 Colab 优先支持交互式 Notebook，资源并不保证持续可用，也限制绕开 Notebook 主要通过网页界面交互的用法：[官方 FAQ](https://research.google.com/colaboratory/faq.html)。因此此版本为 Colab 提供原生控件，本地仍保留 Gradio 网页。
+若 Gradio 分享服务出现证书或连接错误，第 4 步可将 `CONNECTION` 改为 `ngrok`，在隐藏输入框填写自己的 ngrok 令牌。不要把令牌写进 Notebook 源码或提交到仓库。备用通道仍要求本次网页用户名和密码；其可用性取决于账号配额及服务状态。关闭网页服务器时会断开对应备用通道。
+
+免费 Colab 优先支持交互式 Notebook，资源并不保证持续可用，也限制绕开 Notebook 主要通过网页界面交互的用法：[官方 FAQ](https://research.google.com/colaboratory/faq.html)。独立网页仍依赖当前运行时和分享服务，不保证持续在线。
 
 ## 实时摄像头
 
-升级时先保存需要保留的项目，重启 Colab 会话，从第 1 步上传最新 `outputs/assistant_upgrade/openvision_colab_code.zip`，再运行依赖安装。不要只重跑旧界面单元格。
+升级时先保存需要保留的项目，重启 Colab 会话，从第 1 步拉取已发布的 GitHub 分支，再运行依赖安装。无需上传代码包。不要只重跑旧界面单元格。
 
-运行 Notebook 中“摄像头独立网页”单元格，或运行：
+摄像头已合并到统一网页的“摄像头识别”页签。如需重新启动整个网页，运行：
 
 ```python
-from src.camera_standalone import launch_camera_page
-camera_page = launch_camera_page()
+import gradio as gr
+gr.close_all()
+from src.web_launch import launch_web
+web_page = launch_web()
 ```
 
-首次会预热 Grounding DINO 与 YOLO-World；Grounding DINO 与图片检测复用，YOLO-World 补充未覆盖的目标，首次需下载相应权重和 CLIP。打开输出的 HTTPS 链接，用本次输出的用户名和随机密码登录；无需在新网页重复上传代码包。点击“开启摄像头”，输入物体名称后按回车或点击“开始 / 更新目标”。输入“所有物体”扫描常见类别；输入“杯子、笔”可同时查找指定类别。
+首次识别会加载所需模型；Grounding DINO 与图片检测复用，YOLO-World 补充未覆盖的目标，首次需下载相应权重和 CLIP。打开输出的 HTTPS 链接，用本次输出的用户名和随机密码登录；无需在新网页重复上传代码包。点击“开启摄像头”，输入物体名称后按回车或点击“开始 / 更新目标”。输入“所有物体”扫描常见类别；输入“杯子、笔”可同时查找指定类别。
 
 通用模式返回检测框，由浏览器跟随画面运动；页面分别显示检测更新率和实时画面帧率。可见特征仍匹配时，允许跨过一次检测漏检，框显示为黄色虚线“跟踪待复核”；连续漏检或特征匹配失败会撤框。成功匹配的本地轨迹不再因检测时间超过 3 秒而强制消失；云端结果最多保留 15 秒的对应帧历史，并先按实际运动对齐，不能对齐的框不直接覆盖当前画面。默认请求 720p 摄像头画面，使用最高 960 像素采样；网络较慢可切换 640 或 480。浏览器跟踪保留更细的局部特征，并以粗到细匹配控制计算量。工地检查复用完整的逐人穿戴检查，显示采样复核图，速度比通用模式慢。关闭摄像头后仍可重新开启。
 

@@ -7,6 +7,7 @@ from scipy.optimize import linear_sum_assignment
 import numpy as np
 from PIL import Image, ImageDraw
 from src.safety_geometry import calculate_iou
+from src.postprocess import nms_by_label
 
 
 class Tracker:
@@ -16,6 +17,7 @@ class Tracker:
         self.next_id = 1
 
     def update(self, objects, step, timestamp):
+        objects = nms_by_label([{**o, 'score': o.get('score', 1.)} for o in objects])
         active = [t for t in self.tracks.values() if step - t["last_step"] <= self.max_gap]
         scores = np.zeros((len(active), len(objects)))
         for i, track in enumerate(active):

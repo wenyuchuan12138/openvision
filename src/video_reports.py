@@ -42,25 +42,30 @@ def event_rows(record):
 def runtime_report(record):
     r = record or {}
     people = [p for f in r.get('frames', []) for p in f['persons']]
+    general = r.get('scene') == 'general'
+    objects = [o for f in r.get('frames', []) for o in f.get('objects', [])] if general else people
     elapsed = r.get('elapsed_seconds')
     # Count decoded source duration, including the final frame interval; do not
     # mistake the requested limit or last sampled timestamp for actual coverage.
     decoded = r.get('decoded_seconds')
-    unknown = sum(p['decision']['status'] == 'unknown' for p in people)
+    unknown = (sum(o.get('verification', {}).get('status') == 'unknown' for o in objects) if general
+               else sum(p['decision']['status'] == 'unknown' for p in people))
     delays = [max(0, e['confirmed_at'] - e['start']) for e in r.get('events', [])]
     return {'schema_version': 1, 'task_id': r.get('id'), 'status': r.get('status'),
+            'scene': r.get('scene', 'construction'), 'query': r.get('query', ''),
             'elapsed_seconds': elapsed, 'decoded_seconds': decoded,
             'tracking_calls': r.get('tracking_calls'), 'processing_fps': r.get('processing_fps'),
             'wall_seconds_per_source_second': elapsed / decoded if elapsed is not None and decoded else None,
             'keyframes': len(r.get('frames', [])), 'person_observations': len(people),
-            'unknown_observation_fraction': unknown / len(people) if people else None,
+            'object_observations': len(objects),
+            'unknown_observation_fraction': unknown / len(objects) if objects else None,
             'events': len(r.get('events', [])),
             'mean_confirmation_delay_seconds': sum(delays) / len(delays) if delays else None,
             'process_cuda_peak_allocated_mb': r.get('process_cuda_peak_allocated_mb'),
             'settings': copy.deepcopy(r.get('settings', {})), 'manifest': copy.deepcopy(r.get('manifest', {})),
             'accuracy': {'id_switches': None, 'false_positives': None, 'false_negatives': None,
                          'reason': '需要独立人工标注的现场视频，尚未评估。'},
-            'scope': '速度包含初始化与等待；显存为整个进程峰值。待复核比例按关键帧人员观察计数，非独立人数。复核仅适用于对应关键帧，不能代表整个事件。'}
+            'scope': '速度包含初始化与等待；显存为整个进程峰值。观察次数按关键帧计数，不是独立目标数量。复核仅适用于对应关键帧，不能代表整段视频。'}
 
 
 def report_text(record):
@@ -73,7 +78,7 @@ def report_text(record):
         '运行报告（' + ('最终' if record['status'] in ('success', 'failed', 'cancelled') else '处理中') + '）',
         f"耗时：{number(r['elapsed_seconds'], ' 秒')}；跟踪吞吐：{number(r['processing_fps'], ' 帧/秒')}",
         f"已解码：{number(r['decoded_seconds'], ' 秒')}；每秒源视频耗时：{number(r['wall_seconds_per_source_second'], ' 秒')}",
-        f"关键帧：{r['keyframes']}；人员观察：{r['person_observations']}；待复核占比：{number(None if r['unknown_observation_fraction'] is None else 100*r['unknown_observation_fraction'], '%')}",
+        f"关键帧：{r['keyframes']}；目标观察：{r['object_observations']}；待复核占比：{number(None if r['unknown_observation_fraction'] is None else 100*r['unknown_observation_fraction'], '%')}",
         f"事件：{r['events']}；平均证据确认延迟：{number(r['mean_confirmation_delay_seconds'], ' 秒')}",
         f"进程显存峰值：{number(r['process_cuda_peak_allocated_mb'], ' MB')}",
         r['scope'], '编号切换、误报、漏报：尚未评估；以上数据不代表实时性能或现场精度。'])
@@ -91,9 +96,11 @@ def report_html(record):
                ('待复核观察', value(None if r['unknown_observation_fraction'] is None else 100*r['unknown_observation_fraction'], '%')),
                ('疑似事件', str(r['events'])),
                ('证据确认延迟', value(r['mean_confirmation_delay_seconds'], ' 秒'))]
+    if r['scene'] == 'general':
+        metrics[-2:] = [('关键帧', str(r['keyframes'])), ('目标观察', str(r['object_observations']))]
     cards = ''.join('<div class="ov-metric"><span>'+escape(label)+'</span><strong>'+escape(v)+'</strong></div>' for label,v in metrics)
     return ('<section class="ov-report"><h3>运行概览</h3><div class="ov-metrics">'+cards+'</div>'
-            '<p>关键帧 '+str(r['keyframes'])+' 张 · 人员观察 '+str(r['person_observations'])+' 次</p>'
+            '<p>关键帧 '+str(r['keyframes'])+' 张 · 目标观察 '+str(r['object_observations'])+' 次</p>'
             '<p>每秒源视频耗时：'+escape(value(r['wall_seconds_per_source_second'], ' 秒'))+
             ' · 进程显存峰值：'+escape(value(r['process_cuda_peak_allocated_mb'], ' MB'))+'</p>'
             '<div class="ov-scope">'+escape(r['scope'])+

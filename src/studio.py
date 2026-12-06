@@ -24,6 +24,7 @@ class Studio:
         self.profile = copy.deepcopy(DEFAULT_PROFILE)
         self.error = ''
         self.lock = threading.RLock()
+        self.closed = threading.Event()
 
     def __deepcopy__(self, memo):
         return Studio()
@@ -33,9 +34,11 @@ class Studio:
         return bool(self.worker and self.worker.is_alive()) or self.video.active
 
     def close(self):
-        self.cancel()
-        self.images.close()
-        self.video.close()
+        with self.lock:
+            self.closed.set()
+            self.cancel()
+            self.images.close()
+            self.video.close()
 
     def cancel(self):
         self.images.workspace.cancel()
@@ -60,6 +63,8 @@ class Studio:
 
     def start(self, scene, query, profile, fps=5, evidence_fps=1, seconds=120, small_objects=False):
         with self.lock:
+            if self.closed.is_set():
+                raise ValueError('此会话已关闭，请刷新网页后重试。')
             if self.active:
                 raise ValueError('任务正在执行，请等待或停止。')
             if not self.paths:
@@ -69,7 +74,8 @@ class Studio:
             self.selected = None
             self.selected_track = None
             if self.kind == 'video':
-                self.video.start(self.paths[0], self.profile, fps, evidence_fps, seconds, small_objects=small_objects)
+                self.video.start(self.paths[0], self.profile, fps, evidence_fps, seconds,
+                                 small_objects=small_objects, scene=scene, query=query)
             else:
                 self.images.enqueue([(Path(p).name, Path(p).read_bytes()) for p in self.paths], scene, query, self.profile, small_objects=small_objects)
                 self._images_run()
@@ -146,6 +152,23 @@ class Studio:
             r = self.video.snapshot()
             index = int(self.selected)
             rows, events, tracks = frame_details(self.video, index)
+            if r.get('scene') == 'general':
+                frame = r['frames'][index]
+                picture = self.video.frame_path(index, view == 'original')
+                if view == 'review':
+                    from PIL import Image, ImageDraw
+                    latest = {v['track_id']: v for v in r['reviews'] if v['frame_index'] == index}
+                    picture = Image.open(self.video.frame_path(index, True)).convert('RGB')
+                    draw = ImageDraw.Draw(picture)
+                    for obj in frame.get('objects', []):
+                        review = latest.get(obj['track_id'])
+                        decision = review['decision'] if review else ('unknown' if obj.get('verification', {}).get('status') == 'unknown' else 'satisfied')
+                        color = {'unknown': 'orange', 'satisfied': 'lime', 'not_satisfied': 'red'}[decision]
+                        draw.rectangle(obj['bbox'], outline=color, width=3)
+                        draw.text(obj['bbox'][:2], 'T'+obj['track_id']+(' R' if review else ''), fill=color)
+                return (picture,
+                        f"{frame['time']:.2f} 秒 · {len(frame.get('objects', []))} 个目标 · {r.get('query', '')}",
+                        rows, [], [], tracks, r)
             summary = f"{r['frames'][index]['time']:.2f} 秒 · {len(rows)} 名人员 · {len(events)} 个疑似事件"
             picture = self.video.frame_path(index, view == 'original')
             if view == 'review':
@@ -182,12 +205,12 @@ class Studio:
             return ''
         if self.kind == 'video':
             rec = self.video.snapshot() or {}
-            frames = rec.get('keyframes') or []
+            frames = rec.get('frames') or []
             idx = int(self.selected)
             if not (0 <= idx < len(frames)):
                 return ''
             candidates = []
-            for p in frames[idx].get('persons') or []:
+            for p in frames[idx].get('objects', frames[idx].get('persons', [])):
                 bx = p['bbox']
                 if bx[0] - 6 <= x <= bx[2] + 6 and bx[1] - 6 <= y <= bx[3] + 6:
                     area = max(1.0, (bx[2] - bx[0]) * (bx[3] - bx[1]))

@@ -2,6 +2,7 @@
 from types import SimpleNamespace
 import numpy as np
 from src.safety_geometry import calculate_iou
+from src.postprocess import nms_by_label
 
 
 class PersonTracker:
@@ -24,7 +25,8 @@ class PersonTracker:
 
     def update(self, detections):
         from ultralytics.engine.results import Boxes
-        rows = [[*d['bbox'], d['score'], 0] for d in detections if d['label'] == 'person']
+        persons = nms_by_label([d for d in detections if d['label'] == 'person'])
+        rows = [[*d['bbox'], d['score'], 0] for d in persons]
         boxes = Boxes(np.asarray(rows, dtype=np.float32).reshape(-1, 6), (1280, 1280))
         from ultralytics.trackers.basetrack import BaseTrack
         from src.execution_context import MODEL_LOCK

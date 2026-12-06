@@ -22,13 +22,13 @@ cells = [markdown("""
 - 独立特色功能：工地人员、安全帽、背心与穿戴关系分析。
 - 统一识别工作台：上传最多 20 张图片或 1 个视频，自动区分素材；结果、复核、参数、历史及视频事件集中在页签中，专业工具保留完整入口。
 - 仅使用你手动选择的免费运行时。没有付费 API、购买 GPU 或扣费回退逻辑。
-- 使用 Notebook 原生控件；**不要执行 `app.py` 启动网页服务器，不使用 Gradio share 隧道**。
+- Notebook 只负责启动 GPU 服务。所有识别功能在同一个独立 HTTPS 网页操作，无需上传代码包。
 
 先在“运行时 → 更改运行时类型”选择免费的 GPU（例如可用的 T4）。没有免费 GPU 时停止，等待资源恢复，不需要升级付费方案。
 免费 GPU 的可用性、时长与断开由 Colab 决定。此 Notebook 尚须在真实 Colab GPU 上完成验收；本地规则测试不代表视觉模型准确率。
 """), code('''
 # 1. 检查免费 GPU，并准备代码。不会创建/购买任何计算资源。
-import os, sys, subprocess, tempfile, re, stat, zipfile
+import os, sys, subprocess, tempfile, re
 from pathlib import Path
 import torch
 
@@ -38,30 +38,14 @@ print("GPU:", torch.cuda.get_device_name(0))
 print("PyTorch:", torch.__version__)
 print("请确认你使用的是免费运行时；脚本不会购买资源。")
 
-SOURCE_MODE = "GitHub" #@param ["GitHub", "上传代码包"]
 REPO_URL = "https://github.com/wenyuchuan12138/openvision.git" #@param {type:"string"}
-BRANCH = "main" #@param {type:"string"}
+BRANCH = "codex/unified-web" #@param {type:"string"}
+if not re.fullmatch(r"https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", REPO_URL):
+    raise ValueError("请输入不含令牌的 GitHub HTTPS 仓库地址。")
 PROJECT_ROOT = Path(tempfile.mkdtemp(prefix="openvision-colab-"))
-if SOURCE_MODE == "GitHub":
-    if not re.fullmatch(r"https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", REPO_URL):
-        raise ValueError("请输入不含令牌的 GitHub HTTPS 仓库地址。")
-    subprocess.run(["git", "clone", "--depth", "1", "--branch", BRANCH, REPO_URL, str(PROJECT_ROOT)], check=True)
-else:
-    from google.colab import files
-    uploaded = files.upload()
-    if len(uploaded) != 1:
-        raise ValueError("只上传 openvision_colab_code.zip 一个代码包。")
-    import io
-    with zipfile.ZipFile(io.BytesIO(next(iter(uploaded.values())))) as bundle:
-        if sum(item.file_size for item in bundle.infolist()) > 100*1024*1024:
-            raise ValueError("代码包不应包含权重、图片或大型文件。")
-        for item in bundle.infolist():
-            target = (PROJECT_ROOT / item.filename).resolve()
-            if not target.is_relative_to(PROJECT_ROOT.resolve()) or stat.S_ISLNK(item.external_attr >> 16):
-                raise ValueError("代码包含非法路径或链接。")
-        bundle.extractall(PROJECT_ROOT)
-if not (PROJECT_ROOT / "src/colab_runner.py").is_file():
-    raise RuntimeError("这个 GitHub 分支尚未包含升级代码。请先上传本次修改，或切换到‘上传代码包’。")
+subprocess.run(["git", "clone", "--depth", "1", "--branch", BRANCH, REPO_URL, str(PROJECT_ROOT)], check=True)
+if not (PROJECT_ROOT / "src/web_launch.py").is_file():
+    raise RuntimeError("所选仓库分支尚未发布独立网页版本，请使用已更新的分支。")
 import runpy
 runpy.run_path(str(PROJECT_ROOT / "notebook_bootstrap.py"), run_name="__main__")
 os.chdir(PROJECT_ROOT)
@@ -90,12 +74,16 @@ from src import recognition_service as app
 if ENABLE_VISION_MODEL:
     print("准备 Qwen3-VL 开源权重，首次下载可能较慢；T4 自动使用 FP16。")
     app.get_vlm()
-print("模型配置完成。没有启动公网网页服务。")
+print("模型配置完成。下一步启动独立网页。")
 '''), code('''
-# 4. 在 Notebook 识别工作台内上传图片或视频，选择用途并开始。
-runpy.run_path(str(PROJECT_ROOT / "notebook_bootstrap.py"), run_name="__main__")
-from src.colab_runner import show_notebook_ui
-notebook_session = show_notebook_ui()
+# 4. 启动统一网页；打开输出中的 HTTPS 链接。
+from src.web_launch import launch_web
+CONNECTION = "gradio" #@param ["gradio", "ngrok"]
+if CONNECTION == "ngrok":
+    from getpass import getpass
+    web_page = launch_web(provider="ngrok", ngrok_token=getpass("ngrok 令牌（输入不显示）："))
+else:
+    web_page = launch_web()
 '''), markdown('''
 ## （可选）远距离工地 PPE 小目标模型训练与 5–20 米测评
 
@@ -121,26 +109,22 @@ if RUN_FAR_PPE_TRAINING:
 else:
     print("已跳过远距 PPE 微调；如需训练请勾选 RUN_FAR_PPE_TRAINING 后运行。")
 '''), markdown('''
-## 摄像头独立网页（工地安全优先与通用多类别远距识别）
+## 实时摄像头
 
-运行后打开输出中的 HTTPS 链接，使用本次输出的用户名和随机密码登录。在独立网页点击“开启摄像头”（优先请求 1080p），选择**工地检查**或**通用识别**；10–20 米远距场景建议传输档位选 **远距离（1600）**，固定盯通道/作业面可开启 **1:1 原画裁剪关注区**。工地模式叠加实时合规跟踪框（绿=齐全、红=明确未戴、黄虚线=像素过小或待复核）。不要公开输出中的登录密码。
-'''), code('''
-from src.camera_standalone import launch_camera_page
-camera_page = launch_camera_page()
-'''), markdown("""
+摄像头入口已合并到第 4 步打开的网页。在“摄像头识别”中开启本机摄像头，选择工地或通用模式。无需启动第二个网页。
 ## 建议试用顺序
 
-1. 在“识别工作台”上传 1～20 张图片，输入“框出所有人”或“框出猫”。
+1. 在“图片与视频”上传 1～20 张图片，输入“框出所有人”或“框出猫”。
 2. 追问“只保留左边的”“有几个”“第1个是什么”。对象编号是框上的编号，不是从左到右排序。
 3. 开启视觉模型后，测试“框出桌上的红色杯子”“汽车旁边的人”，逐个核对绿色匹配和橙色待确认候选。
 4. 切换“工地检查”，选择工地配置。广义工作服款式目前需人工复核；修改配置后使用“重新识别所选”。
 5. 在人工复核区修改目标与穿戴状态，主动保存后刷新历史；导出项目 ZIP 备份，可在新运行时恢复。关闭 Colab 不会自动备份历史。
 6. 视频工作台可上传最大 200 MB 视频，选择工地配置，执行 ByteTrack 人员跟踪和按时间融合的穿戴检查。默认分析前 120 秒，支持停止、关键帧、独立复核和项目保存恢复。统一工作台自动刷新后台进度与结果；“视频事件与运行报告”支持事件定位人员关键帧和下载运行统计。项目含关键帧但不含原视频，请自行保留原视频；工作服款式不支持时待复核。
-7. 高级与兼容工具保留旧图片入口、模板、场景规则、人工纠错验收及旧视频抽帧分析；它们使用各自的上传控件。
+7. 高级工具保留图片对话、分割、模板、场景规则与人工纠错验收。
 
 当前复杂条件最多复核 32 个候选，每批 4 个，额外候选保持“无法确认”；没有检出不代表不存在，模型分数不是准确率。
 若显存不足或运行时断开，本次停止，不自动改用收费资源。关闭其他占用 GPU 的 Notebook 后重新连接免费运行时。
-""")]
+''')]
 
 notebook = {"nbformat": 4, "nbformat_minor": 5, "metadata": {
     "colab": {"name": "openvision_colab.ipynb", "provenance": []}, "accelerator": "GPU",
