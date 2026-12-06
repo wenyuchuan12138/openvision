@@ -7,7 +7,7 @@ from scipy.optimize import linear_sum_assignment
 import numpy as np
 from PIL import Image, ImageDraw
 from src.safety_geometry import calculate_iou
-from src.postprocess import nms_by_label
+from src.postprocess import nms_by_label, label_key
 
 
 class Tracker:
@@ -22,7 +22,7 @@ class Tracker:
         scores = np.zeros((len(active), len(objects)))
         for i, track in enumerate(active):
             for j, obj in enumerate(objects):
-                if track["label"] == obj["label"]:
+                if label_key(track["label"]) == label_key(obj["label"]):
                     overlap = calculate_iou(track["bbox"], obj["bbox"])
                     if overlap >= self.threshold:
                         scores[i, j] = 1 + overlap / (1 + min(scores.shape))

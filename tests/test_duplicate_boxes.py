@@ -9,6 +9,26 @@ def detection(box, label='person', score=.8):
 
 
 class DuplicateBoxTests(unittest.TestCase):
+    def test_synonyms_merge_without_rewriting_display_labels(self):
+        full = detection([0, 0, 100, 200], 'television')
+        fragment = detection([15, 30, 85, 160], 'TV', .6)
+        self.assertEqual(nms_by_label([fragment, full]), [full])
+        self.assertEqual(merge_detections([full], [fragment]), [full])
+
+    def test_related_classes_and_attributes_are_not_synonyms(self):
+        for labels in [('monitor', 'television'), ('cup', 'bottle'), ('red cup', 'blue cup')]:
+            boxes = [detection([0, 0, 100, 200], label) for label in labels]
+            self.assertEqual(len(nms_by_label(boxes)), 2)
+
+    def test_video_synonym_change_preserves_track(self):
+        from src.video_analysis import Tracker
+        tracker = Tracker()
+        ids = []
+        for step, label in enumerate(('tv', 'television', 'TV')):
+            result = tracker.update([detection([step, 0, 100+step, 200], label)], step, step)
+            ids.append(result[0]['track_id'])
+        self.assertEqual(len(set(ids)), 1)
+
     def test_substantial_contained_fragment_is_one_object(self):
         full = detection([0, 0, 100, 200])
         fragment = detection([15, 30, 85, 160], score=.6)

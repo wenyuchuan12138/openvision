@@ -1,6 +1,17 @@
 # 对检测结果做清洗
 import re
 
+
+def label_key(label):
+    """Group exact synonyms without conflating related objects or attributes."""
+    label = ' '.join(str(label).lower().strip().split())
+    return {
+        'tv': 'television', 'cellphone': 'cell phone',
+        'mobile phone': 'cell phone', 'smartphone': 'cell phone',
+        'hard hat': 'helmet', 'safety helmet': 'helmet',
+        'people': 'person', 'man': 'person', 'woman': 'person', 'worker': 'person',
+    }.get(label, label)
+
 # 把不同叫法统一成一个类别
 def normalize_label(label):
     """
@@ -72,11 +83,11 @@ def nms_by_label(detections, iou_threshold = 0.5):
 
     # 获取唯一标签
     # set()存储唯一元素，det()是取出字典中的每一行数据
-    labels = sorted(set(det["label"] for det in detections))
+    labels = sorted(set(label_key(det["label"]) for det in detections))
 
     for label in labels:
         # 对循环中的一个标签找到其所有结果
-        same_label_dets = [det for det in detections if det["label"] == label]
+        same_label_dets = [det for det in detections if label_key(det["label"]) == label]
         # 按置信度排序
         same_label_dets = sorted(same_label_dets, key = lambda x: x["score"], reverse = True)
         # sorted(

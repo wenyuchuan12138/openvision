@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 from src.execution_context import MODEL_LOCK
 from src.camera_vocabulary import COMMON_CLASSES, prompts_for, canonical_label
-from src.postprocess import nms_by_label, calculate_iou, duplicate_box
+from src.postprocess import nms_by_label, calculate_iou, duplicate_box, label_key
 from src.sliced_detection import merge_slice_detections, tile_regions
 
 
@@ -13,7 +13,7 @@ def merge_detections(primary, supplementary):
     result = nms_by_label(primary)
     for item in sorted(supplementary, key=lambda d: d['score'], reverse=True):
         if not any(duplicate_box(item['bbox'], other['bbox'])
-                   if item['label'] == other['label'] else
+                   if label_key(item['label']) == label_key(other['label']) else
                    calculate_iou(item['bbox'], other['bbox']) > .75 for other in result):
             result.append(item)
     return result
