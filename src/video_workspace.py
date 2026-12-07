@@ -99,14 +99,29 @@ class VideoWorkspace:
         if self.detector:
             return self.detector(image)
         from src.model_providers import get_yolo_detector
+        yolo = get_yolo_detector()
+        if (self.record or {}).get('settings', {}).get('small_objects', False):
+            from src.supervision_video import sliced_person_detections
+            return sliced_person_detections(image, yolo, conf=.12)
         # Retain low confidence boxes for association, never for compliance.
-        return get_yolo_detector().predict(image, conf=.1)
+        return yolo.predict(image, conf=.1)
+
+    def preview_video_path(self):
+        r = self.snapshot()
+        if not r or not r.get('id'):
+            return None
+        for base in (self.directory / r['id'], self.root / r['id']):
+            cand = base / 'preview.mp4'
+            if cand.is_file() and cand.stat().st_size > 256:
+                return str(cand)
+        return None
 
     def _run(self, source, jobdir):
         started = time.monotonic()
         cap = cv2.VideoCapture(str(source))
         r = self.record
         evidence = None
+        preview_writer = None
         calls = 0
         try:
             r['status'] = 'running'
@@ -118,12 +133,18 @@ class VideoWorkspace:
             general = r.get('scene') == 'general'
             stride = max(1, round(fps/settings['evidence_fps' if general else 'tracking_fps']))
             actual_fps = fps/stride
+            preview_stride = max(1, round(fps / min(15.0, max(1.0, fps))))
+            preview_fps = fps / preview_stride
             r['duration_seconds'] = count/fps
             r['actual_tracking_fps'] = actual_fps
             r['covered_limit_seconds'] = min(count/fps, settings['max_seconds'])
             evidence = TemporalEvidence(r['profile']['checks'], ttl=settings['evidence_ttl_seconds'])
             from src.video_analysis import Tracker
-            tracker = Tracker() if general else self.tracker_factory(actual_fps)
+            from src.supervision_video import H264PreviewWriter, SupervisionVideoAnnotator
+            tracker = Tracker(threshold=.25, max_gap=4) if general else self.tracker_factory(actual_fps)
+            sv_annotator = SupervisionVideoAnnotator(trace_length=max(10, round(preview_fps * 2.2)))
+            preview_writer = H264PreviewWriter(jobdir / 'preview.mp4', fps=preview_fps, max_width=960)
+            latest_sv_items = []
             epoch, previous, next_check = 1, None, 0.
             stored_bytes = 0
             if self.api is None:
@@ -131,7 +152,8 @@ class VideoWorkspace:
                 self.api = RecognitionAPI()
             r['manifest'] = run_manifest()
             r['manifest'].update(threshold=r['profile']['threshold'], text_threshold=r['profile']['text_threshold'],
-                                 tracker='IoU assignment' if general else 'ByteTrack', note='阈值为本任务配置快照；源代码摘要用于区分版本。')
+                                 tracker='Supervision+IoU' if general else 'Supervision+ByteTrack',
+                                 note='阈值为本任务配置快照；源代码摘要用于区分版本。')
             limit = min(int(count), math.ceil(settings['max_seconds']*fps))
             for index in range(limit):
                 if self.stop.is_set():
@@ -141,6 +163,12 @@ class VideoWorkspace:
                     raise ValueError(f'视频在 {index/fps:.2f} 秒解码失败；已完成结果仍可保存。')
                 r['decoded_seconds'] = (index+1)/fps
                 if index % stride:
+                    if index % preview_stride == 0 and preview_writer is not None:
+                        work_img = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+                        if not r['settings'].get('small_objects', False):
+                            work_img.thumbnail((1280, 1280))
+                        work_bgr = cv2.cvtColor(np.asarray(work_img, dtype=np.uint8), cv2.COLOR_RGB2BGR)
+                        preview_writer.write_bgr(sv_annotator.annotate_bgr(work_bgr, latest_sv_items, show_traces=True))
                     continue
                 timestamp = index/fps
                 image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
@@ -150,12 +178,20 @@ class VideoWorkspace:
                 # Conservative hard-cut heuristic; this is not a learned shot detector.
                 if previous is not None and float(np.mean(np.abs(small-previous))) > .35:
                     evidence.reset()
-                    tracker = Tracker() if general else self.tracker_factory(actual_fps)
+                    tracker = Tracker(threshold=.25, max_gap=4) if general else self.tracker_factory(actual_fps)
+                    sv_annotator.reset()
+                    latest_sv_items = []
                     epoch += 1
                     r['scene_changes'] += 1
                 previous = small
                 if general:
-                    stored_bytes += self._general_frame(image, jobdir, tracker, index//stride, timestamp, epoch)
+                    delta_bytes, latest_sv_items = self._general_frame(
+                        image, jobdir, tracker, index//stride, timestamp, epoch, sv_annotator
+                    )
+                    stored_bytes += delta_bytes
+                    if index % preview_stride == 0 and preview_writer is not None:
+                        work_bgr = cv2.cvtColor(np.asarray(image, dtype=np.uint8), cv2.COLOR_RGB2BGR)
+                        preview_writer.write_bgr(sv_annotator.annotate_bgr(work_bgr, latest_sv_items, show_traces=True))
                     calls += 1
                     if stored_bytes > 400*1024**2:
                         raise ValueError('关键帧已达 400 MB 限制，请缩短视频或降低检查频率。')
@@ -173,7 +209,8 @@ class VideoWorkspace:
                 for track in tracked:
                     track['track_id'] = f'{epoch}:{track["local_id"]}'
                 evidence.expire(timestamp)
-                if timestamp + 1e-6 >= next_check:
+                is_evidence_step = timestamp + 1e-6 >= next_check
+                if is_evidence_step:
                     next_check = timestamp + 1/settings['evidence_fps']
                     filename = f'frame_{len(r["frames"]):05d}.png'
                     image.save(jobdir/'input.png')
@@ -196,12 +233,17 @@ class VideoWorkspace:
                             evidence.observe(track['track_id'], kind, status, timestamp, filename)
                         rows.append({**track, 'decision': evidence.decision(track['track_id']),
                                      'evidence': copy.deepcopy(person), 'association_reliable': bool(person) and reliable})
-                    canvas = image.copy()
-                    draw = ImageDraw.Draw(canvas)
-                    for row in rows:
-                        color = {'unknown': 'orange', 'satisfied': 'lime', 'not_satisfied': 'red'}[row['decision']['status']]
-                        draw.rectangle(row['bbox'], outline=color, width=3)
-                        draw.text(row['bbox'][:2], 'T'+row['track_id'], fill=color, stroke_width=1, stroke_fill='black')
+                    latest_sv_items = [
+                        {
+                            'bbox': row['bbox'],
+                            'track_id': row['track_id'],
+                            'score': row.get('score', .85),
+                            'status': row['decision']['status'],
+                            'display_label': f"#{row['track_id']} {TEXT.get(row['decision']['status'], '')}",
+                        }
+                        for row in rows
+                    ]
+                    canvas = sv_annotator.annotate_pil(image, latest_sv_items, show_traces=True)
                     canvas.save(jobdir/filename)
                     original = filename.replace('frame_', 'original_')
                     image.save(jobdir/original)
@@ -212,6 +254,22 @@ class VideoWorkspace:
                         r['frames'].append({'time': timestamp, 'image': filename, 'original': original,
                             'persons': rows, 'raw_result': result.report()})
                         r['events'] = copy.deepcopy(evidence.events)
+                else:
+                    latest_sv_items = [
+                        {
+                            'bbox': tr['bbox'],
+                            'track_id': tr['track_id'],
+                            'score': tr.get('score', .85),
+                            'status': evidence.decision(tr['track_id'])['status'],
+                            'display_label': f"#{tr['track_id']} {TEXT.get(evidence.decision(tr['track_id'])['status'], '')}",
+                        }
+                        for tr in tracked
+                    ]
+                if index % preview_stride == 0 and preview_writer is not None:
+                    work_bgr = cv2.cvtColor(np.asarray(image, dtype=np.uint8), cv2.COLOR_RGB2BGR)
+                    preview_writer.write_bgr(
+                        sv_annotator.annotate_bgr(work_bgr, latest_sv_items, show_traces=not is_evidence_step)
+                    )
                 with self.guard:
                     r['processed_seconds'] = timestamp
                     r['progress'] = (index+1)/limit
@@ -221,6 +279,8 @@ class VideoWorkspace:
         except Exception as error:
             r.update(status='failed', error=f'{type(error).__name__}: {error}')
         finally:
+            if preview_writer is not None:
+                preview_writer.close()
             cap.release()
             if evidence:
                 evidence.reset('task_ended')
@@ -240,7 +300,7 @@ class VideoWorkspace:
                 if torch and torch.cuda.is_available() else None)
             # No credentials, model weights or intermediate inference directories enter exports.
 
-    def _general_frame(self, image, jobdir, tracker, step, timestamp, epoch):
+    def _general_frame(self, image, jobdir, tracker, step, timestamp, epoch, sv_annotator=None):
         r = self.record
         path = jobdir/'input.png'
         image.save(path)
@@ -255,14 +315,27 @@ class VideoWorkspace:
         candidates = result.details.get('objects', result.details.get('detections', []))
         candidates = [o for o in candidates if o.get('verification', {}).get('status', 'match') != 'no_match']
         objects = tracker.update(candidates, step, timestamp)
-        canvas = image.copy()
-        draw = ImageDraw.Draw(canvas)
+        sv_items = []
         for item in objects:
             item['track_id'] = f'{epoch}:{item["track_id"]}'
-            color = 'orange' if item.get('verification', {}).get('status') == 'unknown' else 'lime'
-            draw.rectangle(item['bbox'], outline=color, width=2)
-            draw.text(item['bbox'][:2], f"T{item['track_id']} {item['label']}", fill=color,
-                      stroke_width=1, stroke_fill='black')
+            st = 'unknown' if item.get('verification', {}).get('status') == 'unknown' else 'satisfied'
+            sv_items.append({
+                'bbox': item['bbox'],
+                'track_id': item['track_id'],
+                'score': item.get('score', .85),
+                'status': st,
+                'display_label': f"#{item['track_id']} {item['label']}",
+            })
+        if sv_annotator is not None:
+            canvas = sv_annotator.annotate_pil(image, sv_items, show_traces=True)
+        else:
+            canvas = image.copy()
+            draw = ImageDraw.Draw(canvas)
+            for item in objects:
+                color = 'orange' if item.get('verification', {}).get('status') == 'unknown' else 'lime'
+                draw.rectangle(item['bbox'], outline=color, width=2)
+                draw.text(item['bbox'][:2], f"T{item['track_id']} {item['label']}", fill=color,
+                          stroke_width=1, stroke_fill='black')
         filename = f'frame_{len(r["frames"]):05d}.png'
         original = filename.replace('frame_', 'original_')
         canvas.save(jobdir/filename)
@@ -270,7 +343,7 @@ class VideoWorkspace:
         with self.guard:
             r['frames'].append(dict(time=timestamp, image=filename, original=original,
                                     persons=[], objects=objects, raw_result=result.report()))
-        return (jobdir/filename).stat().st_size + (jobdir/original).stat().st_size
+        return (jobdir/filename).stat().st_size + (jobdir/original).stat().st_size, sv_items
 
     def frame_path(self, index=0, original=False):
         r = self.snapshot()
@@ -313,6 +386,9 @@ class VideoWorkspace:
             target.mkdir(exist_ok=True)
             for name, content in files.items():
                 (target/name).write_bytes(content)
+            preview_src = self.directory / record['id'] / 'preview.mp4'
+            if preview_src.is_file():
+                shutil.copy2(preview_src, target / 'preview.mp4')
             temp = target/(uuid4().hex+'.tmp')
             temp.write_bytes(encoded(record))
             temp.replace(target/'record.json')
@@ -334,6 +410,8 @@ class VideoWorkspace:
         target.mkdir(exist_ok=True)
         for name, content in files.items():
             (target/name).write_bytes(content)
+        if (path / 'preview.mp4').is_file():
+            shutil.copy2(path / 'preview.mp4', target / 'preview.mp4')
         self.record = record
 
     def export(self, identity):

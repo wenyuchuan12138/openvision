@@ -5,7 +5,13 @@ from pathlib import Path
 from PIL import Image
 from src.execution_context import MODEL_LOCK
 from src.camera_vocabulary import COMMON_CLASSES, prompts_for, canonical_label
-from src.focus_enhancer import enhance_focus_crop, greedy_nmm, sahi_slice_regions
+from src.focus_enhancer import (
+    calculate_ios,
+    enhance_focus_crop,
+    find_salient_foreground_boxes,
+    greedy_nmm,
+    sahi_slice_regions,
+)
 from src.postprocess import nms_by_label, calculate_iou, duplicate_box, label_key
 from src.sliced_detection import merge_slice_detections, tile_regions
 
@@ -72,7 +78,7 @@ class CameraDetector:
         self._recent_subthreshold = []
         self._recent_key = None
 
-    def _fast_targets(self, image, targets, conf, imgsz=640):
+    def _fast_targets(self, image, targets, conf, imgsz=640, compete_default=True):
         if self.fast_model is None:
             root = Path(__file__).resolve().parents[1]
             os.environ.setdefault('YOLO_CONFIG_DIR', str(root/'.runtime/yolo'))
@@ -82,15 +88,19 @@ class CameraDetector:
             weights = root/'.runtime/models/yolov8s-worldv2.pt'
             weights.parent.mkdir(parents=True, exist_ok=True)
             self.fast_model = YOLOWorld(str(weights)).to(self.detector.device)
-        requested = set(prompts_for(list(targets), self.default_classes))
-        prompts = tuple(dict.fromkeys((*prompts_for(['__all__'], self.default_classes), *sorted(requested))))
+        requested = tuple(prompts_for(list(targets), self.default_classes))
+        requested_set = set(requested)
+        if list(targets) == ['__all__'] or not compete_default:
+            prompts = tuple(dict.fromkeys(requested))
+        else:
+            prompts = tuple(dict.fromkeys((*prompts_for(['__all__'], self.default_classes), *sorted(requested_set))))
         if prompts != self.fast_prompts:
             self.fast_model.set_classes(list(prompts))
             self.fast_prompts = prompts
         result = self.fast_model.predict(image, conf=float(conf), imgsz=int(imgsz),
                                         iou=.5, agnostic_nms=False, verbose=False)[0]
         found = [dict(bbox=row[:4], score=row[4], label=canonical_label(result.names[int(row[5])], targets))
-                 for row in result.boxes.data.cpu().tolist() if result.names[int(row[5])] in requested]
+                 for row in result.boxes.data.cpu().tolist() if result.names[int(row[5])] in requested_set]
         return nms_by_label(found, iou_threshold=.5)
 
     @lru_cache(maxsize=16)
@@ -158,29 +168,83 @@ class CameraDetector:
                 mapped.append({**item, 'bbox': box})
         return mapped
 
-    def predict_focus_region(self, focus_crop, focus_box, frame_size, targets, conf, boost='sr_sahi'):
-        """Run Swin2SR super-resolution + SAHI overlapping slice + GreedyNMM (IOS) on boxed zone."""
+    def _call_grounded(self, image, targets, conf, shortest_edge=None, longest_edge=1333, compete_default=True):
+        fn = self._grounded_targets
+        if getattr(fn, '__func__', None) is CameraDetector._grounded_targets:
+            return fn(image, targets, conf, shortest_edge=shortest_edge,
+                      longest_edge=longest_edge, compete_default=compete_default)
+        return fn(image, targets, conf, shortest_edge=shortest_edge, longest_edge=longest_edge)
+
+    def _project_region_candidates(self, items, region_box, frame_size, crop_size, focus_box, method_tag):
+        fw, fh = frame_size
+        rx1, ry1, rx2, ry2 = region_box
+        fx1, fy1, fx2, fy2 = focus_box
+        fpx = [fx1 * fw, fy1 * fh, fx2 * fw, fy2 * fh]
+        ox, oy = rx1 * fw, ry1 * fh
+        rw, rh = (rx2 - rx1) * fw, (ry2 - ry1) * fh
+        mw, mh = max(1, crop_size[0]), max(1, crop_size[1])
+        projected = []
+        for item in items:
+            bx1, by1, bx2, by2 = item['bbox']
+            # Only drop ultra-thin (<5% width/height) edge-clipping slivers
+            if ((rx1 > .01 and bx1 <= 1.0 and (bx2 - bx1) < mw * .06) or
+                    (ry1 > .01 and by1 <= 1.0 and (by2 - by1) < mh * .06) or
+                    (rx2 < .99 and bx2 >= mw - 1.0 and (bx2 - bx1) < mw * .06) or
+                    (ry2 < .99 and by2 >= mh - 1.0 and (by2 - by1) < mh * .06)):
+                continue
+            box = [
+                max(0., ox + bx1 * (rw / mw)),
+                max(0., oy + by1 * (rh / mh)),
+                min(float(fw), ox + bx2 * (rw / mw)),
+                min(float(fh), oy + by2 * (rh / mh)),
+            ]
+            if (box[2] - box[0]) < 2.5 or (box[3] - box[1]) < 2.5:
+                continue
+            # Strictly keep only detections belonging to the user's focus_box
+            cx, cy = (box[0] + box[2]) * .5, (box[1] + box[3]) * .5
+            center_in = (fpx[0] <= cx <= fpx[2] and fpx[1] <= cy <= fpx[3])
+            if not center_in and calculate_ios(box, fpx) < .48:
+                continue
+            # Clamp slightly spilled context-window box edges neatly to focus_box if >80% inside
+            clamped = [
+                max(fpx[0], box[0]) if region_box != focus_box else box[0],
+                max(fpx[1], box[1]) if region_box != focus_box else box[1],
+                min(fpx[2], box[2]) if region_box != focus_box else box[2],
+                min(fpx[3], box[3]) if region_box != focus_box else box[3],
+            ]
+            if (clamped[2] - clamped[0]) >= 2.5 and (clamped[3] - clamped[1]) >= 2.5:
+                projected.append({
+                    **item,
+                    'bbox': clamped,
+                    'detail': f"框选强度识别（{method_tag}）",
+                })
+        return projected
+
+    def predict_focus_region(self, focus_crop, focus_box, frame_size, targets, conf,
+                             boost='sr_sahi', full_image=None):
+        """Run Swin2SR super-resolution + context halo + SAHI GreedyNMM (IOS) on boxed zone."""
         on_cuda = str(getattr(getattr(self, 'detector', None), 'device', 'cpu')).startswith('cuda')
         is_all = list(targets) == ['__all__']
         magnified, cfg, _ = enhance_focus_crop(focus_crop, boost=boost)
         deep_conf = max(.11, round(float(conf) * cfg['conf_factor'], 4))
+        probe_conf = max(.055, round(deep_conf * .48, 4))
 
-        # On CPU with all-object scan, multi-batch GroundingDINO at 1024px takes >4s per pass;
-        # use high-res YOLO-World on CPU '__all__' while running full dual-model on CUDA or targeted queries.
-        if not on_cuda and is_all and self.use_fast:
-            grounded = []
-            fast = self._fast_targets(magnified, targets, deep_conf, imgsz=960)
-        else:
-            short_edge = max(self.image_size, 960) if on_cuda else min(self.image_size, 800)
-            long_edge = 1440 if on_cuda else 1120
-            grounded = self._grounded_targets(
-                magnified, targets, deep_conf, shortest_edge=short_edge, longest_edge=long_edge
-            )
-            fast = self._fast_targets(magnified, targets, deep_conf, imgsz=960 if on_cuda else 640) if self.use_fast else []
-        candidates = list(merge_detections(grounded, fast))
+        short_edge = max(self.image_size, 960) if on_cuda else min(self.image_size, 800)
+        long_edge = 1440 if on_cuda else 1120
+        # Run full dual-model (Grounding DINO + YOLO-World) on the focus crop without unrelated 80-class dilution
+        raw_grounded = self._call_grounded(
+            magnified, targets, probe_conf,
+            shortest_edge=short_edge, longest_edge=long_edge,
+            compete_default=is_all,
+        )
+        raw_fast = (
+            self._fast_targets(magnified, targets, probe_conf, imgsz=960 if on_cuda else 640, compete_default=is_all)
+            if self.use_fast else []
+        )
+        confirmed_g = [d for d in raw_grounded if d['score'] >= deep_conf]
+        confirmed_f = [d for d in raw_fast if d['score'] >= deep_conf]
+        candidates = list(merge_detections(confirmed_g, confirmed_f))
 
-        # Only run SAHI sub-slices when the native crop is wide enough to contain multiple distinct sub-regions
-        # (slicing an already-small <320px box after upscaling only re-slices interpolated pixels and adds latency).
         need_subtiles = (
             cfg['subtile']
             and (focus_crop.width > 320 or focus_crop.height > 320)
@@ -195,98 +259,110 @@ class CameraDetector:
                 slice_size=cfg['tile_size'], overlap_ratio=cfg['overlap'], max_slices=max_slices,
             ):
                 sub = magnified.crop(region)
-                if not is_all or not self.use_fast:
+                if not is_all or not self.use_fast or on_cuda:
                     sub_g.extend(self._map_sahi_slice(
-                        self._grounded_targets(
+                        self._call_grounded(
                             sub, targets, deep_conf,
                             shortest_edge=800 if on_cuda else 640,
                             longest_edge=1200 if on_cuda else 960,
+                            compete_default=is_all,
                         ),
                         region,
                     ))
                 if self.use_fast:
                     sub_f.extend(self._map_sahi_slice(
-                        self._fast_targets(sub, targets, deep_conf, imgsz=640),
+                        self._fast_targets(sub, targets, deep_conf, imgsz=640, compete_default=is_all),
                         region,
                     ))
             candidates.extend(merge_detections(sub_g, sub_f))
 
         merged = greedy_nmm(candidates, match_threshold=.5, match_metric='IOS')
-
-        fw, fh = frame_size
-        fx1, fy1, fx2, fy2 = focus_box
-        ox, oy = fx1 * fw, fy1 * fh
-        rw, rh = (fx2 - fx1) * fw, (fy2 - fy1) * fh
-        mw, mh = max(1, magnified.width), max(1, magnified.height)
-        projected = []
-        for item in merged:
-            bx1, by1, bx2, by2 = item['bbox']
-            # Discard tiny fragments clipped right against user crop edges unless box spans half of crop
-            if ((fx1 > .01 and bx1 <= 1.5 and (bx2 - bx1) < mw * .5) or
-                    (fy1 > .01 and by1 <= 1.5 and (by2 - by1) < mh * .5) or
-                    (fx2 < .99 and bx2 >= mw - 1.5 and (bx2 - bx1) < mw * .5) or
-                    (fy2 < .99 and by2 >= mh - 1.5 and (by2 - by1) < mh * .5)):
-                continue
-            box = [
-                max(0., ox + bx1 * (rw / mw)),
-                max(0., oy + by1 * (rh / mh)),
-                min(float(fw), ox + bx2 * (rw / mw)),
-                min(float(fh), oy + by2 * (rh / mh)),
+        # In all-object ('__all__') crops, suppress rectangular crop-border artifacts (e.g. 'picture frame')
+        # spanning >=93% of both crop width & height when concrete interior objects are present,
+        # and deduplicate cross-class boxes covering the exact same physical object (IoU > 0.65).
+        mw_f, mh_f = float(max(1, magnified.width)), float(max(1, magnified.height))
+        if is_all and len(merged) > 1:
+            interior = [
+                d for d in merged
+                if (d['bbox'][2] - d['bbox'][0]) < mw_f * .93 or (d['bbox'][3] - d['bbox'][1]) < mh_f * .93
             ]
-            if box[2] - box[0] >= 2.5 and box[3] - box[1] >= 2.5:
-                projected.append({
-                    **item,
-                    'bbox': box,
-                    'detail': f"框选强度识别（{cfg['method_tag']}）",
-                })
+            if interior:
+                merged = interior
+        deduped = []
+        for item in sorted(merged, key=lambda d: float(d.get('score', 0.)), reverse=True):
+            if not any(calculate_iou(item['bbox'], kept['bbox']) > .65 for kept in deduped):
+                deduped.append(item)
+
+        projected = self._project_region_candidates(
+            deduped,
+            focus_box, frame_size, magnified.size, focus_box, cfg['method_tag'],
+        )
+
+        # Context-padded halo pass (+60% surrounding context) when tight crop lacks surrounding visual cues
+        # (e.g. a tight box around a door handle without the door edge, or an electric meter on a wall).
+        fx1, fy1, fx2, fy2 = focus_box
+        span_w, span_h = fx2 - fx1, fy2 - fy1
+        if not projected and full_image is not None and (span_w * span_h) < .45:
+            pad_x, pad_y = max(.06, span_w * .65), max(.06, span_h * .65)
+            ctx_box = [
+                max(0., fx1 - pad_x),
+                max(0., fy1 - pad_y),
+                min(1., fx2 + pad_x),
+                min(1., fy2 + pad_y),
+            ]
+            if (ctx_box[2] - ctx_box[0]) > span_w + .02 or (ctx_box[3] - ctx_box[1]) > span_h + .02:
+                ctx_crop = full_image.crop((
+                    max(0, round(ctx_box[0] * full_image.width)),
+                    max(0, round(ctx_box[1] * full_image.height)),
+                    min(full_image.width, round(ctx_box[2] * full_image.width)),
+                    min(full_image.height, round(ctx_box[3] * full_image.height)),
+                ))
+                if ctx_crop.width >= 16 and ctx_crop.height >= 16:
+                    ctx_mag, _, _ = enhance_focus_crop(ctx_crop, boost=boost)
+                    ctx_conf = max(.08, round(deep_conf * .78, 4))
+                    ctx_g = self._call_grounded(
+                        ctx_mag, targets, ctx_conf,
+                        shortest_edge=short_edge, longest_edge=long_edge,
+                        compete_default=is_all,
+                    )
+                    ctx_f = (
+                        self._fast_targets(ctx_mag, targets, ctx_conf, imgsz=960 if on_cuda else 640, compete_default=is_all)
+                        if self.use_fast else []
+                    )
+                    ctx_merged = greedy_nmm(merge_detections(ctx_g, ctx_f), match_threshold=.5, match_metric='IOS')
+                    projected.extend(self._project_region_candidates(
+                        ctx_merged, ctx_box, frame_size, ctx_mag.size, focus_box, cfg['method_tag'] + '+上下文'
+                    ))
+
+        # Salient physical foreground corroboration: if user explicitly boxed a real high-contrast object
+        # and semantic model scored between probe_conf (0.055) and deep_conf, promote corroborated match!
+        if not projected:
+            sub_pool = sorted(
+                merge_detections(raw_grounded, raw_fast),
+                key=lambda d: float(d.get('score', 0.)),
+                reverse=True,
+            )
+            if sub_pool:
+                salient_boxes = find_salient_foreground_boxes(magnified)
+                corroborated = []
+                for cand in sub_pool:
+                    cb = cand['bbox']
+                    if any(calculate_iou(cb, sb) >= .18 or calculate_ios(cb, sb) >= .42 for sb in salient_boxes):
+                        corroborated.append(cand)
+                if corroborated:
+                    projected.extend(self._project_region_candidates(
+                        greedy_nmm(corroborated[:3], match_threshold=.5, match_metric='IOS'),
+                        focus_box, frame_size, magnified.size, focus_box, cfg['method_tag'] + '+显著增强',
+                    ))
+
         return greedy_nmm(projected, match_threshold=.5, match_metric='IOS')
 
     def predict_targets(self, image, targets, conf, far_range=False, tiles_per_step=4,
                         focus_box=None, focus_image=None, focus_boost='sr_sahi'):
         conf = float(conf)
         with MODEL_LOCK:
-            if not far_range:
-                primary = self._grounded_targets(image, targets, conf)
-                base_result = (primary if not self.use_fast
-                               else merge_detections(primary, self._fast_targets(image, targets, conf)))
-            else:
-                key = tuple(targets)
-                if key != self._recent_key:
-                    self._recent_subthreshold = []
-                    self._recent_key = key
-                relaxed = max(.18, round(conf * .78, 4))
-                grounded_full = self._grounded_targets(
-                    image, targets, relaxed, shortest_edge=max(self.image_size, 1024), longest_edge=1600
-                )
-                fast_full = self._fast_targets(image, targets, relaxed, imgsz=1280) if self.use_fast else []
-                full_merged, next_mem = gate_small_candidates(
-                    grounded_full, fast_full, conf, self._recent_subthreshold
-                )
-
-                tiles = self._next_tiles(image.width, image.height, tile_size=640, tiles_per_step=tiles_per_step)
-                tile_grounded, tile_fast = [], []
-                for region in tiles:
-                    crop = image.crop(region)
-                    if list(targets) != ['__all__'] or not self.use_fast:
-                        raw_g = self._grounded_targets(crop, targets, relaxed, shortest_edge=800, longest_edge=1333)
-                        tile_grounded.extend(self._map_tile_boxes(raw_g, region, image.size))
-                    if self.use_fast:
-                        raw_f = self._fast_targets(crop, targets, relaxed, imgsz=640)
-                        tile_fast.extend(self._map_tile_boxes(raw_f, region, image.size))
-
-                if tile_grounded or tile_fast:
-                    tile_merged, tile_mem = gate_small_candidates(
-                        tile_grounded, tile_fast, conf, self._recent_subthreshold
-                    )
-                    next_mem = (next_mem + tile_mem)[:32]
-                    self._recent_subthreshold = next_mem
-                    base_result = merge_slice_detections(
-                        sorted(tile_merged, key=lambda d: d['score'], reverse=True), primary=full_merged
-                    )
-                else:
-                    self._recent_subthreshold = next_mem
-                    base_result = full_merged
-
+            # When user selects a custom crop box, strictly run recognition ONLY on that cropped region
+            # and skip all detection outside the crop box.
             if focus_box is not None:
                 fx1, fy1, fx2, fy2 = focus_box
                 crop = focus_image if focus_image is not None else image.crop((
@@ -295,23 +371,60 @@ class CameraDetector:
                     min(image.width, round(fx2 * image.width)),
                     min(image.height, round(fy2 * image.height)),
                 ))
-                if crop.width >= 8 and crop.height >= 8:
-                    deep_found = self.predict_focus_region(
-                        crop, focus_box, image.size, targets, conf, boost=focus_boost
-                    )
-                    base_result = merge_slice_detections(
-                        sorted(deep_found, key=lambda d: d['score'], reverse=True), primary=base_result
-                    )
-                    base_result = greedy_nmm(base_result, match_threshold=.5, match_metric='IOS')
-            return base_result
+                if crop.width < 8 or crop.height < 8:
+                    return []
+                return self.predict_focus_region(
+                    crop, focus_box, image.size, targets, conf, boost=focus_boost, full_image=image
+                )
 
-    def _grounded_targets(self, image, targets, conf, shortest_edge=None, longest_edge=1333):
+            if not far_range:
+                primary = self._grounded_targets(image, targets, conf)
+                return (primary if not self.use_fast
+                        else merge_detections(primary, self._fast_targets(image, targets, conf)))
+
+            key = tuple(targets)
+            if key != self._recent_key:
+                self._recent_subthreshold = []
+                self._recent_key = key
+            relaxed = max(.18, round(conf * .78, 4))
+            grounded_full = self._grounded_targets(
+                image, targets, relaxed, shortest_edge=max(self.image_size, 1024), longest_edge=1600
+            )
+            fast_full = self._fast_targets(image, targets, relaxed, imgsz=1280) if self.use_fast else []
+            full_merged, next_mem = gate_small_candidates(
+                grounded_full, fast_full, conf, self._recent_subthreshold
+            )
+
+            tiles = self._next_tiles(image.width, image.height, tile_size=640, tiles_per_step=tiles_per_step)
+            tile_grounded, tile_fast = [], []
+            for region in tiles:
+                crop = image.crop(region)
+                if list(targets) != ['__all__'] or not self.use_fast:
+                    raw_g = self._grounded_targets(crop, targets, relaxed, shortest_edge=800, longest_edge=1333)
+                    tile_grounded.extend(self._map_tile_boxes(raw_g, region, image.size))
+                if self.use_fast:
+                    raw_f = self._fast_targets(crop, targets, relaxed, imgsz=640)
+                    tile_fast.extend(self._map_tile_boxes(raw_f, region, image.size))
+
+            if tile_grounded or tile_fast:
+                tile_merged, tile_mem = gate_small_candidates(
+                    tile_grounded, tile_fast, conf, self._recent_subthreshold
+                )
+                next_mem = (next_mem + tile_mem)[:32]
+                self._recent_subthreshold = next_mem
+                return merge_slice_detections(
+                    sorted(tile_merged, key=lambda d: d['score'], reverse=True), primary=full_merged
+                )
+            self._recent_subthreshold = next_mem
+            return full_merged
+
+    def _grounded_targets(self, image, targets, conf, shortest_edge=None, longest_edge=1333, compete_default=True):
         import torch
         shortest_edge = self.image_size if shortest_edge is None else int(shortest_edge)
         requested = tuple(prompts_for(list(targets), self.default_classes))
         # Competing scene categories help distinguish an object from its wearer
-        # or background. Requested phrases come first and are never truncated.
-        labels = requested if list(targets) == ['__all__'] else tuple(dict.fromkeys(
+        # or background. Inside focused single-object crops, omit unrelated 80-class dilution.
+        labels = requested if (list(targets) == ['__all__'] or not compete_default) else tuple(dict.fromkeys(
             (*requested, *prompts_for(list(self.default_classes)))))
         detections = []
         with MODEL_LOCK, torch.inference_mode():

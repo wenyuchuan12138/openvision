@@ -265,3 +265,39 @@ assert.ok(Math.abs(roiTracker.tracks[0].bbox[0]-120)<1 && Math.abs(roiTracker.tr
     'ROI crop coordinates project accurately onto full tracking frame');
 console.log('PASS: 1:1 ROI zoom projection and construction compliance state');
 
+// Smooth low-interior-texture object (e.g. smooth white electrical box / dark door handle on wall)
+// and anti-flicker stationary appearance persistence across missed server polls
+function smoothObjectFrame(ox, oy, visible=true, bg=45) {
+    const gray=new Uint8Array(320*180).fill(bg);
+    if(visible) {
+        // Smooth flat interior (195) with subtle inner handle bar (140) -> almost zero interior Harris corners!
+        for(let y=0;y<36;y++) for(let x=0;x<26;x++) gray[(oy+y)*320+(ox+x)]=195;
+        for(let y=14;y<22;y++) for(let x=6;x<18;x++) gray[(oy+y)*320+(ox+x)]=140;
+    }
+    return {width:320, height:180, gray};
+}
+const persist=new OpenVisionCameraTrack(15000, 1500, {persistStationary:true});
+persist.start('anti-flicker');
+persist.step({...smoothObjectFrame(120, 70), seq:1, t:0});
+assert.equal(persist.accept({
+    epoch:'anti-flicker', seq:1, width:320, height:180,
+    boxes:[{bbox:[120,70,146,106], label:'electric meter', score:.38}]
+}, 50), true);
+assert.equal(persist.tracks.length, 1);
+
+// 10 consecutive frames with mild micro-motion + 8 consecutive empty server responses:
+// box MUST NOT flicker or vanish while the object remains visually present without drastic scene change!
+for(let step=1; step<=40; step++) {
+    const shiftX = Math.round(2 * Math.sin(step / 5));
+    persist.step({...smoothObjectFrame(120 + shiftX, 70), seq:1+step, t:step*67});
+    if(step % 5 === 0) {
+        persist.accept({epoch:'anti-flicker', seq:1+step, width:320, height:180, boxes:[]}, step*67+20);
+    }
+    assert.equal(persist.tracks.length, 1, `smooth stationary object flickered out at step ${step}`);
+}
+// When the object is actually removed / large motion occurs, the box disappears immediately!
+persist.step({...smoothObjectFrame(0, 0, false), seq:50, t:3000});
+assert.equal(persist.tracks.length, 0, 'departed object clears immediately without ghost box');
+console.log('PASS: smooth low-texture object tracking and anti-flicker stationary persistence');
+
+

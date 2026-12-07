@@ -1,0 +1,353 @@
+"""Roboflow Supervision (https://github.com/roboflow/supervision) integration for OpenVision.
+
+Provides:
+1. Temporal bounding-box smoothing via `sv.DetectionsSmoother` paired with ByteTrack IDs.
+2. Broadcast-grade frame & video annotation (`sv.BoxAnnotator`, `sv.BoxCornerAnnotator`,
+   `sv.TraceAnnotator(smooth=True)`, `sv.LabelAnnotator(smart_position=True)`), automatically
+   hiding text banners on tiny (<56px) targets so distant workers are never covered.
+3. Small-object sliced video detection via `sv.InferenceSlicer` (`NON_MAX_MERGE` + `IOS`).
+4. Browser-playable H.264 (`libx264`, `yuv420p`) MP4 video writer powered by PyAV (`av`).
+"""
+from functools import lru_cache
+from pathlib import Path
+import cv2
+import numpy as np
+from PIL import Image
+import supervision as sv
+
+
+@lru_cache(maxsize=1)
+def resolve_cjk_font_path():
+    """Find a system CJK TrueType font on Windows or Linux/Colab for `sv.RichLabelAnnotator`."""
+    candidates = (
+        "C:/Windows/Fonts/msyhbd.ttc",
+        "C:/Windows/Fonts/msyh.ttc",
+        "C:/Windows/Fonts/simhei.ttf",
+        "C:/Windows/Fonts/simsun.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+        "/usr/share/fonts/truetype/arphic/uming.ttc",
+    )
+    for p in candidates:
+        if Path(p).is_file():
+            return p
+    return None
+
+
+ASCII_STATUS_FALLBACK = {
+    "符合": "OK",
+    "待复核": "Review",
+    "不符合": "Alert",
+}
+
+
+def sanitize_label_for_font(text, has_cjk_font):
+    text = str(text or "")
+    if has_cjk_font or text.isascii():
+        return text
+    for zh, en in ASCII_STATUS_FALLBACK.items():
+        text = text.replace(zh, en)
+    return text if text.isascii() else "".join(ch if ord(ch) < 128 else "" for ch in text).strip()
+
+# Status color palette: 0 = satisfied (Emerald), 1 = unknown (Amber), 2 = not_satisfied (Crimson), 3 = general (Cyan)
+STATUS_INDEX = {
+    "satisfied": 0,
+    "compliant": 0,
+    "match": 0,
+    "unknown": 1,
+    "uncertain": 1,
+    "not_satisfied": 2,
+    "violation": 2,
+    "general": 3,
+}
+
+SUPERVISION_PALETTE = sv.ColorPalette(colors=[
+    sv.Color(r=16, g=185, b=129),   # 0: Emerald compliant / confirmed
+    sv.Color(r=245, g=158, b=11),   # 1: Amber pending / review
+    sv.Color(r=239, g=68, b=68),    # 2: Red violation
+    sv.Color(r=6, g=182, b=212),    # 3: Cyan general object
+])
+
+
+def parse_numeric_tracker_id(raw_id, fallback=1):
+    """Extract stable positive integer tracker_id from '1:3' or integer IDs for Supervision."""
+    if isinstance(raw_id, (int, np.integer)):
+        return int(raw_id)
+    text = str(raw_id or "")
+    if ":" in text:
+        epoch_part, local_part = text.split(":", 1)
+        if epoch_part.isdigit() and local_part.isdigit():
+            return int(epoch_part) * 10000 + int(local_part)
+    digits = "".join(ch for ch in text if ch.isdigit())
+    return int(digits) if digits else int(fallback)
+
+
+class SupervisionBoxSmoother:
+    """Thin wrapper over `sv.DetectionsSmoother` for dictionary track lists."""
+
+    def __init__(self, length=5):
+        self.smoother = sv.DetectionsSmoother(length=max(2, int(length)))
+
+    def smooth_tracks(self, tracks):
+        if not tracks:
+            return []
+        xyxy = np.asarray([t["bbox"] for t in tracks], dtype=np.float32).reshape(-1, 4)
+        conf = np.asarray([float(t.get("score", 0.85)) for t in tracks], dtype=np.float32)
+        cls_id = np.zeros(len(tracks), dtype=int)
+        trk_id = np.asarray(
+            [parse_numeric_tracker_id(t.get("track_id", t.get("local_id", i + 1)), i + 1)
+             for i, t in enumerate(tracks)],
+            dtype=int,
+        )
+        dets = sv.Detections(xyxy=xyxy, confidence=conf, class_id=cls_id, tracker_id=trk_id)
+        smoothed = self.smoother.update_with_detections(dets)
+        if len(smoothed) != len(tracks):
+            return tracks
+        updated = []
+        for orig, box in zip(tracks, smoothed.xyxy.tolist()):
+            updated.append({**orig, "bbox": [round(float(v), 2) for v in box]})
+        return updated
+
+
+class SupervisionVideoAnnotator:
+    """Stateful Supervision annotator with smooth trajectory traces and smart non-overlapping labels."""
+
+    def __init__(self, trace_length=24):
+        self.box_annotator = sv.BoxAnnotator(
+            color=SUPERVISION_PALETTE,
+            thickness=2,
+            color_lookup=sv.ColorLookup.INDEX,
+        )
+        self.corner_annotator = sv.BoxCornerAnnotator(
+            color=SUPERVISION_PALETTE,
+            thickness=3,
+            corner_length=14,
+            color_lookup=sv.ColorLookup.INDEX,
+        )
+        self.trace_annotator = sv.TraceAnnotator(
+            color=SUPERVISION_PALETTE,
+            position=sv.Position.BOTTOM_CENTER,
+            trace_length=max(6, int(trace_length)),
+            thickness=2,
+            smooth=True,
+            color_lookup=sv.ColorLookup.INDEX,
+        )
+        self.label_annotator = sv.LabelAnnotator(
+            color=SUPERVISION_PALETTE,
+            color_lookup=sv.ColorLookup.INDEX,
+            text_color=sv.Color.WHITE,
+            text_scale=0.48,
+            text_thickness=1,
+            text_padding=6,
+            border_radius=4,
+            smart_position=True,
+        )
+
+    def reset(self):
+        self.trace_annotator.trace = sv.annotators.utils.Trace(
+            max_size=self.trace_annotator.trace.max_size,
+            anchor=sv.Position.BOTTOM_CENTER,
+        ) if hasattr(sv.annotators, "utils") and hasattr(sv.annotators.utils, "Trace") else sv.TraceAnnotator(
+            color=SUPERVISION_PALETTE,
+            position=sv.Position.BOTTOM_CENTER,
+            trace_length=24,
+            thickness=2,
+            smooth=True,
+            color_lookup=sv.ColorLookup.INDEX,
+        ).trace
+
+    def annotate_pil(self, pil_image, items, show_traces=True):
+        """Render items ([{bbox, track_id, label, status}]) onto a PIL RGB image using Supervision."""
+        bgr = cv2.cvtColor(np.asarray(pil_image.convert("RGB"), dtype=np.uint8), cv2.COLOR_RGB2BGR)
+        annotated_bgr = self.annotate_bgr(bgr, items, show_traces=show_traces)
+        return Image.fromarray(cv2.cvtColor(annotated_bgr, cv2.COLOR_BGR2RGB))
+
+    def annotate_bgr(self, frame_bgr, items, show_traces=True):
+        canvas = frame_bgr.copy()
+        if not items:
+            return canvas
+
+        # Order deterministically by status index so INDEX color lookup maps 1:1 to palette!
+        # Wait: sv.ColorLookup.INDEX uses the detection's row index (0..N-1) modulo palette length!
+        # Using sv.ColorLookup.CLASS with class_id = STATUS_INDEX[status] maps EVERY box directly to
+        # its exact semantic status color (0=Emerald, 1=Amber, 2=Red, 3=Cyan) regardless of box count!
+        xyxy = np.asarray([it["bbox"] for it in items], dtype=np.float32).reshape(-1, 4)
+        conf = np.asarray([float(it.get("score", 0.9)) for it in items], dtype=np.float32)
+        cls_ids = np.asarray(
+            [STATUS_INDEX.get(str(it.get("status", "unknown")), 1) for it in items],
+            dtype=int,
+        )
+        trk_ids = np.asarray(
+            [parse_numeric_tracker_id(it.get("track_id", i + 1), i + 1) for i, it in enumerate(items)],
+            dtype=int,
+        )
+        dets = sv.Detections(xyxy=xyxy, confidence=conf, class_id=cls_ids, tracker_id=trk_ids)
+
+        box_ann = sv.BoxAnnotator(color=SUPERVISION_PALETTE, thickness=2, color_lookup=sv.ColorLookup.CLASS)
+        corner_ann = sv.BoxCornerAnnotator(
+            color=SUPERVISION_PALETTE, thickness=3, corner_length=14, color_lookup=sv.ColorLookup.CLASS
+        )
+        self.trace_annotator.color_lookup = sv.ColorLookup.CLASS
+        cjk_font = resolve_cjk_font_path()
+        has_cjk = cjk_font is not None
+        if hasattr(sv, "RichLabelAnnotator") and has_cjk:
+            label_ann = sv.RichLabelAnnotator(
+                color=SUPERVISION_PALETTE,
+                color_lookup=sv.ColorLookup.CLASS,
+                text_color=sv.Color.WHITE,
+                font_path=cjk_font,
+                font_size=max(13, min(18, frame_bgr.shape[1] // 72)),
+                text_padding=6,
+                border_radius=5,
+                smart_position=True,
+            )
+        else:
+            label_ann = sv.LabelAnnotator(
+                color=SUPERVISION_PALETTE,
+                color_lookup=sv.ColorLookup.CLASS,
+                text_color=sv.Color.WHITE,
+                text_scale=0.48,
+                text_thickness=1,
+                text_padding=6,
+                border_radius=4,
+                smart_position=True,
+            )
+
+        if show_traces:
+            try:
+                canvas = self.trace_annotator.annotate(scene=canvas, detections=dets)
+            except Exception:
+                pass
+        canvas = box_ann.annotate(scene=canvas, detections=dets)
+        canvas = corner_ann.annotate(scene=canvas, detections=dets)
+
+        # Hide bulky text labels on tiny distant boxes (<56x48 px) so small targets are never covered
+        large_indices = [
+            i for i, it in enumerate(items)
+            if (it["bbox"][2] - it["bbox"][0]) >= 52 and (it["bbox"][3] - it["bbox"][1]) >= 44
+            and it.get("display_label")
+        ]
+        if large_indices:
+            sub_dets = dets[large_indices]
+            labels = [sanitize_label_for_font(items[i]["display_label"], has_cjk) for i in large_indices]
+            canvas = label_ann.annotate(scene=canvas, detections=sub_dets, labels=labels)
+        return canvas
+
+
+def sliced_person_detections(image_pil, yolo_detector, conf=0.12):
+    """Use `supervision.InferenceSlicer` (`NON_MAX_MERGE` + `IOS`) for small/distant video workers."""
+    rgb = np.asarray(image_pil.convert("RGB"), dtype=np.uint8)
+    bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+
+    def callback(tile_bgr: np.ndarray) -> sv.Detections:
+        tile_pil = Image.fromarray(cv2.cvtColor(tile_bgr, cv2.COLOR_BGR2RGB))
+        preds = [d for d in yolo_detector.predict(tile_pil, conf=conf) if d.get("label") == "person"]
+        if not preds:
+            return sv.Detections.empty()
+        xyxy = np.asarray([d["bbox"] for d in preds], dtype=np.float32).reshape(-1, 4)
+        scores = np.asarray([float(d.get("score", conf)) for d in preds], dtype=np.float32)
+        cls_id = np.zeros(len(preds), dtype=int)
+        return sv.Detections(xyxy=xyxy, confidence=scores, class_id=cls_id)
+
+    h, w = bgr.shape[:2]
+    slice_side = 640 if max(w, h) >= 960 else max(320, min(w, h))
+    slicer = sv.InferenceSlicer(
+        callback=callback,
+        slice_wh=(slice_side, slice_side),
+        overlap_wh=(int(slice_side * 0.25), int(slice_side * 0.25)),
+        overlap_filter=sv.OverlapFilter.NON_MAX_MERGE,
+        iou_threshold=0.5,
+        overlap_metric=sv.OverlapMetric.IOS,
+        thread_workers=1,
+    )
+    merged = slicer(bgr)
+    # Combine with full-frame pass so large foreground workers are never split
+    full_preds = [d for d in yolo_detector.predict(image_pil, conf=conf) if d.get("label") == "person"]
+    all_xyxy = list(merged.xyxy.tolist()) + [d["bbox"] for d in full_preds]
+    all_conf = list(merged.confidence.tolist()) + [float(d.get("score", conf)) for d in full_preds]
+    if not all_xyxy:
+        return []
+    combined = sv.Detections(
+        xyxy=np.asarray(all_xyxy, dtype=np.float32).reshape(-1, 4),
+        confidence=np.asarray(all_conf, dtype=np.float32),
+        class_id=np.zeros(len(all_xyxy), dtype=int),
+    ).with_nmm(threshold=0.5, class_agnostic=True)
+    return [
+        {"label": "person", "bbox": [float(v) for v in box], "score": float(sc)}
+        for box, sc in zip(combined.xyxy.tolist(), combined.confidence.tolist())
+    ]
+
+
+class H264PreviewWriter:
+    """Browser-compatible H.264 (`libx264`, `yuv420p`) MP4 writer using PyAV (`av`), with OpenCV fallback."""
+
+    def __init__(self, output_path, fps=12.0, max_width=1280):
+        self.output_path = Path(output_path)
+        self.fps = max(1.0, min(30.0, float(fps)))
+        self.max_width = int(max_width)
+        self._container = None
+        self._stream = None
+        self._cv_writer = None
+        self._size = None
+        self.frames_written = 0
+
+    def _init_size(self, w, h):
+        scale = min(1.0, self.max_width / float(max(1, w)))
+        # yuv420p requires even width & height
+        ew = max(16, int(round(w * scale)) & ~1)
+        eh = max(16, int(round(h * scale)) & ~1)
+        self._size = (ew, eh)
+        try:
+            import av
+            from fractions import Fraction
+            self._container = av.open(str(self.output_path), mode="w")
+            rate = Fraction(int(round(self.fps * 100)), 100)
+            self._stream = self._container.add_stream("libx264", rate=rate)
+            self._stream.width = ew
+            self._stream.height = eh
+            self._stream.pix_fmt = "yuv420p"
+            self._stream.options = {"crf": "23", "preset": "veryfast"}
+        except Exception:
+            self._container = None
+            self._stream = None
+            fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+            self._cv_writer = cv2.VideoWriter(str(self.output_path), fourcc, self.fps, (ew, eh))
+
+    def write_bgr(self, frame_bgr):
+        if frame_bgr is None:
+            return
+        h, w = frame_bgr.shape[:2]
+        if self._size is None:
+            self._init_size(w, h)
+        ew, eh = self._size
+        if (w, h) != (ew, eh):
+            frame_bgr = cv2.resize(frame_bgr, (ew, eh), interpolation=cv2.INTER_AREA)
+
+        if self._stream is not None:
+            import av
+            rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+            av_frame = av.VideoFrame.from_ndarray(rgb, format="rgb24")
+            for packet in self._stream.encode(av_frame):
+                self._container.mux(packet)
+            self.frames_written += 1
+        elif self._cv_writer is not None and self._cv_writer.isOpened():
+            self._cv_writer.write(frame_bgr)
+            self.frames_written += 1
+
+    def close(self):
+        try:
+            if self._stream is not None and self._container is not None:
+                for packet in self._stream.encode():
+                    self._container.mux(packet)
+                self._container.close()
+            elif self._cv_writer is not None:
+                self._cv_writer.release()
+        except Exception:
+            pass
+        finally:
+            self._container = None
+            self._stream = None
+            self._cv_writer = None

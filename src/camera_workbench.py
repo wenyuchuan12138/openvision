@@ -86,7 +86,7 @@ class CameraSession:
                     frame, message, boxes = outcome[0], outcome[1], outcome[2]
                 else:
                     frame, message = outcome[0], outcome[1]
-                tag = '工地全图+框选超分检查' if focus_box else ('工地远距级联检查' if far_range else '工地检查')
+                tag = '工地仅框选区域超分检查' if focus_box else ('工地远距级联检查' if far_range else '工地检查')
                 message = f'{tag}（处理 {time.monotonic()-started:.2f} 秒{_min_box_summary(boxes)}；未检出不代表安全）\n' + message
             except Exception as error:
                 message = '工地检查未完成：' + str(error)
@@ -111,7 +111,7 @@ class CameraSession:
                         frame, plan.targets, conf=float(threshold), far_range=far_range,
                         focus_box=focus_box, focus_image=focus_image, focus_boost=focus_boost,
                     )
-                    engine = f"全图+框选强度识别（{cfg['method_tag']}）"
+                    engine = f"仅框选区域强度识别（{cfg['method_tag']}）"
                 elif far_range and getattr(self.detector, 'supports_far_range', False):
                     found = self.detector.predict_targets(frame, plan.targets, conf=float(threshold), far_range=True)
                     engine = '开放词汇远距分块联合检测'
@@ -125,7 +125,11 @@ class CameraSession:
                 draw.rectangle(d['bbox'], outline='#18b88b', width=2)
                 if (d['bbox'][2] - d['bbox'][0]) >= 68 and (d['bbox'][3] - d['bbox'][1]) >= 56:
                     draw.text(d['bbox'][:2], d['label'], fill='#18b88b', stroke_width=1, stroke_fill='black')
-            count_msg = f'当前帧：{len(found)} 个目标{_min_box_summary(found)}' if found else '当前帧未发现目标'
+            count_msg = (
+                (f'框选区内：{len(found)} 个目标{_min_box_summary(found)}' if found else '框选区内未发现目标')
+                if focus_box is not None else
+                (f'当前帧：{len(found)} 个目标{_min_box_summary(found)}' if found else '当前帧未发现目标')
+            )
             message = f'识别目标：{query}\n{count_msg} · {engine} · 处理 {time.monotonic()-started:.2f} 秒'
         except Exception as error:
             frame = image.convert('RGB').copy()
@@ -203,7 +207,7 @@ def build_camera_workbench():
         return args;
     }"""
     with gr.Tab('摄像头识别'):
-        gr.Markdown('先开启摄像头，再开始识别。遇到远方微小目标时，**直接在左或右画面按住鼠标拖动框选区域**，系统将在保持全画面识别的同时对该区域执行超分放大与细粒度切片识别，并在右侧角落同步放大显示。')
+        gr.Markdown('先开启摄像头，再开始识别。需要重点识别远方微小物体时，**直接在左或右画面按住鼠标拖动框选区域**——框选后将**仅针对该裁剪区域做超分放大与细粒度识别**（自动清除框外目标框与信息），并在右侧大幅放大显示裁剪画面。')
         state = gr.State(CameraSession, time_to_live=3600, delete_callback=lambda c: c.close())
         with gr.Row():
             mode = gr.Radio(['通用识别', '工地检查'], value='通用识别', label='识别用途', scale=1, min_width=240)
@@ -295,7 +299,7 @@ def build_camera_workbench():
                 FOCUS_STRENGTH_CHOICES,
                 value='sr_sahi',
                 label='框选区域强度识别（拖框后生效）',
-                info='在左/右画面按住鼠标拖动框选远方区域后，对该局部区域执行超分放大 + SAHI 重叠切片融合识别；框外全画面保持正常识别。',
+                info='在左/右画面框选区域后，仅对该裁剪区域执行超分放大 + SAHI 重叠切片融合识别，自动忽略并清除框外目标。',
                 scale=3,
             )
         with gr.Row():

@@ -17,10 +17,13 @@ class PersonTracker:
         with MODEL_LOCK:
             previous = BaseTrack._count
             try:
-                self.engine = BYTETracker(SimpleNamespace(track_high_thresh=.25, track_low_thresh=.1,
-                    new_track_thresh=.3, track_buffer=max(1, round(fps)), match_thresh=.8, fuse_score=True))
+                # Extended lost-track buffer (~2.8s) keeps worker IDs stable across heavy occlusions
+                self.engine = BYTETracker(SimpleNamespace(track_high_thresh=.25, track_low_thresh=.08,
+                    new_track_thresh=.28, track_buffer=max(10, round(fps * 2.8)), match_thresh=.85, fuse_score=True))
             finally:
                 BaseTrack._count = previous
+        from src.supervision_video import SupervisionBoxSmoother
+        self.smoother = SupervisionBoxSmoother(length=max(2, min(5, round(fps))))
         self.counter = 0
 
     def update(self, detections):
@@ -38,8 +41,9 @@ class PersonTracker:
                 self.counter = BaseTrack._count
             finally:
                 BaseTrack._count = previous
-        return [{'bbox': list(map(float, r[:4])), 'local_id': int(r[4]), 'score': float(r[5])}
-                for r in tracks]
+        raw_tracks = [{'bbox': list(map(float, r[:4])), 'local_id': int(r[4]), 'score': float(r[5])}
+                      for r in tracks]
+        return self.smoother.smooth_tracks(raw_tracks)
 
 
 def associate(tracks, persons, threshold=.5, margin=.15):

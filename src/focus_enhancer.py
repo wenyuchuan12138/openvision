@@ -335,3 +335,55 @@ def greedy_nmm(detections, match_threshold=0.5, match_metric="IOS"):
             merged_all.append(anchor)
             pool = survivors
     return merged_all
+
+
+def find_salient_foreground_boxes(image, max_boxes=4):
+    """Locate distinct high-contrast physical objects inside a focus crop using OpenCV edges.
+
+    Used ONLY to corroborate sub-threshold open-vocabulary detections inside a user's
+    explicit focus box (never invents boxes on uniform/blank backgrounds).
+    """
+    try:
+        import cv2
+    except Exception:
+        return []
+    rgb = np.asarray(image.convert("RGB"), dtype=np.uint8)
+    h, w = rgb.shape[:2]
+    if h < 16 or w < 16:
+        return []
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    # Uniform / blank background guard: require meaningful intensity spread
+    if float(np.percentile(gray, 95) - np.percentile(gray, 5)) < 22.0:
+        return []
+    blur = cv2.GaussianBlur(gray, (5, 5), 0)
+    med = float(np.median(blur))
+    low = int(max(18, 0.55 * med))
+    high = int(max(45, min(220, 1.25 * med)))
+    edges = cv2.Canny(blur, low, high)
+    k = max(3, min(11, round(min(w, h) * 0.035)) | 1)
+    closed = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, np.ones((k, k), dtype=np.uint8), iterations=2)
+    contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    crop_area = float(w * h)
+    proposals = []
+    for cnt in contours:
+        x, y, bw, bh = cv2.boundingRect(cnt)
+        area = float(bw * bh)
+        if area < crop_area * 0.015 or area > crop_area * 0.94:
+            continue
+        if min(bw, bh) < 6:
+            continue
+        # Measure interior-vs-ring contrast so flat noise contours are rejected
+        pad = max(4, round(min(bw, bh) * 0.25))
+        ox1, oy1 = max(0, x - pad), max(0, y - pad)
+        ox2, oy2 = min(w, x + bw + pad), min(h, y + bh + pad)
+        outer = blur[oy1:oy2, ox1:ox2]
+        inner = blur[y:y + bh, x:x + bw]
+        if outer.size <= inner.size:
+            continue
+        ring_mean = (float(outer.sum()) - float(inner.sum())) / max(1, outer.size - inner.size)
+        contrast = abs(float(inner.mean()) - ring_mean) + float(inner.std()) * 0.5
+        if contrast >= 14.0:
+            proposals.append((contrast * (area / crop_area) ** 0.25, [float(x), float(y), float(x + bw), float(y + bh)]))
+    proposals.sort(key=lambda item: item[0], reverse=True)
+    return [box for _, box in proposals[:max_boxes]]
+

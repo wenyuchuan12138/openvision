@@ -251,7 +251,25 @@ class Studio:
                         'detail': detail,
                         'state': decision,
                     })
-            return interactive_boxes_html(image, boxes, show_legend=False)
+            keyframe_html = interactive_boxes_html(image, boxes, show_legend=False)
+            if view == 'result' and not self.active:
+                preview_mp4 = self.video.preview_video_path()
+                if preview_mp4 and Path(preview_mp4).is_file() and Path(preview_mp4).stat().st_size <= 24 * 1024 * 1024:
+                    import base64
+                    b64 = base64.b64encode(Path(preview_mp4).read_bytes()).decode('ascii')
+                    video_card = (
+                        '<div class="ov-sv-video" style="margin:0 0 14px 0;padding:10px 12px;border:1px solid #d7e3ec;'
+                        'border-radius:10px;background:#0f172a;color:#e2e8f0">'
+                        '<div style="display:flex;align-items:center;justify-content:space-between;margin:0 0 8px 0;font-size:12.5px">'
+                        '<strong style="color:#38bdf8">🎬 Supervision 全程平滑追踪回放（ByteTrack + 轨迹尾迹）</strong>'
+                        '<span style="color:#94a3b8">下方可逐帧悬停查看穿戴证据或单击放大</span>'
+                        '</div>'
+                        f'<video controls playsinline preload="metadata" style="display:block;width:100%;max-height:460px;border-radius:8px;background:#020617" '
+                        f'src="data:video/mp4;base64,{b64}"></video>'
+                        '</div>'
+                    )
+                    return video_card + keyframe_html
+            return keyframe_html
 
         task = self.images.workspace.tasks.get(self.selected) or {}
         if task.get('input_error'):

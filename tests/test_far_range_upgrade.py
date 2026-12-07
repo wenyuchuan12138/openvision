@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import torch
 from PIL import Image
 
-from src.camera_construction import _merge_focus_construction_boxes, build_live_construction_boxes
+from src.camera_construction import build_live_construction_boxes, project_focus_construction_boxes
 from src.camera_detector import CameraDetector, gate_small_candidates, magnify_focus_crop
 from src.camera_workbench import (
     FAR_TRANSFER_LABEL,
@@ -309,7 +309,9 @@ class FarRangeUpgradeTests(unittest.TestCase):
             det._recent_subthreshold = []
             det._recent_key = None
 
+            seen_sizes = []
             def stub_grounded(img, targets, conf, shortest_edge=None, longest_edge=1333):
+                seen_sizes.append(img.size)
                 if img.size == (1000, 500):
                     return [{'label': 'person', 'bbox': [80.0, 120.0, 220.0, 460.0], 'score': 0.91}]
                 # 200x100 -> 800x400 at 4.0x ultra_sr, lowered conf
@@ -324,36 +326,19 @@ class FarRangeUpgradeTests(unittest.TestCase):
                 focus_image=Image.new('RGB', (200, 100)),
                 focus_boost='ultra_sr',
             )
-            self.assertEqual(len(found), 2)
-            near = next(d for d in found if d['bbox'][0] < 300)
-            distant = next(d for d in found if d['bbox'][0] > 600)
-            self.assertEqual(near['bbox'], [80.0, 120.0, 220.0, 460.0])
+            # Full frame (1000, 500) is NOT inferred at all; ONLY the cropped region is recognized!
+            self.assertNotIn((1000, 500), seen_sizes)
+            self.assertEqual(len(found), 1)
+            distant = found[0]
             # Projected: ox=600 + [400..480]*(200/800)=[700..720], oy=100 + [160..360]*(100/400)=[140..190]
             self.assertEqual([round(v, 1) for v in distant['bbox']], [700.0, 140.0, 720.0, 190.0])
             self.assertIn('框选强度识别', distant.get('detail', ''))
 
-    def test_custom_focus_construction_merge_and_payload_validation(self):
+    def test_custom_focus_construction_crop_only_and_payload_validation(self):
         import gradio as gr
         import html
 
-        # 1) Uncertain full-frame distant worker is upgraded when super-resolved crop confirms PPE;
-        #    newly found ultra-far worker is appended with sequential numbering.
-        base_boxes = [
-            {
-                'bbox': [100.0, 120.0, 220.0, 440.0],
-                'label': '人员#1 · 穿戴齐全',
-                'detail': '安全帽：已佩戴 ｜ 反光背心：已佩戴',
-                'score': 0.93,
-                'state': 'compliant',
-            },
-            {
-                'bbox': [700.0, 150.0, 720.0, 200.0],
-                'label': '人员#2 · 像素过小待复核',
-                'detail': '安全帽：像素过小待复核 ｜ 反光背心：像素过小待复核',
-                'score': 0.72,
-                'state': 'uncertain',
-            },
-        ]
+        # 1) Construction crop-only mode projects ONLY workers detected inside the cropped region
         focus_boxes = [
             {
                 'bbox': [200.0, 100.0, 240.0, 200.0],
@@ -370,18 +355,17 @@ class FarRangeUpgradeTests(unittest.TestCase):
                 'state': 'violation',
             },
         ]
-        merged, added = _merge_focus_construction_boxes(
-            base_boxes, focus_boxes, [0.60, 0.20, 0.90, 0.50], (1000, 500), (600, 300), 'Swin2SR超分+SAHI切片'
+        projected = project_focus_construction_boxes(
+            focus_boxes, [0.60, 0.20, 0.90, 0.50], (1000, 500), (600, 300), 'Swin2SR超分+SAHI切片'
         )
-        self.assertEqual(added, 1)
-        self.assertEqual(len(merged), 3)
-        self.assertEqual(merged[1]['label'], '人员#2 · 穿戴齐全')
-        self.assertEqual(merged[1]['state'], 'compliant')
-        self.assertIn('框选强度识别（Swin2SR超分+SAHI切片）', merged[1]['detail'])
-        self.assertEqual(merged[2]['label'], '人员#3 · 未戴安全帽')
-        self.assertEqual(merged[2]['bbox'], [820.0, 155.0, 835.0, 195.0])
+        self.assertEqual(len(projected), 2)
+        self.assertEqual(projected[0]['label'], '人员#1 · 穿戴齐全')
+        self.assertEqual(projected[0]['bbox'], [700.0, 150.0, 720.0, 200.0])
+        self.assertIn('框选强度识别（Swin2SR超分+SAHI切片）', projected[0]['detail'])
+        self.assertEqual(projected[1]['label'], '人员#2 · 未戴安全帽')
+        self.assertEqual(projected[1]['bbox'], [820.0, 155.0, 835.0, 195.0])
 
-        # 2) Payload validation and received() integration (including 1280x720 HD frame without roi when focus_box set)
+        # 2) Payload validation and received() integration (crop-only status & boxes)
         with self.assertRaises(ValueError):
             unpack_camera_payload(json.dumps({
                 'epoch': 'e1', 'seq': 1, 'captured_ms': 10,
@@ -417,8 +401,111 @@ class FarRangeUpgradeTests(unittest.TestCase):
         self.assertEqual(captured_kwargs['focus_box'], [0.6, 0.3, 0.78, 0.52])
         self.assertEqual(captured_kwargs['focus_boost'], 'sr_sahi')
         self.assertEqual(captured_kwargs['focus_image'].size, (230, 158))
-        self.assertIn('全图+框选强度识别（Swin2SR超分+SAHI切片）', msg)
+        self.assertIn('仅框选区域强度识别（Swin2SR超分+SAHI切片）', msg)
+        self.assertIn('框选区内：1 个目标', msg)
         self.assertEqual(decoded['boxes'][0]['detail'], '框选强度识别（Swin2SR超分+SAHI切片）')
+
+    def test_door_handle_electric_meter_vocab_context_halo_and_supervision_video(self):
+        from unittest.mock import patch
+        import cv2
+        import numpy as np
+        from src.camera_vocabulary import camera_plan, prompts_for
+        from src.recognition_api import RecognitionResult
+        from src.site_profiles import DEFAULT_PROFILE
+        from src.studio import Studio
+        from src.supervision_video import H264PreviewWriter, SupervisionBoxSmoother, SupervisionVideoAnnotator
+
+        # 1) Fine-grained architectural & electrical nouns + compound head nouns resolve cleanly
+        self.assertEqual(camera_plan('门把手').targets, ['door handle'])
+        self.assertEqual(camera_plan('防盗门把手').targets, ['door handle'])
+        self.assertEqual(camera_plan('电表').targets, ['electric meter'])
+        self.assertEqual(camera_plan('智能电表').targets, ['electric meter'])
+        self.assertEqual(camera_plan('配电箱').targets, ['electrical box'])
+        all_prompts = prompts_for(['__all__'], ('person', 'cup'))
+        self.assertIn('door handle', all_prompts)
+        self.assertIn('electric meter', all_prompts)
+        self.assertIn('electrical box', all_prompts)
+
+        # 2) Context-halo pass rescues tight focus crops that need surrounding door/wall context
+        with patch.dict('os.environ', {'OPENVISION_DISABLE_SR': '1'}):
+            det = CameraDetector.__new__(CameraDetector)
+            det.image_size = 800
+            det.default_classes = ('person', 'cup')
+            det.use_fast = False
+            det._tile_cursor = 0
+            det._recent_subthreshold = []
+            det._recent_key = None
+
+            call_count = {'n': 0}
+            def context_only_grounded(img, targets, conf, shortest_edge=None, longest_edge=1333):
+                call_count['n'] += 1
+                # Tight crop (call #1) misses; wider context-halo crop (call #2) sees door + handle!
+                if call_count['n'] == 2:
+                    cx, cy = img.width * 0.5, img.height * 0.5
+                    return [{'label': 'door handle', 'bbox': [cx - 20, cy - 25, cx + 20, cy + 25], 'score': 0.29}]
+                return []
+
+            det._grounded_targets = context_only_grounded
+            found = det.predict_targets(
+                Image.new('RGB', (1000, 600), (140, 120, 100)),
+                ['door handle'], conf=0.25, far_range=False,
+                focus_box=[0.20, 0.55, 0.30, 0.75],
+                focus_image=Image.new('RGB', (100, 120), (140, 120, 100)),
+                focus_boost='sr_sahi',
+            )
+            self.assertEqual(len(found), 1)
+            self.assertEqual(found[0]['label'], 'door handle')
+            self.assertIn('+上下文', found[0]['detail'])
+
+        # 3) Supervision smoother, trace/corner annotator, and playable H264 preview video in Studio
+        smoother = SupervisionBoxSmoother(length=3)
+        t1 = smoother.smooth_tracks([{'track_id': '1:1', 'bbox': [100.0, 100.0, 160.0, 220.0], 'score': 0.9}])
+        t2 = smoother.smooth_tracks([{'track_id': '1:1', 'bbox': [106.0, 100.0, 166.0, 220.0], 'score': 0.9}])
+        # Smoothed coordinate sits between 100 and 106 instead of raw jump
+        self.assertGreater(t2[0]['bbox'][0], 100.5)
+        self.assertLess(t2[0]['bbox'][0], 105.5)
+
+        annotator = SupervisionVideoAnnotator(trace_length=10)
+        rendered = annotator.annotate_pil(
+            Image.new('RGB', (320, 240), (40, 50, 60)),
+            [{'bbox': [80.0, 50.0, 160.0, 200.0], 'track_id': '1:1', 'status': 'not_satisfied', 'display_label': '#1:1 不符合'}],
+            show_traces=True,
+        )
+        self.assertEqual(rendered.size, (320, 240))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            vid_path = Path(tmp) / 'site.avi'
+            wr = cv2.VideoWriter(str(vid_path), cv2.VideoWriter_fourcc(*'MJPG'), 10.0, (240, 180))
+            for i in range(20):
+                fr = np.full((180, 240, 3), 90, dtype=np.uint8)
+                cv2.rectangle(fr, (40 + i, 30), (100 + i, 150), (200, 190, 180), -1)
+                wr.write(fr)
+            wr.release()
+
+            class VideoStubAPI:
+                def run(self, scene, path, **kwargs):
+                    return RecognitionResult(
+                        Image.open(path).convert('RGB'), 'ok',
+                        {'spatial_report': {'person_results': [{
+                            'person_bbox': [42, 30, 102, 150],
+                            'helmet_status': 'present', 'vest_status': 'present',
+                        }]}},
+                        scene=scene,
+                    )
+
+            studio = Studio(Path(tmp) / 'store', VideoStubAPI())
+            studio.video.detector = lambda img: [{'label': 'person', 'bbox': [42.0, 30.0, 102.0, 150.0], 'score': 0.92}]
+            studio.upload([vid_path])
+            studio.start('construction', '', DEFAULT_PROFILE, fps=5, evidence_fps=1, seconds=5)
+            studio.video.worker.join(20)
+            studio.select(None)
+            preview_mp4 = studio.video.preview_video_path()
+            self.assertIsNotNone(preview_mp4)
+            self.assertTrue(Path(preview_mp4).is_file())
+            stage_html = studio.web_stage('result')
+            self.assertIn('ov-sv-video', stage_html)
+            self.assertIn('data:video/mp4;base64,', stage_html)
+            studio.close()
 
 
 if __name__ == '__main__':

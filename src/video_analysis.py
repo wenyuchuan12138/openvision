@@ -15,17 +15,31 @@ class Tracker:
         self.threshold, self.max_gap = threshold, max_gap
         self.tracks = {}
         self.next_id = 1
+        try:
+            from src.supervision_video import SupervisionBoxSmoother
+            self.smoother = SupervisionBoxSmoother(length=4)
+        except Exception:
+            self.smoother = None
 
     def update(self, objects, step, timestamp):
         objects = nms_by_label([{**o, 'score': o.get('score', 1.)} for o in objects])
         active = [t for t in self.tracks.values() if step - t["last_step"] <= self.max_gap]
         scores = np.zeros((len(active), len(objects)))
         for i, track in enumerate(active):
+            tb = track["bbox"]
+            tcx, tcy = (tb[0] + tb[2]) * .5, (tb[1] + tb[3]) * .5
+            tspan = max(16.0, tb[2] - tb[0], tb[3] - tb[1])
             for j, obj in enumerate(objects):
                 if label_key(track["label"]) == label_key(obj["label"]):
-                    overlap = calculate_iou(track["bbox"], obj["bbox"])
+                    ob = obj["bbox"]
+                    overlap = calculate_iou(tb, ob)
                     if overlap >= self.threshold:
-                        scores[i, j] = 1 + overlap / (1 + min(scores.shape))
+                        scores[i, j] = 1.0 + overlap / (1 + min(scores.shape))
+                    else:
+                        ocx, ocy = (ob[0] + ob[2]) * .5, (ob[1] + ob[3]) * .5
+                        dist = math.hypot(tcx - ocx, tcy - ocy)
+                        if dist <= tspan * .85:
+                            scores[i, j] = 0.5 + 0.4 * (1.0 - dist / (tspan * .85))
         assigned = {}
         if scores.size:
             left, right = linear_sum_assignment(-scores)
@@ -59,6 +73,11 @@ class Tracker:
                          confirmed_observations=track["confirmed_observations"] + int(confirmed))
             track["persistent"] = track.get("persistent", False) or track["streak"] >= 3
             result.append({**obj, "track_id": track["track_id"], "persistent": track["persistent"]})
+        if self.smoother is not None and result:
+            result = self.smoother.smooth_tracks(result)
+            for item in result:
+                if item["track_id"] in self.tracks:
+                    self.tracks[item["track_id"]]["bbox"] = list(item["bbox"])
         return result
 
 

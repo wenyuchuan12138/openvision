@@ -1,5 +1,5 @@
-/* Browser camera lifecycle, user-drawn custom focus box (1:1 native sensor crop),
-   live Picture-in-Picture magnifier loupe (auto-opens on every new drag),
+/* Browser camera lifecycle, crop-only focus recognition (purges outside boxes & info),
+   large centered Magnified Crop Stage (up to 10x zoom with direct hover tooltips),
    click-to-zoom, and hover-only floating tooltips. */
 globalThis.installOpenVisionCamera = (root) => {
     if(root._ov) return root._ov;
@@ -9,7 +9,7 @@ globalThis.installOpenVisionCamera = (root) => {
     const pipBtn=document.getElementById('ov-pip-btn');
     const shell=document.getElementById('ov-canvas-shell');
     const chipsHost=document.getElementById('ov-target-chips');
-    const tracker=new OpenVisionCameraTrack();
+    const tracker=new OpenVisionCameraTrack(15000, 1500, {persistStationary:true});
     const small=document.createElement('canvas'), hiCanvas=document.createElement('canvas');
     const sample=document.createElement('canvas'), focusCanvas=document.createElement('canvas');
     const ctx=small.getContext('2d',{willReadFrequently:true});
@@ -33,7 +33,7 @@ globalThis.installOpenVisionCamera = (root) => {
         if(!pipBtn) return;
         const hasBox=Boolean(customFocusBox || (dragState?.moved && dragState?.box));
         pipBtn.style.display=hasBox ? 'inline-block' : 'none';
-        pipBtn.textContent=pipOpen ? '收起放大窗' : '展开放大窗';
+        pipBtn.textContent=pipOpen ? '收起放大画面' : '展开放大画面';
         pipBtn.style.background=pipOpen ? '#ecfeff' : '#f1f5f9';
         pipBtn.style.color=pipOpen ? '#0e7490' : '#475569';
     }
@@ -43,6 +43,22 @@ globalThis.installOpenVisionCamera = (root) => {
             pipOpen=!pipOpen;
             syncPipButton();
         });
+    }
+
+    /* Immediately delete any tracked boxes & recovery candidates outside the active crop box */
+    function isInsideNormalizedBox(bbox, refW, refH, normBox) {
+        if(!normBox || !refW || !refH) return true;
+        const cx=((bbox[0]+bbox[2])*0.5)/refW;
+        const cy=((bbox[1]+bbox[3])*0.5)/refH;
+        return cx>=normBox[0] && cx<=normBox[2] && cy>=normBox[1] && cy<=normBox[3];
+    }
+    function pruneOutsideFocus(normBox) {
+        const current=tracker.frames.at(-1);
+        if(!normBox || !current) return;
+        tracker.tracks=tracker.tracks.filter(t=>isInsideNormalizedBox(t.bbox, current.width, current.height, normBox));
+        tracker.recovering=tracker.recovering.filter(t=>isInsideNormalizedBox(t.bbox, current.width, current.height, normBox));
+        chipHoverIndex=-1;
+        lastChips=0;
     }
 
     function parseRoi() {
@@ -108,6 +124,15 @@ globalThis.installOpenVisionCamera = (root) => {
         }
         draw.restore();
     }
+    function drawOutsideSpotlightMask(draw, rx, ry, rw, rh, totalW, totalH) {
+        draw.save();
+        draw.fillStyle='rgba(10, 18, 28, 0.54)';
+        draw.fillRect(0, 0, totalW, Math.max(0, ry));
+        draw.fillRect(0, ry+rh, totalW, Math.max(0, totalH-(ry+rh)));
+        draw.fillRect(0, ry, Math.max(0, rx), rh);
+        draw.fillRect(rx+rw, ry, Math.max(0, totalW-(rx+rw)), rh);
+        draw.restore();
+    }
     api.drawZoneOverlay=()=>{
         syncPipButton();
         if(!zoneOverlay) return;
@@ -122,23 +147,18 @@ globalThis.installOpenVisionCamera = (root) => {
         const m=contentMetrics(zoneOverlay);
         if(activeBox && m) {
             const [x1,y1,x2,y2]=activeBox;
-            drawFocusRect(
-                g,
-                m.ox + x1*m.rw,
-                m.oy + y1*m.rh,
-                (x2-x1)*m.rw,
-                (y2-y1)*m.rh,
-                '框选强度区 · '+boostLabel()
-            );
+            const rx=m.ox + x1*m.rw, ry=m.oy + y1*m.rh, rw=(x2-x1)*m.rw, rh=(y2-y1)*m.rh;
+            drawOutsideSpotlightMask(g, rx, ry, rw, rh, zoneOverlay.width, zoneOverlay.height);
+            drawFocusRect(g, rx, ry, rw, rh, '仅识别此裁剪区 · '+boostLabel());
         }
         if(zoneHint) {
             if(customFocusBox && video.videoWidth) {
                 const pw=Math.round((customFocusBox[2]-customFocusBox[0])*video.videoWidth);
                 const ph=Math.round((customFocusBox[3]-customFocusBox[1])*video.videoHeight);
-                zoneHint.textContent='已启用框选强度区（原画 '+pw+'×'+ph+' px · '+boostLabel()+'）；再次拖框可直接更换区域，双击左图清除';
+                zoneHint.textContent='仅识别裁剪区（原画 '+pw+'×'+ph+' px · '+boostLabel()+'，框外目标已屏蔽）；在左图重新拖框可换区，双击左图恢复全图';
                 zoneHint.style.color='#0f766e';
             } else {
-                zoneHint.textContent='按住鼠标拖动可框出远方重点区域（放大小像素目标；全画面仍保持识别）';
+                zoneHint.textContent='按住鼠标拖动可框选远方区域（框选后仅识别并大幅放大该区域；双击左图恢复全画面）';
                 zoneHint.style.color='#64748b';
             }
         }
@@ -146,12 +166,17 @@ globalThis.installOpenVisionCamera = (root) => {
     api.clearFocusBox=()=>{
         customFocusBox=null;
         dragState=null;
+        api.clear();
+        lastChips=0;
         api.drawZoneOverlay();
     };
     function bindDragSelector(surface, isRightCanvas=false) {
         if(!surface) return;
         surface.addEventListener('pointerdown', e=>{
             if(e.button!==0 || !video.videoWidth) return;
+            // On right canvas, if the large centered crop stage is currently covering the view,
+            // only start full-frame drag when magnified stage is collapsed or no focus box exists yet.
+            if(isRightCanvas && customFocusBox && pipOpen) return;
             const pt=normalizedVideoPoint(e, surface);
             if(!pt) return;
             dragState={surface, start:pt, moved:false, box:null};
@@ -163,12 +188,13 @@ globalThis.installOpenVisionCamera = (root) => {
             if(!cur) return;
             if(Math.hypot(cur.px-dragState.start.px, cur.py-dragState.start.py)>=6) {
                 dragState.moved=true;
-                pipOpen=true; // Re-enable magnifier immediately when dragging a new box!
+                pipOpen=true;
             }
             if(dragState.moved) {
                 const x1=Math.min(dragState.start.x, cur.x), y1=Math.min(dragState.start.y, cur.y);
                 const x2=Math.max(dragState.start.x, cur.x), y2=Math.max(dragState.start.y, cur.y);
                 dragState.box=[x1, y1, x2, y2];
+                pruneOutsideFocus(dragState.box);
                 api.drawZoneOverlay();
             }
         });
@@ -179,7 +205,8 @@ globalThis.installOpenVisionCamera = (root) => {
             try { surface.releasePointerCapture(e.pointerId); } catch(_) {}
             if(state.moved && state.box && (state.box[2]-state.box[0])>=0.03 && (state.box[3]-state.box[1])>=0.03) {
                 customFocusBox=state.box.map(v=>Number(v.toFixed(4)));
-                pipOpen=true; // Every new crop unconditionally opens/refreshes the magnifier!
+                pipOpen=true;
+                pruneOutsideFocus(customFocusBox);
                 if(isRightCanvas) suppressNextZoomClick=true;
             }
             api.drawZoneOverlay();
@@ -219,8 +246,9 @@ globalThis.installOpenVisionCamera = (root) => {
         if(!pt || !latestBoxes.length) return -1;
         let bestIdx=-1, bestArea=Infinity;
         for(let i=0;i<latestBoxes.length;i++) {
-            const [x1,y1,x2,y2]=latestBoxes[i].rect;
-            const pad=Math.max(x2-x1,y2-y1)<64 ? 8 : 3;
+            const targetRect=latestBoxes[i].displayRect || latestBoxes[i].rect;
+            const [x1,y1,x2,y2]=targetRect;
+            const pad=Math.max(x2-x1,y2-y1)<64 ? 8 : 4;
             if(pt.x>=x1-pad && pt.x<=x2+pad && pt.y>=y1-pad && pt.y<=y2+pad) {
                 const area=Math.max(1,(x2-x1)*(y2-y1));
                 if(area<bestArea) {bestArea=area;bestIdx=i;}
@@ -311,14 +339,51 @@ globalThis.installOpenVisionCamera = (root) => {
         return JSON.stringify({epoch:tracker.epoch,seq:frame.seq,captured_ms,
             image:sample.toDataURL('image/jpeg',quality), ...focusExtras});
     };
-    api.accept=packet=>tracker.accept(packet,Date.now());
+    api.accept=packet=>{
+        // Strictly reject any boxes outside the active custom crop box (including in-flight pre-crop responses)
+        if(customFocusBox && packet && Array.isArray(packet.boxes) && packet.width && packet.height) {
+            packet={
+                ...packet,
+                boxes:packet.boxes.filter(b=>Array.isArray(b.bbox) && isInsideNormalizedBox(b.bbox, packet.width, packet.height, customFocusBox)),
+            };
+        }
+        const ok=tracker.accept(packet,Date.now());
+        if(customFocusBox) pruneOutsideFocus(customFocusBox);
+        return ok;
+    };
     api.clear=()=>{tracker.tracks=[];tracker.recovering=[];chipHoverIndex=-1;};
 
-    /* --- Picture-in-Picture Magnifier Loupe (Always Refreshes on Any New Crop) --- */
-    function drawFocusMagnifier(draw, focusBox, items) {
-        if(!pipOpen || !focusBox || !output.width || !output.height || !video.videoWidth || !video.videoHeight) return;
+    function drawTrackedBox(draw, rect, color, dashed, isActive) {
+        const [x1, y1, x2, y2]=rect;
+        const bw=Math.max(2, x2-x1), bh=Math.max(2, y2-y1);
+        draw.save();
+        if(isActive) {
+            draw.strokeStyle='#ffffff';
+            draw.lineWidth=4.5;
+            draw.strokeRect(x1-1, y1-1, bw+2, bh+2);
+        }
+        draw.strokeStyle=color;
+        draw.setLineDash(dashed ? [6,4] : []);
+        draw.lineWidth=1.75;
+        draw.strokeRect(x1, y1, bw, bh);
+        draw.setLineDash([]);
+        // Supervision-style corner accents for clean visual lock
+        if(!dashed && bw>=16 && bh>=16) {
+            const c=Math.min(14, bw*0.26, bh*0.26);
+            draw.lineWidth=3.2;
+            draw.beginPath();
+            draw.moveTo(x1, y1+c); draw.lineTo(x1, y1); draw.lineTo(x1+c, y1);
+            draw.moveTo(x2-c, y1); draw.lineTo(x2, y1); draw.lineTo(x2, y1+c);
+            draw.moveTo(x1, y2-c); draw.lineTo(x1, y2); draw.lineTo(x1+c, y2);
+            draw.moveTo(x2-c, y2); draw.lineTo(x2, y2); draw.lineTo(x2, y2-c);
+            draw.stroke();
+        }
+        draw.restore();
+    }
+    function computeMagnifierLayout(focusBox) {
+        if(!pipOpen || !focusBox || !output.width || !output.height || !video.videoWidth || !video.videoHeight) return null;
         const [fx1, fy1, fx2, fy2]=focusBox;
-        if((fx2-fx1)<0.025 || (fy2-fy1)<0.025) return;
+        if((fx2-fx1)<0.025 || (fy2-fy1)<0.025) return null;
         const vw=video.videoWidth, vh=video.videoHeight;
         const vSx=Math.max(0, Math.min(vw-8, Math.floor(fx1*vw)));
         const vSy=Math.max(0, Math.min(vh-8, Math.floor(fy1*vh)));
@@ -327,32 +392,39 @@ globalThis.installOpenVisionCamera = (root) => {
 
         const cSx=fx1*output.width, cSy=fy1*output.height;
         const cSw=Math.max(8, (fx2-fx1)*output.width), cSh=Math.max(8, (fy2-fy1)*output.height);
-        // Fit comfortably inside 40%x44% of canvas so even wide crops show a crisp Picture-in-Picture window
-        const maxW=output.width*0.40, maxH=output.height*0.44;
-        const fitScale=Math.min(5.0, maxW/cSw, maxH/cSh);
-        const pw=Math.max(120, Math.round(cSw*fitScale));
-        const ph=Math.max(90, Math.round(cSh*fitScale));
-        const displayRatio=(pw/cSw);
-        const margin=14, headerH=24;
-        const placeLeft=(fx2>0.58 && fy1<0.50);
-        const px=placeLeft ? margin : Math.max(margin, output.width-pw-margin);
-        const py=margin+headerH;
+        const headerH=28;
+        // Expand cropped view up to 84% width x 82% height of the canvas (up to 10x zoom!)
+        const maxW=output.width*0.84, maxH=output.height*0.82 - headerH;
+        const fitScale=Math.min(10.0, maxW/cSw, maxH/cSh);
+        const pw=Math.max(180, Math.round(cSw*fitScale));
+        const ph=Math.max(130, Math.round(cSh*fitScale));
+        const px=Math.round((output.width - pw) * 0.5);
+        const py=Math.round((output.height - (ph + headerH)) * 0.5) + headerH;
+        return {vSx, vSy, vSw, vSh, cSx, cSy, cSw, cSh, px, py, pw, ph, headerH, ratioX:pw/cSw, ratioY:ph/cSh, zoom:pw/vSw};
+    }
 
+    function drawFocusMagnifier(draw, layout, items, hoverIdx) {
+        if(!layout) return;
+        const {vSx, vSy, vSw, vSh, px, py, pw, ph, headerH, zoom}=layout;
         draw.save();
-        draw.shadowColor='rgba(0,0,0,0.55)';
-        draw.shadowBlur=12;
-        draw.fillStyle='rgba(8, 47, 73, 0.94)';
+        // Dim background behind the large magnified crop stage so focus is 100% on the cropped area
+        draw.fillStyle='rgba(8, 15, 26, 0.72)';
+        draw.fillRect(0, 0, output.width, output.height);
+
+        draw.shadowColor='rgba(0,0,0,0.65)';
+        draw.shadowBlur=18;
+        draw.fillStyle='rgba(8, 47, 73, 0.96)';
         draw.fillRect(px-2, py-headerH, pw+4, ph+headerH+2);
         draw.shadowBlur=0;
 
         draw.strokeStyle='#22d3ee';
-        draw.lineWidth=2;
+        draw.lineWidth=2.5;
         draw.strokeRect(px-1, py-headerH, pw+2, ph+headerH+1);
 
-        draw.font='bold 12px sans-serif';
+        draw.font='bold 13px sans-serif';
         draw.fillStyle='#ecfeff';
-        const zoomTitle='🔍 框选放大视窗（'+vSw+'×'+vSh+' px · '+boostLabel()+'）';
-        draw.fillText(zoomTitle, px+6, py-7, pw-12);
+        const zoomTitle='🔍 仅识别裁剪区（原画 '+vSw+'×'+vSh+' px · 放大 '+Math.max(1, zoom).toFixed(1)+'× · '+boostLabel()+'）';
+        draw.fillText(zoomTitle, px+10, py-8, pw-20);
 
         draw.beginPath();
         draw.rect(px, py, pw, ph);
@@ -362,34 +434,23 @@ globalThis.installOpenVisionCamera = (root) => {
         draw.drawImage(video, vSx, vSy, vSw, vSh, px, py, pw, ph);
 
         items.forEach((item, idx)=>{
-            const [bx1, by1, bx2, by2]=item.rect;
-            if(bx2<cSx || bx1>cSx+cSw || by2<cSy || by1>cSy+cSh) return;
-            const lx=px + (bx1-cSx)*displayRatio, ly=py + (by1-cSy)*displayRatio;
-            const lw=(bx2-bx1)*displayRatio, lh=(by2-by1)*displayRatio;
-            draw.strokeStyle=item.color;
-            draw.lineWidth=2;
-            draw.strokeRect(lx, ly, lw, lh);
-            const tag='#'+(idx+1)+' '+((item.track.confirmations||1)<2 ? '待确认' : item.track.label);
-            draw.font='bold 11.5px sans-serif';
-            const tw=Math.min(pw-4, draw.measureText(tag).width+10);
-            const ty=ly>=py+18 ? ly-18 : Math.min(py+ph-18, ly+lh+2);
-            draw.fillStyle='rgba(15, 23, 42, 0.88)';
-            draw.fillRect(Math.max(px, lx), ty, tw, 17);
-            draw.fillStyle='#f8fafc';
-            draw.fillText(tag, Math.max(px, lx)+5, ty+12.5, tw-8);
+            if(!item.displayRect) return;
+            drawTrackedBox(draw, item.displayRect, item.color, item.uncertain && !item.isViolation, idx===hoverIdx);
         });
         draw.restore();
     }
 
     function drawBubble(draw, item, idx) {
-        const [x1,y1,x2,y2]=item.rect;
-        const bw=Math.round(x2-x1), bh=Math.round(y2-y1);
+        const [x1,y1,x2,y2]=item.displayRect || item.rect;
+        const [ox1,oy1,ox2,oy2]=item.rect;
+        const bw=Math.round(ox2-ox1), bh=Math.round(oy2-oy1);
         const track=item.track;
-        const title='#'+(idx+1)+' '+((track.confirmations||1)<2 ? '目标 · 类别待确认' :
+        const confirmed=(track.confirmations||1)>=2 || track.score>=0.20 || Boolean(customFocusBox);
+        const title='#'+(idx+1)+' '+(!confirmed ? '目标 · 类别待确认' :
             track.state ? track.label : track.label+' ('+Math.round(track.score*100)+'%)');
         const lines=[title];
         if(track.detail) lines.push(track.detail);
-        lines.push('框像素：'+bw+'×'+bh+' px');
+        lines.push('原画框像素：'+bw+'×'+bh+' px');
 
         draw.save();
         draw.font='14px sans-serif';
@@ -407,7 +468,7 @@ globalThis.installOpenVisionCamera = (root) => {
         draw.lineTo(Math.max(bx+10, Math.min(bx+cardW-10, cx)), above ? by+cardH : by);
         draw.stroke();
 
-        draw.fillStyle='rgba(15, 23, 42, 0.93)';
+        draw.fillStyle='rgba(15, 23, 42, 0.94)';
         draw.strokeStyle=item.color;draw.lineWidth=2;
         draw.fillRect(bx,by,cardW,cardH);
         draw.strokeRect(bx,by,cardW,cardH);
@@ -420,18 +481,21 @@ globalThis.installOpenVisionCamera = (root) => {
     }
 
     function updateChips(now) {
-        if(!chipsHost || now-lastChips<250) return;
+        if(!chipsHost || now-lastChips<200) return;
         lastChips=now;
         if(!latestBoxes.length) {
-            chipsHost.textContent=tracker.active
-                ? '当前画面暂无目标（鼠标移至框上显示说明，按住拖动可随时框选/重框选远方区域放大识别）'
-                : '移至检测框显示说明，移走消失；单击放大/恢复，拖动可框选远方增强区';
+            chipsHost.textContent=customFocusBox
+                ? '裁剪区域内暂无目标（框外目标已屏蔽；鼠标移至框上查看说明，左图可随时重框选）'
+                : (tracker.active
+                    ? '当前画面暂无目标（鼠标移至框上显示说明，按住拖动可框选裁剪区域单独放大识别）'
+                    : '移至检测框显示说明，移走消失；单击放大/恢复，拖动可框选裁剪区域');
             return;
         }
         chipsHost.innerHTML='';
         latestBoxes.forEach((item, idx)=>{
             const chip=document.createElement('span');
-            const shortText='#'+(idx+1)+' '+((item.track.confirmations||1)<2 ? '待确认' : item.track.label);
+            const confirmed=(item.track.confirmations||1)>=2 || item.track.score>=0.20 || Boolean(customFocusBox);
+            const shortText='#'+(idx+1)+' '+(!confirmed ? '待确认' : item.track.label);
             chip.textContent=shortText;
             const active=chipHoverIndex===idx;
             chip.style.cssText='padding:2px 8px;border-radius:999px;font-size:12px;cursor:pointer;background:'+(active?'#1e293b':'#0f172a')+
@@ -450,61 +514,68 @@ globalThis.installOpenVisionCamera = (root) => {
                 if(output.width!==video.videoWidth || output.height!==video.videoHeight) {
                     output.width=video.videoWidth;output.height=video.videoHeight;
                 }
-                const draw=output.getContext('2d');draw.drawImage(video,0,0,output.width,output.height);
+                const draw=output.getContext('2d');
+                draw.drawImage(video,0,0,output.width,output.height);
                 const activeZone=(dragState?.moved && dragState?.box) ? dragState.box : customFocusBox;
-                if(activeZone) {
-                    drawFocusRect(
-                        draw,
-                        activeZone[0]*output.width,
-                        activeZone[1]*output.height,
-                        (activeZone[2]-activeZone[0])*output.width,
-                        (activeZone[3]-activeZone[1])*output.height,
-                        '框选强度区 · '+boostLabel()
-                    );
+                const magLayout=activeZone ? computeMagnifierLayout(activeZone) : null;
+
+                if(activeZone && !magLayout) {
+                    const rx=activeZone[0]*output.width, ry=activeZone[1]*output.height;
+                    const rw=(activeZone[2]-activeZone[0])*output.width, rh=(activeZone[3]-activeZone[1])*output.height;
+                    drawOutsideSpotlightMask(draw, rx, ry, rw, rh, output.width, output.height);
+                    drawFocusRect(draw, rx, ry, rw, rh, '仅识别此裁剪区 · '+boostLabel());
                 }
+
                 const current=tracker.frames.at(-1);
                 latestBoxes=[];
                 if(current) {
                     tracker.tracks.forEach((track)=>{
+                        // Strictly exclude any track outside activeZone so outside boxes & chips never appear
+                        if(activeZone && !isInsideNormalizedBox(track.bbox, current.width, current.height, activeZone)) {
+                            return;
+                        }
                         const rect=track.bbox.map((v,i)=>v*(i%2 ? output.height/current.height : output.width/current.width));
                         const isViolation=track.state==='violation';
-                        const uncertain=track.state==='uncertain' || track.misses || (track.confirmations||1)<2;
+                        const confirmed=(track.confirmations||1)>=2 || track.score>=0.20 || Boolean(customFocusBox);
+                        const uncertain=track.state==='uncertain' || (!confirmed && !track.stationaryHold);
                         const color=isViolation ? '#ef4444' : uncertain ? '#f1b543' : '#24e3a4';
-                        latestBoxes.push({track, rect, color, uncertain, isViolation});
-                    });
-                    const hoverIdx=!dragState && (chipHoverIndex>=0 && chipHoverIndex<latestBoxes.length ? chipHoverIndex : hitTest(pointer))>=0
-                        ? (chipHoverIndex>=0 && chipHoverIndex<latestBoxes.length ? chipHoverIndex : hitTest(pointer)) : -1;
-
-                    latestBoxes.forEach((item, idx)=>{
-                        const [x1,y1,x2,y2]=item.rect;
-                        const bw=x2-x1, bh=y2-y1;
-                        const isActive=idx===hoverIdx;
-                        draw.save();
-                        if(isActive) {
-                            draw.strokeStyle='#ffffff';draw.lineWidth=4.5;
-                            draw.strokeRect(x1-1,y1-1,bw+2,bh+2);
+                        let displayRect=rect;
+                        if(magLayout) {
+                            const lx1=magLayout.px + (rect[0]-magLayout.cSx)*magLayout.ratioX;
+                            const ly1=magLayout.py + (rect[1]-magLayout.cSy)*magLayout.ratioY;
+                            const lx2=magLayout.px + (rect[2]-magLayout.cSx)*magLayout.ratioX;
+                            const ly2=magLayout.py + (rect[3]-magLayout.cSy)*magLayout.ratioY;
+                            displayRect=[
+                                Math.max(magLayout.px, lx1),
+                                Math.max(magLayout.py, ly1),
+                                Math.min(magLayout.px+magLayout.pw, lx2),
+                                Math.min(magLayout.py+magLayout.ph, ly2),
+                            ];
                         }
-                        draw.strokeStyle=item.color;
-                        draw.setLineDash(item.uncertain && !item.isViolation ? [6,4] : []);
-                        draw.lineWidth=(bw<72 || bh<64) ? 2 : 2.5;
-                        draw.strokeRect(x1,y1,bw,bh);
-                        draw.setLineDash([]);
-                        draw.restore();
+                        latestBoxes.push({track, rect, displayRect, color, uncertain, isViolation});
                     });
-                    if(activeZone) {
-                        drawFocusMagnifier(draw, activeZone, latestBoxes);
-                    }
-                    if(hoverIdx>=0 && hoverIdx<latestBoxes.length) {
-                        drawBubble(draw, latestBoxes[hoverIdx], hoverIdx);
-                    }
-                } else if(activeZone) {
-                    drawFocusMagnifier(draw, activeZone, []);
                 }
+
+                const hoverIdx=!dragState && (chipHoverIndex>=0 && chipHoverIndex<latestBoxes.length ? chipHoverIndex : hitTest(pointer))>=0
+                    ? (chipHoverIndex>=0 && chipHoverIndex<latestBoxes.length ? chipHoverIndex : hitTest(pointer)) : -1;
+
+                if(magLayout) {
+                    drawFocusMagnifier(draw, magLayout, latestBoxes, hoverIdx);
+                } else {
+                    latestBoxes.forEach((item, idx)=>{
+                        drawTrackedBox(draw, item.rect, item.color, item.uncertain && !item.isViolation, idx===hoverIdx);
+                    });
+                }
+
+                if(hoverIdx>=0 && hoverIdx<latestBoxes.length) {
+                    drawBubble(draw, latestBoxes[hoverIdx], hoverIdx);
+                }
+
                 updateChips(now);
                 paintCount++;
                 if(now-lastPaint>=1000) {
                     const label=document.getElementById('ov-track-status');
-                    if(label) label.textContent=(tracker.active ? '实时跟踪：'+tracker.tracks.length+' 个目标'+(customFocusBox?' · 框选增强中':'') : '预览中，识别已暂停')+
+                    if(label) label.textContent=(tracker.active ? '实时跟踪：'+tracker.tracks.length+' 个目标'+(customFocusBox?'（仅裁剪区）':'') : '预览中，识别已暂停')+
                         ' · 画面 '+Math.round(paintCount*1000/(now-lastPaint))+' 帧/秒';
                     lastPaint=now;paintCount=0;
                 }
