@@ -8,8 +8,8 @@ from types import SimpleNamespace
 import torch
 from PIL import Image
 
-from src.camera_construction import build_live_construction_boxes
-from src.camera_detector import CameraDetector, gate_small_candidates
+from src.camera_construction import _merge_focus_construction_boxes, build_live_construction_boxes
+from src.camera_detector import CameraDetector, gate_small_candidates, magnify_focus_crop
 from src.camera_workbench import (
     FAR_TRANSFER_LABEL,
     CameraSession,
@@ -212,13 +212,23 @@ class FarRangeUpgradeTests(unittest.TestCase):
         self.assertIn('安全帽：已佩戴', preview)
         self.assertIn('24×52 px', preview)
 
-    def test_studio_adaptive_web_stage_and_full_frame_focus_zone(self):
-        from src.camera_workbench import FOCUS_ZONES
+    def test_studio_adaptive_web_stage_and_focus_strength_ui(self):
+        from src.focus_enhancer import FOCUS_STRENGTH_CHOICES
         from src.recognition_api import RecognitionResult
         from src.site_profiles import DEFAULT_PROFILE
         from src.studio import Studio
+        import gradio as gr
 
-        self.assertEqual(FOCUS_ZONES['全画面远距增强（1:1 原画全幅）'], [0.0, 0.0, 1.0, 1.0])
+        self.assertEqual([v for _, v in FOCUS_STRENGTH_CHOICES], ['standard', 'sr_sahi', 'ultra_sr'])
+        with gr.Blocks() as cam_ui:
+            build_camera_workbench()
+        config_dump = json.dumps(cam_ui.config, ensure_ascii=False, default=str)
+        self.assertNotIn('远距关注区域', config_dump)
+        self.assertNotIn('ov-camera-device', config_dump)
+        self.assertNotIn('ov-blank-alert', config_dump)
+        self.assertIn('框选区域强度识别', config_dump)
+        self.assertIn('开启摄像头', config_dump)
+        self.assertIn('ov-pip-btn', config_dump)
 
         class StubAPI:
             def run(self, scene, image, query='', state=None, *args, **kwargs):
@@ -244,6 +254,171 @@ class FarRangeUpgradeTests(unittest.TestCase):
             self.assertIn('30×70 px', stage_result)
             self.assertNotIn('ovp-box"', stage_orig)
             studio.close()
+
+    def test_swin2sr_super_resolution_and_sahi_greedy_nmm(self):
+        from unittest.mock import patch
+        from src.focus_enhancer import Swin2SRUpscaler, calculate_ios, enhance_focus_crop, greedy_nmm, sahi_slice_regions
+
+        # 1) SAHI GreedyNMM (IOS) merges split slice fragments without swallowing distinct neighbors
+        split_boxes = [
+            {'label': 'person', 'bbox': [100.0, 100.0, 118.0, 145.0], 'score': 0.82},
+            {'label': 'person', 'bbox': [106.0, 112.0, 124.0, 152.0], 'score': 0.71},  # overlapping seam fragment (IOS > 0.5)
+            {'label': 'person', 'bbox': [148.0, 102.0, 168.0, 150.0], 'score': 0.79},  # separate nearby person
+        ]
+        self.assertGreater(calculate_ios(split_boxes[0]['bbox'], split_boxes[1]['bbox']), 0.5)
+        merged_nmm = greedy_nmm(split_boxes, match_threshold=0.5, match_metric='IOS')
+        self.assertEqual(len(merged_nmm), 2)
+        healed = next(b for b in merged_nmm if b['bbox'][0] < 130)
+        self.assertEqual(healed['bbox'], [100.0, 100.0, 124.0, 152.0])
+
+        slices = sahi_slice_regions(1152, 864, slice_size=384, overlap_ratio=0.35, max_slices=20)
+        self.assertGreater(len(slices), 4)
+        self.assertLessEqual(len(slices), 20)
+
+        # 2) Swin2SRUpscaler trims window_size=8 right/bottom padding for 0-pixel coordinate drift
+        upscaler = Swin2SRUpscaler()
+        upscaler.device = 'cpu'
+        upscaler.processor = lambda img, return_tensors='pt': SimpleNamespace(
+            size=img.size, to=lambda dev: {'w': img.width, 'h': img.height}
+        )
+        upscaler.model = lambda w, h: SimpleNamespace(
+            # Simulate Swin2SR padding odd (163, 105) -> (168, 112) * 2 = (336, 224)
+            reconstruction=torch.full((1, 3, ((h + 7) // 8) * 16, ((w + 7) // 8) * 16), 0.5)
+        )
+        sr_out = upscaler.upscale_2x(Image.new('RGB', (163, 105), (90, 100, 110)))
+        self.assertEqual(sr_out.size, (326, 210))
+
+        # 4x two-pass neural SR on tiny 100x80 distant box -> target 400x320
+        sr_ultra, cfg_u, used_sr = enhance_focus_crop(
+            Image.new('RGB', (100, 80), (70, 80, 90)), boost='ultra_sr', upscaler=upscaler
+        )
+        self.assertTrue(used_sr)
+        self.assertEqual(sr_ultra.size, (400, 320))
+        self.assertIn('4×超分+SAHI密切片', cfg_u['method_tag'])
+
+        # 3) Classical CLAHE + Unsharp fallback when SR is disabled/offline, plus CameraDetector projection
+        with patch.dict('os.environ', {'OPENVISION_DISABLE_SR': '1'}):
+            mag_std, _ = magnify_focus_crop(Image.new('RGB', (160, 120), (80, 90, 100)), 'standard')
+            self.assertEqual(mag_std.size, (320, 240))  # 2.0x
+
+            det = CameraDetector.__new__(CameraDetector)
+            det.image_size = 800
+            det.default_classes = ('person', 'cup')
+            det.use_fast = False
+            det._tile_cursor = 0
+            det._recent_subthreshold = []
+            det._recent_key = None
+
+            def stub_grounded(img, targets, conf, shortest_edge=None, longest_edge=1333):
+                if img.size == (1000, 500):
+                    return [{'label': 'person', 'bbox': [80.0, 120.0, 220.0, 460.0], 'score': 0.91}]
+                # 200x100 -> 800x400 at 4.0x ultra_sr, lowered conf
+                if img.size == (800, 400) and conf < 0.20:
+                    return [{'label': 'person', 'bbox': [400.0, 160.0, 480.0, 360.0], 'score': 0.18}]
+                return []
+
+            det._grounded_targets = stub_grounded
+            found = det.predict_targets(
+                Image.new('RGB', (1000, 500)), ['person'], conf=0.30, far_range=False,
+                focus_box=[0.60, 0.20, 0.80, 0.40],
+                focus_image=Image.new('RGB', (200, 100)),
+                focus_boost='ultra_sr',
+            )
+            self.assertEqual(len(found), 2)
+            near = next(d for d in found if d['bbox'][0] < 300)
+            distant = next(d for d in found if d['bbox'][0] > 600)
+            self.assertEqual(near['bbox'], [80.0, 120.0, 220.0, 460.0])
+            # Projected: ox=600 + [400..480]*(200/800)=[700..720], oy=100 + [160..360]*(100/400)=[140..190]
+            self.assertEqual([round(v, 1) for v in distant['bbox']], [700.0, 140.0, 720.0, 190.0])
+            self.assertIn('框选强度识别', distant.get('detail', ''))
+
+    def test_custom_focus_construction_merge_and_payload_validation(self):
+        import gradio as gr
+        import html
+
+        # 1) Uncertain full-frame distant worker is upgraded when super-resolved crop confirms PPE;
+        #    newly found ultra-far worker is appended with sequential numbering.
+        base_boxes = [
+            {
+                'bbox': [100.0, 120.0, 220.0, 440.0],
+                'label': '人员#1 · 穿戴齐全',
+                'detail': '安全帽：已佩戴 ｜ 反光背心：已佩戴',
+                'score': 0.93,
+                'state': 'compliant',
+            },
+            {
+                'bbox': [700.0, 150.0, 720.0, 200.0],
+                'label': '人员#2 · 像素过小待复核',
+                'detail': '安全帽：像素过小待复核 ｜ 反光背心：像素过小待复核',
+                'score': 0.72,
+                'state': 'uncertain',
+            },
+        ]
+        focus_boxes = [
+            {
+                'bbox': [200.0, 100.0, 240.0, 200.0],
+                'label': '人员#1 · 穿戴齐全',
+                'detail': '安全帽：已佩戴 ｜ 反光背心：已佩戴',
+                'score': 0.86,
+                'state': 'compliant',
+            },
+            {
+                'bbox': [440.0, 110.0, 470.0, 190.0],
+                'label': '人员#2 · 未戴安全帽',
+                'detail': '安全帽：未佩戴 ｜ 反光背心：已佩戴',
+                'score': 0.81,
+                'state': 'violation',
+            },
+        ]
+        merged, added = _merge_focus_construction_boxes(
+            base_boxes, focus_boxes, [0.60, 0.20, 0.90, 0.50], (1000, 500), (600, 300), 'Swin2SR超分+SAHI切片'
+        )
+        self.assertEqual(added, 1)
+        self.assertEqual(len(merged), 3)
+        self.assertEqual(merged[1]['label'], '人员#2 · 穿戴齐全')
+        self.assertEqual(merged[1]['state'], 'compliant')
+        self.assertIn('框选强度识别（Swin2SR超分+SAHI切片）', merged[1]['detail'])
+        self.assertEqual(merged[2]['label'], '人员#3 · 未戴安全帽')
+        self.assertEqual(merged[2]['bbox'], [820.0, 155.0, 835.0, 195.0])
+
+        # 2) Payload validation and received() integration (including 1280x720 HD frame without roi when focus_box set)
+        with self.assertRaises(ValueError):
+            unpack_camera_payload(json.dumps({
+                'epoch': 'e1', 'seq': 1, 'captured_ms': 10,
+                'focus_box': [0.5, 0.5, 0.51, 0.52], 'image': 'x',
+            }))
+        with self.assertRaises(ValueError):
+            unpack_camera_payload(json.dumps({
+                'epoch': 'e1', 'seq': 1, 'captured_ms': 10,
+                'focus_box': [0.5, 0.4, 0.7, 0.6], 'focus_boost': 'invalid', 'image': 'x',
+            }))
+
+        captured_kwargs = {}
+        def stub_predict(image, targets, conf, far_range=False, **kwargs):
+            captured_kwargs.update(kwargs)
+            return [{'label': 'person', 'bbox': [900, 260, 916, 302], 'score': 0.84, 'detail': '框选强度识别（Swin2SR超分+SAHI切片）'}]
+
+        with gr.Blocks():
+            callbacks = build_camera_workbench()
+        session = CameraSession()
+        session.detector = SimpleNamespace(supports_far_range=True, predict_targets=stub_predict)
+        session.configure('人')
+        packet = json.dumps({
+            'epoch': 'focus-sr-1',
+            'seq': 2,
+            'captured_ms': 2000,
+            'focus_box': [0.60, 0.30, 0.78, 0.52],
+            'focus_boost': 'sr_sahi',
+            'focus_image': _jpeg_data_url((230, 158)),
+            'image': _jpeg_data_url((1280, 720)),
+        })
+        out, msg = callbacks['received'](session, packet, 0.25, FAR_TRANSFER_LABEL)
+        decoded = json.loads(html.unescape(out.split('>', 1)[1].rsplit('<', 1)[0]))
+        self.assertEqual(captured_kwargs['focus_box'], [0.6, 0.3, 0.78, 0.52])
+        self.assertEqual(captured_kwargs['focus_boost'], 'sr_sahi')
+        self.assertEqual(captured_kwargs['focus_image'].size, (230, 158))
+        self.assertIn('全图+框选强度识别（Swin2SR超分+SAHI切片）', msg)
+        self.assertEqual(decoded['boxes'][0]['detail'], '框选强度识别（Swin2SR超分+SAHI切片）')
 
 
 if __name__ == '__main__':

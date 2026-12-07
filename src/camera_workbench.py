@@ -1,4 +1,4 @@
-"""Colab detection with browser-local motion tracking and far-range ROI/HD modes."""
+"""Colab & local camera workbench with browser-local tracking and Swin2SR+SAHI focus strength."""
 import base64
 import html
 import io
@@ -10,12 +10,9 @@ from pathlib import Path
 from PIL import ImageDraw
 from src.camera_vocabulary import camera_plan
 from src.execution_context import MODEL_LOCK
+from src.focus_enhancer import FOCUS_STRENGTH_CHOICES, VALID_FOCUS_BOOSTS, resolve_focus_config
 
 FAR_TRANSFER_LABEL = '远距离（1600）'
-FOCUS_ZONES = {
-    '全画面远距增强（1:1 原画全幅）': [0.0, 0.0, 1.0, 1.0],
-    '标准全画面': None,
-}
 
 
 def _min_box_summary(boxes):
@@ -52,14 +49,19 @@ class CameraSession:
     def close(self):
         self.configure('', False)
 
-    def process(self, image, threshold=.25, details=False, far_range=False):
-        result = self._process(image, threshold, far_range=far_range)
+    def process(self, image, threshold=.25, details=False, far_range=False,
+                focus_box=None, focus_image=None, focus_boost='sr_sahi'):
+        result = self._process(
+            image, threshold, far_range=far_range,
+            focus_box=focus_box, focus_image=focus_image, focus_boost=focus_boost,
+        )
         return result if details else result[:2]
 
-    def _process(self, image, threshold, far_range=False):
+    def _process(self, image, threshold, far_range=False,
+                 focus_box=None, focus_image=None, focus_boost='sr_sahi'):
         if image is None:
             return None, '请先开启摄像头。', []
-        max_dim = (1920, 1080) if far_range else (960, 720)
+        max_dim = (1920, 1080) if (far_range or focus_box is not None) else (960, 720)
         frame = image.convert('RGB').copy()
         frame.thumbnail(max_dim)
         with self.guard:
@@ -73,12 +75,18 @@ class CameraSession:
             boxes = None
             try:
                 from src.camera_construction import inspect_frame
-                outcome = inspect_frame(frame, float(threshold), far_range, True)
+                if focus_box is not None:
+                    outcome = inspect_frame(
+                        frame, float(threshold), far_range, True,
+                        focus_box=focus_box, focus_image=focus_image, focus_boost=focus_boost,
+                    )
+                else:
+                    outcome = inspect_frame(frame, float(threshold), far_range, True)
                 if isinstance(outcome, tuple) and len(outcome) >= 3:
                     frame, message, boxes = outcome[0], outcome[1], outcome[2]
                 else:
                     frame, message = outcome[0], outcome[1]
-                tag = '工地远距级联检查' if far_range else '工地检查'
+                tag = '工地全图+框选超分检查' if focus_box else ('工地远距级联检查' if far_range else '工地检查')
                 message = f'{tag}（处理 {time.monotonic()-started:.2f} 秒{_min_box_summary(boxes)}；未检出不代表安全）\n' + message
             except Exception as error:
                 message = '工地检查未完成：' + str(error)
@@ -91,14 +99,20 @@ class CameraSession:
             plan = camera_plan(query)
             if not plan.targets or plan.action != 'detect' or plan.attributes or plan.position or plan.relation or plan.relations:
                 raise ValueError('摄像头模式请输入物体类别，例如杯子、手机、人；暂不支持属性和关系条件。')
-            # Busy models cause a skipped frame, never a growing video backlog.
             if not MODEL_LOCK.acquire(blocking=False):
                 return None, '模型忙，跳过当前帧。', []
             try:
                 if self.detector is None:
                     from src.camera_detector import get_camera_detector
                     self.detector = get_camera_detector()
-                if far_range and getattr(self.detector, 'supports_far_range', False):
+                if focus_box is not None and getattr(self.detector, 'supports_far_range', False):
+                    cfg = resolve_focus_config(focus_boost)
+                    found = self.detector.predict_targets(
+                        frame, plan.targets, conf=float(threshold), far_range=far_range,
+                        focus_box=focus_box, focus_image=focus_image, focus_boost=focus_boost,
+                    )
+                    engine = f"全图+框选强度识别（{cfg['method_tag']}）"
+                elif far_range and getattr(self.detector, 'supports_far_range', False):
                     found = self.detector.predict_targets(frame, plan.targets, conf=float(threshold), far_range=True)
                     engine = '开放词汇远距分块联合检测'
                 else:
@@ -120,7 +134,7 @@ class CameraSession:
             found = []
         with self.guard:
             if version != self.version:
-                return None, None, None  # A stopped/retargeted inference must not paint stale boxes.
+                return None, None, None
         return frame, message, found
 
 
@@ -135,21 +149,21 @@ def decode_camera_frame(data, max_size=(960, 720), max_bytes=2000000):
         return image.convert('RGB').copy()
 
 
-def _validate_roi(roi):
+def _validate_roi(roi, min_span=0.1):
     if roi is None:
         return None
     if (not isinstance(roi, list) or len(roi) != 4
             or not all(type(v) in (int, float) and math.isfinite(v) for v in roi)):
         raise ValueError('关注区域坐标无效')
     x1, y1, x2, y2 = (float(v) for v in roi)
-    if not (0.0 <= x1 < x2 <= 1.0 and 0.0 <= y1 < y2 <= 1.0) or (x2 - x1) < 0.1 or (y2 - y1) < 0.1:
+    if not (0.0 <= x1 < x2 <= 1.0 and 0.0 <= y1 < y2 <= 1.0) or (x2 - x1) < min_span or (y2 - y1) < min_span:
         raise ValueError('关注区域范围无效')
     return [round(x1, 4), round(y1, 4), round(x2, 4), round(y2, 4)]
 
 
 def unpack_camera_payload(data, max_bytes=2100000):
-    """Validate frame time and request identity before decoding its image."""
-    if not isinstance(data, str) or len(data) > max_bytes:
+    """Validate frame time, request identity, and optional user deep-focus box."""
+    if not isinstance(data, str) or not len(data) <= max_bytes:
         raise ValueError('摄像头数据过大或格式无效')
     packet = json.loads(data)
     captured = packet.get('captured_ms') if isinstance(packet, dict) else None
@@ -159,7 +173,14 @@ def unpack_camera_payload(data, max_bytes=2100000):
     if not isinstance(epoch, str) or not 1 <= len(epoch) <= 80 or type(seq) is not int or not 0 <= seq <= 1e15:
         raise ValueError('摄像头请求序号无效')
     if 'roi' in packet:
-        packet['roi'] = _validate_roi(packet.get('roi'))
+        packet['roi'] = _validate_roi(packet.get('roi'), min_span=0.1)
+    if 'focus_box' in packet and packet.get('focus_box') is not None:
+        packet['focus_box'] = _validate_roi(packet.get('focus_box'), min_span=0.03)
+    if 'focus_boost' in packet and packet.get('focus_boost') is not None:
+        boost = str(packet.get('focus_boost'))
+        if boost not in VALID_FOCUS_BOOSTS:
+            raise ValueError('框选识别强度参数无效')
+        packet['focus_boost'] = boost
     return packet
 
 
@@ -169,20 +190,20 @@ def build_camera_workbench():
                                for name in ('camera_tracking.js', 'camera_browser.js'))
     start_js = """(state,q,mode)=>{
         const root=document.getElementById('ov-camera-v4');
-        root.dataset.epoch=crypto.randomUUID();root.dataset.active='true';root._ov?.sync();
+        if(root){root.dataset.epoch=crypto.randomUUID();root.dataset.active='true';root._ov?.sync();}
         const canvas=document.getElementById('ov-live-result');if(canvas)canvas.style.display='block';
         const still=document.getElementById('ov-still-result');if(still){still.style.display='none';still.removeAttribute('src');}
         return [state,q,mode];
     }"""
     stop_js = """(...args)=>{
         const root=document.getElementById('ov-camera-v4');
-        root.dataset.active='false';root.dataset.epoch=crypto.randomUUID();root._ov?.sync();
+        if(root){root.dataset.active='false';root.dataset.epoch=crypto.randomUUID();root._ov?.sync();}
         const still=document.getElementById('ov-still-result');if(still){still.style.display='none';still.removeAttribute('src');}
         const canvas=document.getElementById('ov-live-result');if(canvas)canvas.style.display='block';
         return args;
     }"""
     with gr.Tab('摄像头识别'):
-        gr.Markdown('先开启摄像头，再开始识别。黄色虚线表示待复核；远处目标可调整下方画质或关注区。')
+        gr.Markdown('先开启摄像头，再开始识别。遇到远方微小目标时，**直接在左或右画面按住鼠标拖动框选区域**，系统将在保持全画面识别的同时对该区域执行超分放大与细粒度切片识别，并在右侧角落同步放大显示。')
         state = gr.State(CameraSession, time_to_live=3600, delete_callback=lambda c: c.close())
         with gr.Row():
             mode = gr.Radio(['通用识别', '工地检查'], value='通用识别', label='识别用途', scale=1, min_width=240)
@@ -194,25 +215,31 @@ def build_camera_workbench():
             close = gr.Button('关闭摄像头', variant='stop', min_width=130)
         with gr.Row(elem_id='camera-views'):
             gr.HTML(
-                '<section id="ov-camera-v4" data-roi="0,0,1,1" style="margin:0;padding:0">'
+                '<section id="ov-camera-v4" data-boost="sr_sahi" style="margin:0;padding:0">'
                 '<div style="box-sizing:border-box;height:48px;margin:0 0 8px 0;padding:0;display:flex;flex-direction:column;justify-content:center">'
                 '<p class="camera-status" role="status" style="margin:0!important;padding:0!important;line-height:1.4;font-size:13px;color:#33465a">摄像头未开启</p>'
                 '</div>'
+                '<div id="ov-preview-stage" style="position:relative;width:100%;height:380px;margin:0;padding:0">'
                 '<video autoplay playsinline muted style="box-sizing:border-box;display:block;width:100%;height:380px;margin:0;object-fit:contain;background:#14202c;border-radius:12px"></video>'
-                '<div style="box-sizing:border-box;min-height:26px;margin:8px 0 0 0;font-size:12.5px;color:#64748b">本机实时取景</div>'
+                '<canvas id="ov-zone-overlay" style="position:absolute;inset:0;width:100%;height:380px;border-radius:12px;cursor:crosshair"></canvas>'
+                '</div>'
+                '<div id="ov-zone-hint" style="box-sizing:border-box;min-height:26px;margin:8px 0 0 0;font-size:12.5px;color:#64748b">按住鼠标拖动可框出远方重点区域（放大小像素目标；双击左图可清除）</div>'
                 '</section>'
             )
             gr.HTML(
                 '<section style="margin:0;padding:0">'
-                '<div style="box-sizing:border-box;height:48px;margin:0 0 8px 0;padding:0;display:flex;flex-direction:column;justify-content:center">'
+                '<div style="box-sizing:border-box;height:48px;margin:0 0 8px 0;padding:0;display:flex;align-items:center;justify-content:space-between;gap:8px">'
+                '<div style="min-width:0;display:flex;flex-direction:column;justify-content:center">'
                 '<p id="ov-result-rate" style="margin:0!important;padding:0!important;line-height:1.4;font-size:13px;color:#33465a">检测更新：等待画面</p>'
                 '<p id="ov-track-status" style="margin:0!important;padding:0!important;line-height:1.4;font-size:13px;color:#33465a">实时跟踪：等待摄像头</p>'
+                '</div>'
+                '<button id="ov-pip-btn" type="button" style="display:none;height:28px;padding:2px 10px;font-size:12px;border:1px solid #0891b2;border-radius:999px;background:#ecfeff;color:#0e7490;cursor:pointer;flex:none">收起放大窗</button>'
                 '</div>'
                 '<div id="ov-canvas-shell" style="margin:0;padding:0">'
                 '<canvas id="ov-live-result" style="box-sizing:border-box;display:block;width:100%;height:380px;margin:0;object-fit:contain;background:#14202c;border-radius:12px"></canvas>'
                 '</div>'
                 '<img id="ov-still-result" alt="工地单帧复核" style="box-sizing:border-box;display:none;width:100%;height:380px;margin:0;object-fit:contain;background:#14202c;border-radius:12px">'
-                '<div id="ov-target-chips" style="box-sizing:border-box;display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 0 0;min-height:26px;font-size:12.5px;color:#64748b">鼠标移至检测框显示浮动说明，移走消失；单击画面可放大/恢复</div>'
+                '<div id="ov-target-chips" style="box-sizing:border-box;display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 0 0;min-height:26px;font-size:12.5px;color:#64748b">移至检测框显示说明，移走消失；单击放大/恢复，拖动可框选远方增强区</div>'
                 '</section>'
             )
         result = gr.HTML(label='当前识别画面', elem_id='ov-camera-packet')
@@ -226,7 +253,7 @@ def build_camera_workbench():
             if(packet){
                 const data=JSON.parse(packet.textContent);
                 if(data.still){
-                    if(root.dataset.active==='true' && data.epoch===root.dataset.epoch){
+                    if(root?.dataset.active==='true' && data.epoch===root.dataset.epoch){
                         root._ov?.clear();
                         document.getElementById('ov-live-result').style.display='none';
                         const still=document.getElementById('ov-still-result');still.src=data.still;still.style.display='block';
@@ -255,22 +282,41 @@ def build_camera_workbench():
             return [];
         }""")
         payload = gr.Textbox(visible=False)
-        threshold = gr.Slider(.1, .9, value=.25, step=.05, label='检测阈值')
+        threshold = gr.Slider(.1, .9, value=.25, step=.05, label='基础检测阈值（全画面）')
         with gr.Row():
-            transfer = gr.Radio([FAR_TRANSFER_LABEL, '高清（960）', '清晰（640）', '流畅（480）'], value='高清（960）', label='传输画面大小', info='10–20 米目标优先选“远距离（1600）”；网络慢可选 640 或 480。上限取决于本机摄像头实际分辨率。')
-            focus_zone = gr.Radio(list(FOCUS_ZONES), value='全画面远距增强（1:1 原画全幅）', label='远距关注区域', info='覆盖整幅摄像头画面并按原始像素（最高 1920×1080）执行全图远距分块与上下文复核。')
+            transfer = gr.Radio(
+                [FAR_TRANSFER_LABEL, '高清（960）', '清晰（640）', '流畅（480）'],
+                value='高清（960）',
+                label='传输画面大小',
+                info='常规实时使用推荐“高清（960）”以保证低延迟；全屏超远距可选“远距离（1600）”。',
+                scale=2,
+            )
+            focus_strength = gr.Radio(
+                FOCUS_STRENGTH_CHOICES,
+                value='sr_sahi',
+                label='框选区域强度识别（拖框后生效）',
+                info='在左/右画面按住鼠标拖动框选远方区域后，对该局部区域执行超分放大 + SAHI 重叠切片融合识别；框外全画面保持正常识别。',
+                scale=3,
+            )
+        with gr.Row():
+            clear_focus = gr.Button('清除框选区域（恢复仅全画面识别）', size='sm')
         timer = gr.Timer(.1, active=False)
+
         def configure(c, q, selected_mode='通用识别'):
             c.configure(q, mode=selected_mode)
             return None, '目标已更新，等待摄像头画面。' if c.enabled else '请输入目标。', gr.Timer(active=c.enabled)
+
         start.click(configure, [state, query, mode], [result, status, timer], queue=False, js=start_js)
         query.submit(configure, [state, query, mode], [result, status, timer], queue=False, js=start_js)
+
         def suspend(c, message):
             c.close()
             return None, message, gr.Timer(active=False)
+
         query.input(lambda c: suspend(c, '目标已修改，请点击开始或按回车。'), state, [result, status, timer], queue=False, js=stop_js)
         pause.click(lambda c: suspend(c, '已暂停识别和帧上传，镜头预览保留。'), state, [result, status, timer], queue=False, js=stop_js)
         mode.change(lambda c, m: (*suspend(c, '用途已切换，请点击开始。'), gr.update(visible=m == '通用识别')), [state, mode], [result, status, timer, query], queue=False, js=stop_js)
+
         def received(c, data, confidence, transfer_mode='高清（960）'):
             with c.guard:
                 if not c.enabled:
@@ -281,16 +327,27 @@ def build_camera_workbench():
             far_range = transfer_mode == FAR_TRANSFER_LABEL
             max_frame_bytes = 4500000 if far_range else 2000000
             max_size = (1920, 1080) if far_range else (960, 720)
+            focus_box = None
+            focus_image = None
+            focus_boost = 'sr_sahi'
             try:
-                packet = unpack_camera_payload(data, max_bytes=max_frame_bytes + 120000)
-                if packet.get('roi'):
-                    far_range = True
+                packet = unpack_camera_payload(data, max_bytes=6000000)
+                if packet.get('roi') or packet.get('focus_box'):
                     max_size = (1920, 1080)
                     max_frame_bytes = 4500000
+                if packet.get('roi'):
+                    far_range = True
                 frame = decode_camera_frame(packet.get('image'), max_size=max_size, max_bytes=max_frame_bytes)
+                focus_box = packet.get('focus_box')
+                focus_boost = packet.get('focus_boost') or 'sr_sahi'
+                if focus_box and packet.get('focus_image'):
+                    focus_image = decode_camera_frame(packet['focus_image'], max_size=(1920, 1080), max_bytes=2500000)
             except Exception as error:
                 return None, '画面接收失败：' + str(error)
-            pic, message, boxes = c.process(frame, confidence, details=True, far_range=far_range)
+            pic, message, boxes = c.process(
+                frame, confidence, details=True, far_range=far_range,
+                focus_box=focus_box, focus_image=focus_image, focus_boost=focus_boost,
+            )
             if message is None:
                 return gr.skip(), gr.skip()
             if pic is None:
@@ -304,8 +361,7 @@ def build_camera_workbench():
                 pic.save(buffer, format='JPEG', quality=82)
                 response['still'] = 'data:image/jpeg;base64,' + base64.b64encode(buffer.getvalue()).decode('ascii')
             return '<div data-ov-detection hidden>' + html.escape(json.dumps(response, ensure_ascii=False)) + '</div>', message
-        # Single-flight in the browser; direct requests avoid a queue/SSE round trip
-        # for each frame. MODEL_LOCK still protects the shared models server-side.
+
         timer.tick(received, [state, payload, threshold, transfer], [result, status], queue=False,
                    trigger_mode='once', show_progress='hidden',
                    js="""(state, unused, confidence, transfer) => {
@@ -353,12 +409,15 @@ def build_camera_workbench():
                         root.querySelector('.camera-status').textContent='摄像头已关闭';
                         return [state];
                     }""")
-        focus_zone.change(fn=None, inputs=focus_zone, outputs=[], queue=False, js="""(zone) => {
+        focus_strength.change(fn=None, inputs=focus_strength, outputs=[], queue=False, js="""(boost) => {
             const root=document.getElementById('ov-camera-v4');
-            if(!root) return [];
-            root.dataset.roi=zone==='全画面远距增强（1:1 原画全幅）' ? '0,0,1,1' : '';
-            root._ov?.clear();
+            if(root) { root.dataset.boost=boost||'sr_sahi'; root._ov?.drawZoneOverlay?.(); }
             return [];
         }""")
-        gr.Markdown('右侧为实时画面与运动跟踪框，检测更新率与画面帧率分别显示。受广角镜头物理像素限制，超远小目标将提示“像素过小·待复核”，不会误报未戴或假判合规。')
+        clear_focus.click(fn=None, inputs=[], outputs=[], queue=False, js="""() => {
+            const root=document.getElementById('ov-camera-v4');
+            root?._ov?.clearFocusBox?.();
+            return [];
+        }""")
+        gr.Markdown('右侧为实时画面、运动跟踪框与画中画框选放大视窗。鼠标每次框选新区域都会实时刷新角落放大窗并对该区域执行强度识别。')
     return {'configure': configure, 'received': received, 'suspend': suspend}

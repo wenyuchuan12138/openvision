@@ -60,6 +60,11 @@ def release_gpu_models():
     ppe_detector = None
     for cached in (get_vlm, get_detector, get_yolo_detector, get_pose_detector):
         cached.cache_clear()
+    try:
+        from src.focus_enhancer import release_focus_enhancer
+        release_focus_enhancer()
+    except Exception:
+        pass
     gc.collect()
     try:
         import torch
