@@ -162,13 +162,13 @@ class SupervisionVideoAnnotator:
         self.box_annotator = sv.BoxAnnotator(
             color=SUPERVISION_PALETTE,
             thickness=2,
-            color_lookup=sv.ColorLookup.INDEX,
+            color_lookup=sv.ColorLookup.CLASS,
         )
         self.corner_annotator = sv.BoxCornerAnnotator(
             color=SUPERVISION_PALETTE,
             thickness=3,
             corner_length=14,
-            color_lookup=sv.ColorLookup.INDEX,
+            color_lookup=sv.ColorLookup.CLASS,
         )
         self.trace_annotator = sv.TraceAnnotator(
             color=SUPERVISION_PALETTE,
@@ -176,12 +176,14 @@ class SupervisionVideoAnnotator:
             trace_length=max(6, int(trace_length)),
             thickness=2,
             smooth=True,
-            color_lookup=sv.ColorLookup.INDEX,
+            color_lookup=sv.ColorLookup.CLASS,
         )
         self.previous_trace_boxes = {}
+        self.cjk_font = resolve_cjk_font_path()
+        self.rich_labels = {}
         self.label_annotator = sv.LabelAnnotator(
             color=SUPERVISION_PALETTE,
-            color_lookup=sv.ColorLookup.INDEX,
+            color_lookup=sv.ColorLookup.CLASS,
             text_color=sv.Color.WHITE,
             text_scale=0.48,
             text_thickness=1,
@@ -201,7 +203,7 @@ class SupervisionVideoAnnotator:
             trace_length=24,
             thickness=2,
             smooth=True,
-            color_lookup=sv.ColorLookup.INDEX,
+            color_lookup=sv.ColorLookup.CLASS,
         ).trace
 
     def annotate_pil(self, pil_image, items, show_traces=True):
@@ -217,10 +219,6 @@ class SupervisionVideoAnnotator:
                 self.reset()
             return canvas
 
-        # Order deterministically by status index so INDEX color lookup maps 1:1 to palette!
-        # Wait: sv.ColorLookup.INDEX uses the detection's row index (0..N-1) modulo palette length!
-        # Using sv.ColorLookup.CLASS with class_id = STATUS_INDEX[status] maps EVERY box directly to
-        # its exact semantic status color (0=Emerald, 1=Amber, 2=Red, 3=Cyan) regardless of box count!
         xyxy = np.asarray([it["bbox"] for it in items], dtype=np.float32).reshape(-1, 4)
         conf = np.asarray([float(it.get("score", 0.9)) for it in items], dtype=np.float32)
         cls_ids = np.asarray(
@@ -232,36 +230,6 @@ class SupervisionVideoAnnotator:
             dtype=int,
         )
         dets = sv.Detections(xyxy=xyxy, confidence=conf, class_id=cls_ids, tracker_id=trk_ids)
-
-        box_ann = sv.BoxAnnotator(color=SUPERVISION_PALETTE, thickness=2, color_lookup=sv.ColorLookup.CLASS)
-        corner_ann = sv.BoxCornerAnnotator(
-            color=SUPERVISION_PALETTE, thickness=3, corner_length=14, color_lookup=sv.ColorLookup.CLASS
-        )
-        self.trace_annotator.color_lookup = sv.ColorLookup.CLASS
-        cjk_font = resolve_cjk_font_path()
-        has_cjk = cjk_font is not None
-        if hasattr(sv, "RichLabelAnnotator") and has_cjk:
-            label_ann = sv.RichLabelAnnotator(
-                color=SUPERVISION_PALETTE,
-                color_lookup=sv.ColorLookup.CLASS,
-                text_color=sv.Color.WHITE,
-                font_path=cjk_font,
-                font_size=max(13, min(18, frame_bgr.shape[1] // 72)),
-                text_padding=6,
-                border_radius=5,
-                smart_position=True,
-            )
-        else:
-            label_ann = sv.LabelAnnotator(
-                color=SUPERVISION_PALETTE,
-                color_lookup=sv.ColorLookup.CLASS,
-                text_color=sv.Color.WHITE,
-                text_scale=0.48,
-                text_thickness=1,
-                text_padding=6,
-                border_radius=4,
-                smart_position=True,
-            )
 
         if show_traces:
             current = dict(zip(trk_ids.tolist(), xyxy))
@@ -283,8 +251,8 @@ class SupervisionVideoAnnotator:
                 canvas = self.trace_annotator.annotate(scene=canvas, detections=dets)
             except Exception:
                 pass
-        canvas = box_ann.annotate(scene=canvas, detections=dets)
-        canvas = corner_ann.annotate(scene=canvas, detections=dets)
+        canvas = self.box_annotator.annotate(scene=canvas, detections=dets)
+        canvas = self.corner_annotator.annotate(scene=canvas, detections=dets)
 
         # Hide bulky text labels on tiny distant boxes (<56x48 px) so small targets are never covered
         large_indices = [
@@ -294,6 +262,22 @@ class SupervisionVideoAnnotator:
         ]
         if large_indices:
             sub_dets = dets[large_indices]
+            label_ann = self.label_annotator
+            if self.cjk_font and hasattr(sv, "RichLabelAnnotator"):
+                size = max(13, min(18, frame_bgr.shape[1] // 72))
+                if size not in self.rich_labels:
+                    self.rich_labels[size] = sv.RichLabelAnnotator(
+                        color=SUPERVISION_PALETTE,
+                        color_lookup=sv.ColorLookup.CLASS,
+                        text_color=sv.Color.WHITE,
+                        font_path=self.cjk_font,
+                        font_size=size,
+                        text_padding=6,
+                        border_radius=5,
+                        smart_position=True,
+                    )
+                label_ann = self.rich_labels[size]
+            has_cjk = label_ann is not self.label_annotator
             labels = [sanitize_label_for_font(items[i]["display_label"], has_cjk) for i in large_indices]
             canvas = label_ann.annotate(scene=canvas, detections=sub_dets, labels=labels)
         return canvas
