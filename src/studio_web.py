@@ -175,7 +175,8 @@ def build_studio():
                         with gr.Accordion('视频采样', open=False):
                             fps = gr.Slider(1,10,value=5,step=1,label='目标检测 / 秒')
                             efps = gr.Slider(.2,2,value=1,step=.2,label='复核留图 / 秒（工地含穿戴检查）')
-                            seconds = gr.Slider(1,300,value=120,step=1,label='最长分析秒数')
+                            seconds = gr.Slider(1,300,value=120,step=1,label='视频处理时长上限（秒）',
+                                                info='从开头处理，标注视频仅包含已处理的时段。')
                         with gr.Row():
                             save_profile = gr.Button('保存配置')
                             reset = gr.Button('恢复默认')
@@ -184,7 +185,7 @@ def build_studio():
                             import_profile = gr.Button('导入配置')
                             profile_download = gr.File(label='配置下载')
                     with gr.Tab('历史与备份', id='history'):
-                        gr.Markdown('### 已保存的项目\n图片和视频统一管理。Colab 重启前请下载备份；视频项目包含关键帧，不包含原视频。')
+                        gr.Markdown('### 已保存的项目\nColab 重启前请下载项目备份。标注成片可从识别结果的播放器单独下载。')
                         history = gr.Dropdown([],label='选择历史记录')
                         with gr.Row():
                             refresh_history = gr.Button('刷新历史')
