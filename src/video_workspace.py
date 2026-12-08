@@ -334,7 +334,13 @@ class VideoWorkspace:
         objects = tracker.update(candidates, step, timestamp, motion_boxes=motion_boxes)
         sv_items = []
         for item in objects:
+            observations = tracker.tracks[item['track_id']]['observations']
             item['track_id'] = f'{epoch}:{item["track_id"]}'
+            # Weak single observations remain available for review. Wait for
+            # another detection before drawing them throughout the video.
+            score = item.get('score')
+            if observations == 1 and score is not None and score < min(.9, profile['threshold'] + .08):
+                continue
             st = 'unknown' if item.get('verification', {}).get('status') == 'unknown' else 'satisfied'
             sv_items.append({
                 'bbox': item['bbox'],
