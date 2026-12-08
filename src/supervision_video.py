@@ -43,7 +43,16 @@ def propagate_boxes(previous, current, items):
         good &= np.linalg.norm((points - returned).reshape(-1, 2), axis=1) < 1.5
         if np.count_nonzero(good) < max(3, len(points) // 2):
             continue
-        dx, dy = np.median((followed - points).reshape(-1, 2)[good], axis=0)
+        motion = (followed - points).reshape(-1, 2)[good]
+        # Round-trip flow can succeed on an occluder too. Require agreement
+        # before extending a track or using its location at the next detection.
+        tolerance = float(np.clip(.05 * min(x2-x1, y2-y1), 1.5, 5.0))
+        distance = np.linalg.norm(motion[:, None] - motion[None, :], axis=2)
+        support = distance <= tolerance
+        inliers = support[np.argmax(support.sum(axis=1))]
+        if np.count_nonzero(inliers) < max(3, .6 * len(motion)):
+            continue
+        dx, dy = np.median(motion[inliers], axis=0)
         moved = np.clip(box + [dx, dy, dx, dy], 0, [width, height, width, height])
         if moved[2] > moved[0] and moved[3] > moved[1]:
             updated.append({**item, 'bbox': moved.tolist()})

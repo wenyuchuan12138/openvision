@@ -9,6 +9,21 @@ def detection(box, label='person', score=.8):
 
 
 class DuplicateBoxTests(unittest.TestCase):
+    def test_ambiguous_motion_does_not_move_box_between_groups(self):
+        from unittest.mock import patch
+        import numpy as np
+        from src.supervision_video import propagate_boxes
+        frame = np.zeros((90, 90), dtype=np.uint8)
+        points = np.float32([[[15, 15]], [[17, 15]], [[19, 15]],
+                             [[15, 22]], [[17, 22]], [[19, 22]]])
+        followed = points.copy()
+        followed[:3, :, 0] += 15
+        found = np.ones((6, 1), dtype=np.uint8)
+        with patch('cv2.goodFeaturesToTrack', return_value=points.copy()), \
+             patch('cv2.calcOpticalFlowPyrLK', side_effect=[
+                 (followed, found, None), (points, found, None)]):
+            self.assertEqual(propagate_boxes(frame, frame, [detection([0, 0, 50, 50])]), [])
+
     def test_motion_prediction_keeps_identity_without_previous_box_overlap(self):
         from src.video_analysis import Tracker
         tracker = Tracker(smooth=False)
