@@ -131,8 +131,9 @@ class VideoWorkspace:
                 raise ValueError('无法读取视频或画面超过 2500 万像素。')
             settings = r['settings']
             general = r.get('scene') == 'general'
-            stride = max(1, round(fps/settings['tracking_fps']))
-            actual_fps = fps/stride
+            actual_fps = min(fps, settings['tracking_fps'])
+            detection_period = fps / actual_fps
+            evidence_period = 1 / min(actual_fps, settings['evidence_fps'])
             preview_fps = fps
             r['duration_seconds'] = count/fps
             r['actual_tracking_fps'] = actual_fps
@@ -205,7 +206,7 @@ class VideoWorkspace:
                     epoch += 1
                     r['scene_changes'] += 1
                 previous = small
-                if index < next_detection:
+                if index + .5 < next_detection:
                     latest_sv_items = propagate_boxes(previous_gray, gray, latest_sv_items)
                     previous_gray = gray
                     write_preview(work_bgr, latest_sv_items)
@@ -213,10 +214,10 @@ class VideoWorkspace:
                         r['processed_seconds'] = timestamp
                         r['progress'] = (index+1)/limit
                     continue
-                next_detection = index + stride
-                is_evidence_step = timestamp + 1e-6 >= next_check
+                next_detection += detection_period
+                is_evidence_step = timestamp + .5 / fps + 1e-6 >= next_check
                 if is_evidence_step:
-                    next_check = timestamp + 1/settings['evidence_fps']
+                    next_check += evidence_period
                 if general:
                     motion_boxes = {
                         int(item['track_id'].split(':')[1]): item['bbox']

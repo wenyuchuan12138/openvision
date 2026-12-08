@@ -15,8 +15,8 @@ from src.video_tracking import PersonTracker, TemporalEvidence, associate
 from src.video_workspace import VideoWorkspace
 
 
-def video(path, count=40):
-    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*'MJPG'), 10, (160, 120))
+def video(path, count=40, fps=10):
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*'MJPG'), fps, (160, 120))
     if not writer.isOpened():
         raise RuntimeError('test video codec unavailable')
     for i in range(count):
@@ -46,6 +46,26 @@ class FakeTracker:
 
 
 class VideoTests(unittest.TestCase):
+    def test_fractional_video_sampling_keeps_detection_and_review_in_sync(self):
+        class GeneralAPI:
+            def run(self, scene, path, **kwargs):
+                return RecognitionResult(Image.open(path).convert('RGB'), 'person', {'objects': [
+                    dict(label='person', bbox=[20, 10, 70, 110], score=.9)]}, scene=scene)
+
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / '25fps.avi'
+            video(path, count=50, fps=25)
+            workspace = VideoWorkspace(Path(root) / 'store', api=GeneralAPI())
+            try:
+                workspace.start(path, scene='general', query='person', tracking_fps=2, evidence_fps=2)
+                workspace.worker.join(20)
+                record = workspace.snapshot()
+                self.assertEqual(record['status'], 'success', record['error'])
+                self.assertEqual(record['tracking_calls'], 4)
+                self.assertEqual([f['time'] for f in record['frames']], [0, .48, 1, 1.48])
+            finally:
+                workspace.close()
+
     def test_hard_cut_starts_detection_on_the_new_shot(self):
         colors = []
 
