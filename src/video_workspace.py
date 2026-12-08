@@ -170,6 +170,7 @@ class VideoWorkspace:
             latest_sv_items = []
             previous_gray = None
             epoch, previous, next_check = 1, None, 0.
+            next_detection = 0
             stored_bytes = 0
             if self.api is None:
                 from src.recognition_api import RecognitionAPI
@@ -200,10 +201,11 @@ class VideoWorkspace:
                     tracker = Tracker(threshold=.25, max_gap=4, smooth=False) if general else self.tracker_factory(actual_fps)
                     sv_annotator.reset()
                     latest_sv_items = []
+                    next_detection = index
                     epoch += 1
                     r['scene_changes'] += 1
                 previous = small
-                if index % stride:
+                if index < next_detection:
                     latest_sv_items = propagate_boxes(previous_gray, gray, latest_sv_items)
                     previous_gray = gray
                     write_preview(work_bgr, latest_sv_items)
@@ -211,6 +213,7 @@ class VideoWorkspace:
                         r['processed_seconds'] = timestamp
                         r['progress'] = (index+1)/limit
                     continue
+                next_detection = index + stride
                 is_evidence_step = timestamp + 1e-6 >= next_check
                 if is_evidence_step:
                     next_check = timestamp + 1/settings['evidence_fps']
@@ -221,7 +224,7 @@ class VideoWorkspace:
                     }
                     previous_gray = gray
                     delta_bytes, latest_sv_items = self._general_frame(
-                        image, jobdir, tracker, index//stride, timestamp, epoch, sv_annotator,
+                        image, jobdir, tracker, calls, timestamp, epoch, sv_annotator,
                         motion_boxes=motion_boxes, save_evidence=is_evidence_step,
                     )
                     stored_bytes += delta_bytes

@@ -46,6 +46,35 @@ class FakeTracker:
 
 
 class VideoTests(unittest.TestCase):
+    def test_hard_cut_starts_detection_on_the_new_shot(self):
+        colors = []
+
+        class GeneralAPI:
+            def run(self, scene, path, **kwargs):
+                image = Image.open(path).convert('RGB')
+                colors.append(image.getpixel((0, 0))[0])
+                return RecognitionResult(image, 'person', {'objects': [
+                    dict(label='person', bbox=[20, 10, 70, 110], score=.9)]}, scene=scene)
+
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'cut.avi'
+            writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*'MJPG'), 10, (160, 120))
+            try:
+                for i in range(10):
+                    writer.write(np.full((120, 160, 3), 0 if i < 4 else 255, np.uint8))
+            finally:
+                writer.release()
+            workspace = VideoWorkspace(Path(root) / 'store', api=GeneralAPI())
+            try:
+                workspace.start(path, scene='general', query='person', tracking_fps=1)
+                workspace.worker.join(20)
+                record = workspace.snapshot()
+                self.assertEqual(record['status'], 'success', record['error'])
+                self.assertEqual(record['scene_changes'], 1)
+                self.assertEqual(colors, [0, 255])
+            finally:
+                workspace.close()
+
     def test_only_confirmed_weak_detections_are_backfilled(self):
         from src.supervision_video import H264PreviewWriter
 
