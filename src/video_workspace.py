@@ -331,7 +331,8 @@ class VideoWorkspace:
             OUTPUT_ROOT.reset(token)
         candidates = result.details.get('objects', result.details.get('detections', []))
         candidates = [o for o in candidates if o.get('verification', {}).get('status', 'match') != 'no_match']
-        objects = tracker.update(candidates, step, timestamp, motion_boxes=motion_boxes)
+        objects = tracker.update(candidates, step, timestamp, motion_boxes=motion_boxes,
+                                 image=np.asarray(image))
         sv_items = []
         for item in objects:
             observations = tracker.tracks[item['track_id']]['observations']

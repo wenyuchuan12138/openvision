@@ -10,6 +10,20 @@ from src.safety_geometry import calculate_iou
 from src.postprocess import nms_by_label, label_key
 
 
+def _appearance(image, box):
+    x1, y1, x2, y2 = box
+    inset_x, inset_y = .2 * (x2 - x1), .15 * (y2 - y1)
+    height, width = image.shape[:2]
+    left, right = max(0, int(x1 + inset_x)), min(width, int(x2 - inset_x))
+    top, bottom = max(0, int(y1 + inset_y)), min(height, int(y2 - inset_y))
+    if right - left < 8 or bottom - top < 8:
+        return None
+    pixels = image[top:bottom, left:right]
+    hist = np.concatenate([cv2.calcHist([pixels], [channel], None, [16], [0, 256])
+                           for channel in range(3)]).ravel()
+    return np.sqrt(hist / hist.sum())
+
+
 class Tracker:
     def __init__(self, threshold=.3, max_gap=2, *, smooth=True):
         self.threshold, self.max_gap = threshold, max_gap
@@ -23,8 +37,9 @@ class Tracker:
             except ImportError:
                 pass
 
-    def update(self, objects, step, timestamp, *, motion_boxes=None):
+    def update(self, objects, step, timestamp, *, motion_boxes=None, image=None):
         objects = nms_by_label([{**o, 'score': o.get('score', 1.)} for o in objects])
+        appearances = [_appearance(image, obj['bbox']) if image is not None else None for obj in objects]
         motion_boxes = motion_boxes or {}
         active = [t for t in self.tracks.values() if step - t["last_step"] <= self.max_gap]
         scores = np.zeros((len(active), len(objects)))
@@ -43,6 +58,9 @@ class Tracker:
                         dist = math.hypot(tcx - ocx, tcy - ocy)
                         if dist <= tspan * .85:
                             scores[i, j] = 0.5 + 0.4 * (1.0 - dist / (tspan * .85))
+                    prior, current = track.get('appearance'), appearances[j]
+                    if scores[i, j] > 0 and prior is not None and current is not None:
+                        scores[i, j] += .2 * (float(np.dot(prior, current)) - .5)
         assigned = {}
         if scores.size:
             left, right = linear_sum_assignment(-scores)
@@ -74,6 +92,8 @@ class Tracker:
             track.update(bbox=list(obj["bbox"]), last_step=step, last_seen=timestamp,
                          observations=track["observations"] + 1,
                          confirmed_observations=track["confirmed_observations"] + int(confirmed))
+            if appearances[j] is not None:
+                track['appearance'] = appearances[j]
             track["persistent"] = track.get("persistent", False) or track["streak"] >= 3
             result.append({**obj, "track_id": track["track_id"], "persistent": track["persistent"]})
         if self.smoother is not None and result:

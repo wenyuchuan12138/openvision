@@ -9,6 +9,21 @@ def detection(box, label='person', score=.8):
 
 
 class DuplicateBoxTests(unittest.TestCase):
+    def test_appearance_keeps_ids_when_motion_predictions_coincide(self):
+        import numpy as np
+        from src.video_analysis import Tracker
+        tracker = Tracker(smooth=False)
+        a, b = [8, 4, 28, 32], [22, 4, 42, 32]
+        middle = [15, 4, 35, 32]
+        image = np.zeros((40, 50, 3), dtype=np.uint8)
+        image[:, :25] = [220, 30, 20]
+        image[:, 25:] = [30, 45, 220]
+        first = tracker.update([detection(a), detection(b)], 0, 0, image=image)
+        red, blue = first[0]['track_id'], first[1]['track_id']
+        crossed = tracker.update([detection(a), detection(b)], 1, 1, image=image[:, ::-1].copy(),
+                                 motion_boxes={red: middle, blue: middle})
+        self.assertEqual([item['track_id'] for item in crossed], [blue, red])
+
     def test_trace_does_not_connect_across_an_occlusion_or_jump(self):
         import numpy as np
         from src.supervision_video import SupervisionVideoAnnotator
