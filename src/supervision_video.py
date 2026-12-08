@@ -64,8 +64,21 @@ def propagate_boxes(previous, current, items):
         inliers = support[np.argmax(support.sum(axis=1))]
         if np.count_nonzero(inliers) < max(3, .6 * len(motion)):
             continue
-        dx, dy = np.median(motion[inliers], axis=0)
-        moved = np.clip(box + [dx, dy, dx, dy], 0, [width, height, width, height])
+        anchors = group_points.reshape(-1, 2)[valid][inliers]
+        tracked = anchors + motion[inliers]
+        pivot = np.median(anchors, axis=0)
+        delta = np.median(motion[inliers], axis=0)
+        before = np.linalg.norm(anchors[:, None] - anchors[None, :], axis=2)
+        far = before >= max(8, .25 * min(box[2:] - box[:2]))
+        scale = 1.
+        if np.count_nonzero(far) >= 6:
+            after = np.linalg.norm(tracked[:, None] - tracked[None, :], axis=2)
+            ratios = after[far] / before[far]
+            estimate = float(np.median(ratios))
+            if .92 <= estimate <= 1.08 and np.median(np.abs(ratios - estimate)) < .025:
+                scale = estimate
+        resized = pivot + delta + (box.reshape(2, 2) - pivot) * scale
+        moved = np.clip(resized.ravel(), 0, [width, height, width, height])
         if moved[2] > moved[0] and moved[3] > moved[1]:
             updated.append({**item, 'bbox': moved.tolist()})
     return updated
