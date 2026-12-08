@@ -507,6 +507,7 @@ globalThis.installOpenVisionCamera = (root) => {
         });
     }
 
+    let displayFps=0;
     function paint(now) {
         if(!root.isConnected) {api.shutdown();return;}
         if(video.srcObject && video.readyState>=2 && video.videoWidth) {
@@ -575,11 +576,13 @@ globalThis.installOpenVisionCamera = (root) => {
                 updateChips(now);
                 paintCount++;
                 if(now-lastPaint>=1000) {
-                    const label=document.getElementById('ov-track-status');
-                    if(label) label.textContent=(tracker.active ? '实时跟踪：'+tracker.tracks.length+' 个目标'+(customFocusBox?'（仅裁剪区）':'') : '预览中，识别已暂停')+
-                        ' · 画面 '+Math.round(paintCount*1000/(now-lastPaint))+' 帧/秒';
+                    displayFps=Math.round(paintCount*1000/(now-lastPaint));
                     lastPaint=now;paintCount=0;
                 }
+                const label=document.getElementById('ov-track-status');
+                const status=tracker.active ? '实时跟踪：'+latestBoxes.length+' 个目标'+(customFocusBox?'（仅裁剪区）':'') : '预览中，识别已暂停';
+                const text=status+(displayFps ? ' · 画面 '+displayFps+' 帧/秒' : '');
+                if(label && label.textContent!==text) label.textContent=text;
             }
         }
         raf=requestAnimationFrame(paint);
