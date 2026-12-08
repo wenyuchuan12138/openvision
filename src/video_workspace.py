@@ -143,6 +143,30 @@ class VideoWorkspace:
             tracker = Tracker(threshold=.25, max_gap=4, smooth=False) if general else self.tracker_factory(actual_fps)
             sv_annotator = SupervisionVideoAnnotator(trace_length=max(10, round(preview_fps * 2.2)))
             preview_writer = H264PreviewWriter(jobdir / 'preview.incomplete.mp4', fps=preview_fps, max_width=960)
+            waiting_frames = []
+            waiting_bytes = 0
+
+            def flush_waiting(confirmed=()):
+                nonlocal waiting_bytes
+                for frame, items in waiting_frames:
+                    visible = [item for item in items
+                               if not item.get('pending_confirmation') or item['track_id'] in confirmed]
+                    preview_writer.write_annotated(frame, visible, sv_annotator)
+                waiting_frames.clear()
+                waiting_bytes = 0
+
+            def write_preview(frame, items):
+                nonlocal waiting_bytes
+                if waiting_frames or any(item.get('pending_confirmation') for item in items):
+                    frame, items = preview_writer.prepare_overlay(frame, items)
+                    if waiting_bytes + frame.nbytes <= 64 * 1024**2:
+                        waiting_frames.append((frame, items))
+                        waiting_bytes += frame.nbytes
+                        return
+                    flush_waiting()
+                visible = [item for item in items if not item.get('pending_confirmation')]
+                preview_writer.write_annotated(frame, visible, sv_annotator)
+
             latest_sv_items = []
             previous_gray = None
             epoch, previous, next_check = 1, None, 0.
@@ -171,6 +195,7 @@ class VideoWorkspace:
                 small = np.asarray(image.resize((32, 32)), dtype=np.float32)/255
                 # Conservative hard-cut heuristic; this is not a learned shot detector.
                 if previous is not None and float(np.mean(np.abs(small-previous))) > .35:
+                    flush_waiting()
                     evidence.reset()
                     tracker = Tracker(threshold=.25, max_gap=4, smooth=False) if general else self.tracker_factory(actual_fps)
                     sv_annotator.reset()
@@ -181,7 +206,7 @@ class VideoWorkspace:
                 if index % stride:
                     latest_sv_items = propagate_boxes(previous_gray, gray, latest_sv_items)
                     previous_gray = gray
-                    preview_writer.write_annotated(work_bgr, latest_sv_items, sv_annotator)
+                    write_preview(work_bgr, latest_sv_items)
                     with self.guard:
                         r['processed_seconds'] = timestamp
                         r['progress'] = (index+1)/limit
@@ -200,8 +225,9 @@ class VideoWorkspace:
                         motion_boxes=motion_boxes, save_evidence=is_evidence_step,
                     )
                     stored_bytes += delta_bytes
-                    if preview_writer is not None:
-                        preview_writer.write_annotated(work_bgr, latest_sv_items, sv_annotator)
+                    flush_waiting({item['track_id'] for item in latest_sv_items
+                                   if not item['pending_confirmation']})
+                    write_preview(work_bgr, latest_sv_items)
                     calls += 1
                     if stored_bytes > 400*1024**2:
                         raise ValueError('关键帧已达 400 MB 限制，请缩短视频或降低检查频率。')
@@ -279,6 +305,7 @@ class VideoWorkspace:
                 with self.guard:
                     r['processed_seconds'] = timestamp
                     r['progress'] = (index+1)/limit
+            flush_waiting()
             r['status'] = 'cancelled' if self.stop.is_set() else 'success'
             if r['status'] == 'success':
                 r['progress'] = 1.
@@ -338,20 +365,21 @@ class VideoWorkspace:
             # Weak single observations remain available for review. Wait for
             # another detection before drawing them throughout the video.
             score = item.get('score')
-            if observations == 1 and score is not None and score < min(.9, profile['threshold'] + .08):
-                continue
+            pending = observations == 1 and score is not None and score < min(.9, profile['threshold'] + .08)
             st = 'unknown' if item.get('verification', {}).get('status') == 'unknown' else 'satisfied'
             sv_items.append({
                 'bbox': item['bbox'],
                 'track_id': item['track_id'],
                 'score': item.get('score', .85),
+                'pending_confirmation': pending,
                 'status': st,
                 'display_label': f"#{item['track_id']} {item['label']}",
             })
         if not save_evidence:
             return 0, sv_items
         if sv_annotator is not None:
-            canvas = sv_annotator.annotate_pil(image, sv_items, show_traces=False)
+            visible = [item for item in sv_items if not item['pending_confirmation']]
+            canvas = sv_annotator.annotate_pil(image, visible, show_traces=False)
         else:
             canvas = image.copy()
             draw = ImageDraw.Draw(canvas)

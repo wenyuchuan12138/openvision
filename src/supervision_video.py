@@ -397,7 +397,7 @@ class H264PreviewWriter:
         else:
             raise RuntimeError('无法启动视频编码器。')
 
-    def write_annotated(self, frame_bgr, items, annotator):
+    def prepare_overlay(self, frame_bgr, items):
         height, width = frame_bgr.shape[:2]
         if self._size is None:
             self._init_size(width, height)
@@ -408,6 +408,10 @@ class H264PreviewWriter:
             items = [{**item, 'bbox': [item['bbox'][0] * sx, item['bbox'][1] * sy,
                                        item['bbox'][2] * sx, item['bbox'][3] * sy]}
                      for item in items]
+        return frame_bgr, items
+
+    def write_annotated(self, frame_bgr, items, annotator):
+        frame_bgr, items = self.prepare_overlay(frame_bgr, items)
         self.write_bgr(annotator.annotate_bgr(frame_bgr, items))
 
     def close(self):
