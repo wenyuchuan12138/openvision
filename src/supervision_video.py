@@ -119,11 +119,17 @@ STATUS_INDEX = {
     "general": 3,
 }
 
+TRACK_COLORS = (
+    (37, 99, 235), (147, 51, 234), (8, 145, 178), (219, 39, 119),
+    (4, 120, 87), (67, 56, 202), (77, 124, 15), (126, 34, 206),
+)
+
 SUPERVISION_PALETTE = sv.ColorPalette(colors=[
     sv.Color(r=16, g=185, b=129),   # 0: Emerald compliant / confirmed
     sv.Color(r=245, g=158, b=11),   # 1: Amber pending / review
     sv.Color(r=239, g=68, b=68),    # 2: Red violation
     sv.Color(r=6, g=182, b=212),    # 3: Cyan general object
+    *(sv.Color(r=r, g=g, b=b) for r, g, b in TRACK_COLORS),
 ])
 
 
@@ -233,12 +239,14 @@ class SupervisionVideoAnnotator:
 
         xyxy = np.asarray([it["bbox"] for it in items], dtype=np.float32).reshape(-1, 4)
         conf = np.asarray([float(it.get("score", 0.9)) for it in items], dtype=np.float32)
-        cls_ids = np.asarray(
-            [STATUS_INDEX.get(str(it.get("status", "unknown")), 1) for it in items],
-            dtype=int,
-        )
         trk_ids = np.asarray(
             [parse_numeric_tracker_id(it.get("track_id", i + 1), i + 1) for i, it in enumerate(items)],
+            dtype=int,
+        )
+        cls_ids = np.asarray(
+            [4 + identity % len(TRACK_COLORS) if item.get('status') == 'track'
+             else STATUS_INDEX.get(str(item.get('status', 'unknown')), 1)
+             for item, identity in zip(items, trk_ids)],
             dtype=int,
         )
         dets = sv.Detections(xyxy=xyxy, confidence=conf, class_id=cls_ids, tracker_id=trk_ids)
