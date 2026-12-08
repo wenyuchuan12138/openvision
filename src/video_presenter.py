@@ -10,13 +10,20 @@ ENDINGS = {'clear_evidence': '恢复明确穿戴', 'evidence_expired': '证据�
 def status(c):
     r = c.snapshot()
     if not r:
-        return '先上传视频并选择工地配置。'
+        return '先上传视频，再选择识别用途。'
     label = {'queued': '排队', 'running': '处理中', 'success': '完成', 'failed': '失败', 'cancelled': '已停止'}[r['status']]
+    summary = f"{r['filename']} · {label} · {r['progress']:.0%}"
+    preview = r.get('preview_seconds')
+    duration = r.get('duration_seconds')
+    if preview is not None and duration is not None:
+        summary += f' · 标注成片 {preview:.1f} 秒 / 原视频 {duration:.1f} 秒'
+    else:
+        summary += f" · 已处理至 {r['processed_seconds']:.1f} 秒"
+    summary += f" · {len(r['frames'])} 张关键帧"
+    error = f"\n{r['error']}" if r['error'] else ''
     if r.get('scene') == 'general':
-        return (f"{r['filename']} · {label} · {r['progress']:.0%} · 已分析 {r['processed_seconds']:.1f} 秒"
-                f" · {len(r['frames'])} 张关键帧 · 目标：{r.get('query', '')}" +
-                (f"\n{r['error']}" if r['error'] else ''))
-    return f"{r['filename']} · {label} · {r['progress']:.0%} · 已分析 {r['processed_seconds']:.1f} 秒 · {len(r['frames'])} 张关键帧 · {len(r['events'])} 个疑似不符合事件" + (f"\n{r['error']}" if r['error'] else '')
+        return f"{summary} · 目标：{r.get('query', '')}{error}"
+    return f"{summary} · {len(r['events'])} 个疑似不符合事件{error}"
 
 
 def frame_details(c, index):

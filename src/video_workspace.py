@@ -333,6 +333,7 @@ class VideoWorkspace:
                     preview_writer.close()
                     if preview_writer.frames_written:
                         preview_writer.output_path.replace(jobdir / 'preview.mp4')
+                        r['preview_seconds'] = preview_writer.frames_written / preview_writer.fps
                 except Exception as error:
                     if r['status'] != 'failed':
                         r.update(status='failed', error=f'标注视频保存失败：{error}')

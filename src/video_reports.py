@@ -54,6 +54,7 @@ def runtime_report(record):
     return {'schema_version': 1, 'task_id': r.get('id'), 'status': r.get('status'),
             'scene': r.get('scene', 'construction'), 'query': r.get('query', ''),
             'elapsed_seconds': elapsed, 'decoded_seconds': decoded,
+            'source_seconds': r.get('duration_seconds'), 'preview_seconds': r.get('preview_seconds'),
             'tracking_calls': r.get('tracking_calls'), 'processing_fps': r.get('processing_fps'),
             'wall_seconds_per_source_second': elapsed / decoded if elapsed is not None and decoded else None,
             'keyframes': len(r.get('frames', [])), 'person_observations': len(people),
@@ -78,6 +79,7 @@ def report_text(record):
         '运行报告（' + ('最终' if record['status'] in ('success', 'failed', 'cancelled') else '处理中') + '）',
         f"耗时：{number(r['elapsed_seconds'], ' 秒')}；跟踪吞吐：{number(r['processing_fps'], ' 帧/秒')}",
         f"已解码：{number(r['decoded_seconds'], ' 秒')}；每秒源视频耗时：{number(r['wall_seconds_per_source_second'], ' 秒')}",
+        f"标注成片：{number(r['preview_seconds'], ' 秒')} / 原视频：{number(r['source_seconds'], ' 秒')}",
         f"关键帧：{r['keyframes']}；目标观察：{r['object_observations']}；待复核占比：{number(None if r['unknown_observation_fraction'] is None else 100*r['unknown_observation_fraction'], '%')}",
         f"事件：{r['events']}；平均证据确认延迟：{number(r['mean_confirmation_delay_seconds'], ' 秒')}",
         f"进程显存峰值：{number(r['process_cuda_peak_allocated_mb'], ' MB')}",
@@ -93,6 +95,7 @@ def report_html(record):
     metrics = [('处理耗时', value(r['elapsed_seconds'], ' 秒')),
                ('跟踪吞吐', value(r['processing_fps'], ' 帧/秒')),
                ('已解码时长', value(r['decoded_seconds'], ' 秒')),
+               ('标注成片 / 原视频', f"{value(r['preview_seconds'], ' 秒')} / {value(r['source_seconds'], ' 秒')}"),
                ('待复核观察', value(None if r['unknown_observation_fraction'] is None else 100*r['unknown_observation_fraction'], '%')),
                ('疑似事件', str(r['events'])),
                ('证据确认延迟', value(r['mean_confirmation_delay_seconds'], ' 秒'))]
