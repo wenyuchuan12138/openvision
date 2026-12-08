@@ -239,11 +239,11 @@ def build_studio():
         scene.change(scene_changed,[c,scene],[query,profile_pick])
         def begin(ctrl, s,q,*args):
             ctrl.start(s,q,profile(ctrl,*args[:6]),*args[6:])
-            return '任务已开始',gr.update(selected='result')
+            return '',gr.update(selected='result')
         run.click(begin,[c,scene,query]+config_inputs+[fps,efps,seconds,small_objects],[message,panels])
-        stop.click(lambda ctrl:(ctrl.cancel(),'停止已请求；等待当前模型调用结束。')[1],c,message,queue=False)
-        follow.click(lambda ctrl,q,*v:(ctrl.follow(q,profile(ctrl,*v)),'已开始追问')[1],[c,follow_query]+config_inputs,message)
-        retry.click(lambda ctrl:(ctrl.retry(),'已重试失败图片')[1],c,message)
+        stop.click(lambda ctrl:(ctrl.cancel(),'')[1],c,message,queue=False)
+        follow.click(lambda ctrl,q,*v:(ctrl.follow(q,profile(ctrl,*v)),'')[1],[c,follow_query]+config_inputs,message)
+        retry.click(lambda ctrl:(ctrl.retry(),'')[1],c,message)
         def poll(ctrl, old, mode):
             choices = ctrl.choices()
             ctrl.select(ctrl.selected)

@@ -151,6 +151,9 @@ class Studio:
     def progress(self):
         if self.error:
             return self.error
+        stop = self.video.stop if self.kind == 'video' else self.images.workspace.stop_event
+        if self.active and stop.is_set():
+            return '正在停止，等待当前识别步骤结束。'
         if self.kind == 'video':
             return video_status(self.video)
         if self.images.ids:
