@@ -57,7 +57,7 @@ def build_template_tab(studio=None):
             picture = gr.Image(type="filepath", label="上传检查图片")
         else:
             picture = studio
-            gr.Markdown("使用识别结果中当前选中的图片。")
+            gr.Markdown("使用工作台选中的图片。只上传了一张时可直接运行。")
         name = gr.Textbox(value=defaults[0], label="模板名称")
         fields = []
         for i in range(8):
@@ -100,13 +100,7 @@ def build_template_tab(studio=None):
         def submitted(image, title, *values):
             try:
                 if studio is not None:
-                    ctrl = image
-                    if ctrl.kind != 'image' or not ctrl.selected or ctrl.active:
-                        raise ValueError("请先选中一张图片，并等待当前任务完成。")
-                    image = ctrl.images.workspace.directory / ctrl.selected / 'original.png'
-                    if not image.is_file():
-                        raise ValueError("当前图片无法读取，请重新上传。")
-                    image = str(image)
+                    image = image.selected_image_path()
                 return execute(image, title, values)
             except ValueError as error:
                 raise gr.Error(str(error)) from None

@@ -33,6 +33,19 @@ class Studio:
     def active(self):
         return bool(self.worker and self.worker.is_alive()) or self.video.active
 
+    def selected_image_path(self):
+        if self.kind != 'image' or self.active:
+            raise ValueError('请先选中一张图片，并等待当前任务完成。')
+        if self.selected:
+            path = self.images.workspace.directory / self.selected / 'original.png'
+        elif len(self.paths) == 1:
+            path = Path(self.paths[0])
+        else:
+            raise ValueError('请上传一张图片，或从识别结果中选中一张图片。')
+        if not path.is_file():
+            raise ValueError('当前图片无法读取，请重新上传。')
+        return str(path)
+
     def close(self):
         with self.lock:
             self.closed.set()

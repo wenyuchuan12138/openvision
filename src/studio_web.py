@@ -207,7 +207,7 @@ def build_studio():
                     with gr.Tab('规则与验收'):
                         from src.template_web import build_template_tab
                         from src.workbench_web import build_workbench_tabs
-                        build_workbench_tabs(include_video=False)
+                        build_workbench_tabs(include_video=False, studio=c)
                         build_template_tab(studio=c)
         timer = gr.Timer(1)
 

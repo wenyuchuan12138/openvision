@@ -2,7 +2,7 @@
 from src import workbench as ops
 
 
-def build_workbench_tabs(*, include_video=True):
+def build_workbench_tabs(*, include_video=True, studio=None):
     import gradio as gr
     from src.scenes import GENERAL, CONSTRUCTION
     scenes = [(s.title, s.key) for s in (GENERAL, CONSTRUCTION)]
@@ -16,7 +16,9 @@ def build_workbench_tabs(*, include_video=True):
 
     with gr.Tab("场景规则"):
         gr.Markdown("填写要查找的目标及允许数量。上限 -1 表示不限。缺少目标或无法证明不存在时会返回无法判断；多条规则需同时满足。")
-        image = gr.Image(type="filepath", label="检查图片")
+        image = gr.Image(type="filepath", label="检查图片") if studio is None else studio
+        if studio is not None:
+            gr.Markdown("检查工作台选中的图片。只上传了一张时可直接运行。")
         rows = gr.Dataframe(headers=["规则名称", "完整查找指令", "数量下限", "数量上限 (-1 不限)"],
                             datatype=["str", "str", "number", "number"], type="array", column_count=4,
                             value=[["人员在场", "框出所有人", 1, -1]], label="规则配置（最多 8 条）")
@@ -29,13 +31,21 @@ def build_workbench_tabs(*, include_video=True):
         save_rules.click(friendly(ops.export_rules), [rows, helmet, vest], rule_file)
         run = gr.Button("检查全部规则", variant="primary")
         gallery, report, bundle = gr.Gallery(label="证据图片", columns=2), gr.JSON(label="三态判断及证据"), gr.File(label="下载规则及结果", interactive=False)
-        run.click(friendly(lambda image, rows, helmet, vest: ops.check_rules(image, ops.rules_from_rows(rows, helmet, vest))), [image, rows, helmet, vest], [gallery, report, bundle], concurrency_id="models", concurrency_limit=1)
-        image.change(lambda: ([], None, None), outputs=[gallery, report, bundle], queue=False)
+        def check(source, rows, helmet, vest):
+            path = source if studio is None else source.selected_image_path()
+            return ops.check_rules(path, ops.rules_from_rows(rows, helmet, vest))
+
+        run.click(friendly(check), [image, rows, helmet, vest], [gallery, report, bundle],
+                  concurrency_id="models", concurrency_limit=1)
+        if studio is None:
+            image.change(lambda: ([], None, None), outputs=[gallery, report, bundle], queue=False)
 
     with gr.Tab("人工纠错与验收"):
         gr.Markdown("先识别，再修改标注 JSON：删除误报、补充漏检、修正类别与坐标。bbox 为 [左, 上, 右, 下] 像素坐标；保留目标英文类别。只标注本次指令要求的目标。样本包包含原图，供你本地保存和复测。")
         context = gr.State({})
-        image = gr.Image(type="filepath", label="待复核图片")
+        image = gr.Image(type="filepath", label="待复核图片") if studio is None else studio
+        if studio is not None:
+            gr.Markdown("为工作台选中的图片生成标注。只上传了一张时可直接运行。")
         query = gr.Textbox(value="框出所有人", label="完整检测指令")
         scene = gr.Dropdown(choices=scenes, value="general", label="场景")
         detect = gr.Button("生成待复核结果")
@@ -46,9 +56,13 @@ def build_workbench_tabs(*, include_video=True):
         confirmed = gr.Checkbox(label="我已逐框复核，并补齐本指令范围的漏检、删除误报")
         save = gr.Button("保存人工复核样本")
         sample = gr.File(label="下载复核样本", interactive=False)
-        detect.click(friendly(ops.review_detect), [image, query, scene], [annotated, expected, details, context], concurrency_id="models", concurrency_limit=1).then(lambda: (False, None), outputs=[confirmed, sample])
+        def detect_review(source, query, scene):
+            path = source if studio is None else source.selected_image_path()
+            return ops.review_detect(path, query, scene)
+
+        detect.click(friendly(detect_review), [image, query, scene], [annotated, expected, details, context], concurrency_id="models", concurrency_limit=1).then(lambda: (False, None), outputs=[confirmed, sample])
         save.click(friendly(ops.review_save), [context, expected, note, confirmed], sample)
-        for component in (image, query, scene):
+        for component in ((image, query, scene) if studio is None else (query, scene)):
             component.change(lambda: ({}, None, "", None, False, None), outputs=[context, annotated, expected, details, confirmed, sample], queue=False)
         expected.input(lambda: (False, None), outputs=[confirmed, sample], queue=False)
         samples = gr.File(file_count="multiple", file_types=[".zip"], type="filepath", label="上传固定验收样本集（1～30 个复核包）")
