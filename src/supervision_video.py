@@ -178,6 +178,7 @@ class SupervisionVideoAnnotator:
             smooth=True,
             color_lookup=sv.ColorLookup.INDEX,
         )
+        self.previous_trace_boxes = {}
         self.label_annotator = sv.LabelAnnotator(
             color=SUPERVISION_PALETTE,
             color_lookup=sv.ColorLookup.INDEX,
@@ -190,6 +191,7 @@ class SupervisionVideoAnnotator:
         )
 
     def reset(self):
+        self.previous_trace_boxes.clear()
         self.trace_annotator.trace = sv.annotators.utils.Trace(
             max_size=self.trace_annotator.trace.max_size,
             anchor=sv.Position.BOTTOM_CENTER,
@@ -211,6 +213,8 @@ class SupervisionVideoAnnotator:
     def annotate_bgr(self, frame_bgr, items, show_traces=True):
         canvas = frame_bgr.copy()
         if not items:
+            if show_traces:
+                self.reset()
             return canvas
 
         # Order deterministically by status index so INDEX color lookup maps 1:1 to palette!
@@ -260,6 +264,21 @@ class SupervisionVideoAnnotator:
             )
 
         if show_traces:
+            current = dict(zip(trk_ids.tolist(), xyxy))
+            continuous = []
+            for identity, box in current.items():
+                previous = self.previous_trace_boxes.get(identity)
+                if previous is None:
+                    continue
+                shift = np.linalg.norm((box[:2] + box[2:] - previous[:2] - previous[2:]) / 2)
+                if shift <= max(8, .75 * np.linalg.norm(previous[2:] - previous[:2])):
+                    continuous.append(identity)
+            trace = self.trace_annotator.trace
+            keep = np.isin(trace.tracker_id, continuous)
+            trace.frame_id = trace.frame_id[keep]
+            trace.xy = trace.xy[keep]
+            trace.tracker_id = trace.tracker_id[keep]
+            self.previous_trace_boxes = current
             try:
                 canvas = self.trace_annotator.annotate(scene=canvas, detections=dets)
             except Exception:

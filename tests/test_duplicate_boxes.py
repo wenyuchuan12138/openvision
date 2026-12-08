@@ -9,6 +9,20 @@ def detection(box, label='person', score=.8):
 
 
 class DuplicateBoxTests(unittest.TestCase):
+    def test_trace_does_not_connect_across_an_occlusion_or_jump(self):
+        import numpy as np
+        from src.supervision_video import SupervisionVideoAnnotator
+        annotator = SupervisionVideoAnnotator()
+        frame = np.zeros((120, 120, 3), dtype=np.uint8)
+        person = {'track_id': 1, 'bbox': [5, 5, 25, 35]}
+        other = {'track_id': 2, 'bbox': [65, 5, 85, 35]}
+        for items in ([person, other], [other], [person, other]):
+            annotator.annotate_bgr(frame, items)
+        self.assertEqual(len(annotator.trace_annotator.trace.get(1)), 1)
+        self.assertEqual(len(annotator.trace_annotator.trace.get(2)), 3)
+        annotator.annotate_bgr(frame, [{**person, 'bbox': [75, 70, 95, 100]}])
+        self.assertEqual(len(annotator.trace_annotator.trace.get(1)), 1)
+
     def test_ambiguous_motion_does_not_move_box_between_groups(self):
         from unittest.mock import patch
         import numpy as np

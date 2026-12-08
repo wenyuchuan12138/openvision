@@ -252,7 +252,7 @@ class VideoWorkspace:
                         }
                         for row in rows
                     ]
-                    canvas = sv_annotator.annotate_pil(image, latest_sv_items, show_traces=True)
+                    canvas = sv_annotator.annotate_pil(image, latest_sv_items, show_traces=False)
                     canvas.save(jobdir/filename)
                     original = filename.replace('frame_', 'original_')
                     image.save(jobdir/original)
@@ -276,7 +276,7 @@ class VideoWorkspace:
                     ]
                 if preview_writer is not None:
                     preview_writer.write_bgr(
-                        sv_annotator.annotate_bgr(work_bgr, latest_sv_items, show_traces=not is_evidence_step)
+                        sv_annotator.annotate_bgr(work_bgr, latest_sv_items, show_traces=True)
                     )
                 with self.guard:
                     r['processed_seconds'] = timestamp
