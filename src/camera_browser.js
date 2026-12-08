@@ -319,6 +319,7 @@ globalThis.installOpenVisionCamera = (root) => {
         if(!tracker.active || !video.srcObject || video.readyState<2 || !video.videoWidth) return '';
         const vw=video.videoWidth, vh=video.videoHeight;
         const captured_ms=Date.now(), frame=observe(video,captured_ms);
+        tracker.rememberCapture(frame);
         const roi=parseRoi();
         const focusExtras=buildFocusExtras(vw, vh);
         if(roi) {

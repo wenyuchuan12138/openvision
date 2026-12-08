@@ -121,6 +121,17 @@ globalThis.OpenVisionFlow = (() => {
         }
         return count ? sum/count : 255;
     }
+    function staticBoxMatches(a,b,box) {
+        const left=Math.max(0,Math.floor(box[0])), top=Math.max(0,Math.floor(box[1]));
+        const right=Math.min(a.width,Math.ceil(box[2])), bottom=Math.min(a.height,Math.ceil(box[3]));
+        let difference=0, count=0;
+        for(let y=top;y<bottom;y++) for(let x=left;x<right;x++) {
+            const index=y*a.width+x;
+            difference+=Math.abs(a.gray[index]-b.gray[index]);
+            count++;
+        }
+        return count>0 && difference/count<=2;
+    }
     function trackSmoothBox(previous, current, box) {
         const bw=box[2]-box[0], bh=box[3]-box[1];
         if(Math.min(bw,bh)<4 || Math.max(bw,bh)<8) return null;
@@ -263,7 +274,7 @@ globalThis.OpenVisionFlow = (() => {
         }
         return advanceCore(previous,current,box);
     }
-    return {advance, boxSimilarity, frameDifference};
+    return {advance, boxSimilarity, frameDifference, staticBoxMatches};
 })();
 
 globalThis.OpenVisionCameraTrack = class {
@@ -279,8 +290,19 @@ globalThis.OpenVisionCameraTrack = class {
     start(epoch) {
         this.epoch=epoch; this.active=true; this.frames=[]; this.tracks=[]; this.recovering=[];
         this.lastAccepted=-1;
+        this.captureAnchors=new Map();
     }
     stop() { this.start(''); this.active=false; }
+    rememberCapture(frame) {
+        if(this.persistStationary) {
+            const {width,height,gray,t,seq}=frame;
+            this.captureAnchors.set(seq,{width,height,gray,t,seq});
+            for(const [key,anchor] of this.captureAnchors) {
+                if(t-anchor.t<=this.stationaryTtl && this.captureAnchors.size<=640) break;
+                this.captureAnchors.delete(key);
+            }
+        }
+    }
     _isStationaryPresent(track, latest) {
         if(!this.persistStationary || !latest || !track.anchorFrame || !track.anchorBox) return false;
         if(latest.t - track.detected > this.stationaryTtl) return false;
@@ -329,8 +351,13 @@ globalThis.OpenVisionCameraTrack = class {
     accept(packet,now) {
         if(!this.active || packet.epoch!==this.epoch || packet.seq<=this.lastAccepted) return false;
         const index=this.frames.findIndex(f=>f.seq===packet.seq);
-        if(index<0 || now-this.frames[index].t>this.ttl) return false;
-        const first=this.frames[index];
+        const first=this.frames[index] || this.captureAnchors.get(packet.seq);
+        if(!first) return false;
+        const latest=this.frames.at(-1);
+        const late=index<0 || now-first.t>this.ttl;
+        if(late && (!this.persistStationary || !latest || now-first.t>this.stationaryTtl ||
+            now-latest.t>500 || first.width!==latest.width || first.height!==latest.height ||
+            OpenVisionFlow.frameDifference(first,latest)>2)) return false;
         // Compact reference copy without .hi pyramid so anchorFrame never leaks large buffers
         const anchorRef={width:first.width, height:first.height, gray:first.gray, t:first.t, seq:first.seq};
         if(!(packet.width>0 && packet.height>0) || !Array.isArray(packet.boxes)) return false;
@@ -364,13 +391,17 @@ globalThis.OpenVisionCameraTrack = class {
             }];
         });
         const aligned=[];
-        const latest=this.frames.at(-1);
-        if(latest!==first) tracks=tracks.flatMap(track=>{
+        if(late) {
+            if(!tracks.length || tracks.some(track=>!OpenVisionFlow.staticBoxMatches(first,latest,track.bbox)))
+                return false;
+            tracks=tracks.map(track=>({...track,detected:latest.t}));
+        }
+        if(!late && latest!==first) tracks=tracks.flatMap(track=>{
             const bbox=OpenVisionFlow.advance(first,latest,track.bbox);
             if(!bbox) return [track];
             aligned.push({...track,bbox});return [];
         });
-        for(let i=index+1;i<this.frames.length;i++) {
+        for(let i=late ? this.frames.length : index+1;i<this.frames.length;i++) {
             const previous=this.frames[i-1],current=this.frames[i];
             if(current.t-previous.t>500) { tracks=[];break; }
             tracks=tracks.flatMap(track=>{
@@ -437,6 +468,10 @@ globalThis.OpenVisionCameraTrack = class {
         this.recovering=this.recovering.filter(item=>item.anchor.seq>packet.seq &&
             !tracks.some(fresh=>fresh.label===item.track.label && overlap(fresh.bbox,item.track.bbox)>.3));
         this.lastAccepted=packet.seq;
+        for(const seq of this.captureAnchors.keys()) {
+            if(seq>packet.seq) break;
+            this.captureAnchors.delete(seq);
+        }
         this.tracks=[...tracks,...retained];
         return true;
     }
