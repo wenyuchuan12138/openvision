@@ -361,12 +361,15 @@ class VideoWorkspace:
     def _general_frame(self, image, jobdir, tracker, step, timestamp, epoch, sv_annotator=None,
                        *, motion_boxes=None, save_evidence=True):
         r = self.record
-        path = jobdir/'input.png'
-        image.save(path)
+        source = image
+        if not getattr(self.api, 'accepts_general_image_frames', False):
+            path = jobdir/'input.png'
+            image.save(path)
+            source = str(path)
         profile = r['profile']
         token = OUTPUT_ROOT.set(str(jobdir/'intermediate'))
         try:
-            result = self.api.run('general', str(path), query=r['query'], state={},
+            result = self.api.run('general', source, query=r['query'], state={},
                 threshold=profile['threshold'], text_threshold=profile['text_threshold'],
                 small_objects=r['settings']['small_objects'])
         finally:

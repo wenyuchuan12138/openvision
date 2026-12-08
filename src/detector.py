@@ -66,8 +66,11 @@ class GroundingDINODetector:
         """
         
         # 从image_path读取图片，转换成RGB三通道格式
-        with Image.open(image_path) as source:
-            image = ImageOps.exif_transpose(source).convert("RGB")
+        if isinstance(image_path, Image.Image):
+            image = ImageOps.exif_transpose(image_path).convert("RGB")
+        else:
+            with Image.open(image_path) as source:
+                image = ImageOps.exif_transpose(source).convert("RGB")
         if small_objects is None:
             from src.execution_context import SMALL_OBJECTS
             small_objects = SMALL_OBJECTS.get()

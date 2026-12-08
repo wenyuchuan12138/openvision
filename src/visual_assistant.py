@@ -9,6 +9,8 @@ from src.postprocess import nms_by_label
 
 
 def load_image(path):
+    if isinstance(path, Image.Image):
+        return ImageOps.exif_transpose(path).convert("RGB")
     with Image.open(path) as source:
         image = ImageOps.exif_transpose(source).convert("RGB")
     return image
