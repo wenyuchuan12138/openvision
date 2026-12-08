@@ -46,6 +46,43 @@ class FakeTracker:
 
 
 class VideoTests(unittest.TestCase):
+    def test_only_confirmed_weak_detections_are_backfilled(self):
+        from src.supervision_video import H264PreviewWriter
+
+        cup = dict(label='cup', bbox=[20, 10, 70, 110], score=.35)
+        false_alarm = dict(label='cup', bbox=[105, 20, 140, 85], score=.35)
+        detections = iter([[cup, false_alarm], [cup]])
+
+        class GeneralAPI:
+            def run(self, scene, path, **kwargs):
+                return RecognitionResult(Image.open(path).convert('RGB'), 'cups',
+                                         {'objects': next(detections)}, scene=scene)
+
+        written = []
+        original = H264PreviewWriter.write_annotated
+
+        def capture(writer, frame, items, annotator):
+            written.append([item['track_id'] for item in items])
+            return original(writer, frame, items, annotator)
+
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'clip.avi'
+            video(path, count=20)
+            workspace = VideoWorkspace(Path(root) / 'store', api=GeneralAPI())
+            try:
+                with patch.object(H264PreviewWriter, 'write_annotated', capture):
+                    workspace.start(path, scene='general', query='杯子', tracking_fps=1)
+                    workspace.worker.join(20)
+                record = workspace.snapshot()
+                self.assertEqual(record['status'], 'success', record['error'])
+                first = record['frames'][0]['objects']
+                confirmed, unconfirmed = [item['track_id'] for item in first]
+                self.assertEqual(written[0], [confirmed])
+                self.assertTrue(all(unconfirmed not in ids for ids in written))
+                self.assertEqual(len(written), 20)
+            finally:
+                workspace.close()
+
     def test_general_video_honors_query_deduplicates_and_restores(self):
         calls = []
         class GeneralAPI:
