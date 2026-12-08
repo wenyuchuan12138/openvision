@@ -173,8 +173,8 @@ def build_studio():
                         checks = gr.CheckboxGroup(CHECKS,value=['helmet','vest'],label='检查项')
                         styles = gr.CheckboxGroup(STYLES,value=DEFAULT_PROFILE['allowed_styles'],label='允许的工作服款式（当前模型需复核）')
                         with gr.Accordion('视频采样', open=False):
-                            fps = gr.Slider(1,10,value=5,step=1,label='跟踪帧 / 秒')
-                            efps = gr.Slider(.2,2,value=1,step=.2,label='穿戴检查 / 秒')
+                            fps = gr.Slider(1,10,value=5,step=1,label='目标检测 / 秒')
+                            efps = gr.Slider(.2,2,value=1,step=.2,label='复核留图 / 秒（工地含穿戴检查）')
                             seconds = gr.Slider(1,300,value=120,step=1,label='最长分析秒数')
                         with gr.Row():
                             save_profile = gr.Button('保存配置')

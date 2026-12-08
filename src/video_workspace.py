@@ -131,7 +131,7 @@ class VideoWorkspace:
                 raise ValueError('无法读取视频或画面超过 2500 万像素。')
             settings = r['settings']
             general = r.get('scene') == 'general'
-            stride = max(1, round(fps/settings['evidence_fps' if general else 'tracking_fps']))
+            stride = max(1, round(fps/settings['tracking_fps']))
             actual_fps = fps/stride
             preview_fps = fps
             r['duration_seconds'] = count/fps
@@ -186,6 +186,9 @@ class VideoWorkspace:
                         r['processed_seconds'] = timestamp
                         r['progress'] = (index+1)/limit
                     continue
+                is_evidence_step = timestamp + 1e-6 >= next_check
+                if is_evidence_step:
+                    next_check = timestamp + 1/settings['evidence_fps']
                 if general:
                     motion_boxes = {
                         int(item['track_id'].split(':')[1]): item['bbox']
@@ -194,7 +197,7 @@ class VideoWorkspace:
                     previous_gray = gray
                     delta_bytes, latest_sv_items = self._general_frame(
                         image, jobdir, tracker, index//stride, timestamp, epoch, sv_annotator,
-                        motion_boxes=motion_boxes,
+                        motion_boxes=motion_boxes, save_evidence=is_evidence_step,
                     )
                     stored_bytes += delta_bytes
                     if preview_writer is not None:
@@ -217,9 +220,7 @@ class VideoWorkspace:
                 for track in tracked:
                     track['track_id'] = f'{epoch}:{track["local_id"]}'
                 evidence.expire(timestamp)
-                is_evidence_step = timestamp + 1e-6 >= next_check
                 if is_evidence_step:
-                    next_check = timestamp + 1/settings['evidence_fps']
                     filename = f'frame_{len(r["frames"]):05d}.png'
                     image.save(jobdir/'input.png')
                     profile = r['profile']
@@ -315,7 +316,8 @@ class VideoWorkspace:
                 if torch and torch.cuda.is_available() else None)
             # No credentials, model weights or intermediate inference directories enter exports.
 
-    def _general_frame(self, image, jobdir, tracker, step, timestamp, epoch, sv_annotator=None, *, motion_boxes=None):
+    def _general_frame(self, image, jobdir, tracker, step, timestamp, epoch, sv_annotator=None,
+                       *, motion_boxes=None, save_evidence=True):
         r = self.record
         path = jobdir/'input.png'
         image.save(path)
@@ -341,8 +343,10 @@ class VideoWorkspace:
                 'status': st,
                 'display_label': f"#{item['track_id']} {item['label']}",
             })
+        if not save_evidence:
+            return 0, sv_items
         if sv_annotator is not None:
-            canvas = sv_annotator.annotate_pil(image, sv_items, show_traces=True)
+            canvas = sv_annotator.annotate_pil(image, sv_items, show_traces=False)
         else:
             canvas = image.copy()
             draw = ImageDraw.Draw(canvas)

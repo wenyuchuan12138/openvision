@@ -64,7 +64,7 @@ class VideoTests(unittest.TestCase):
                 workspace.worker.join(20)
                 record = workspace.snapshot()
                 self.assertEqual(record['status'], 'success', record['error'])
-                self.assertEqual(calls, [('general', '杯子')]*3)
+                self.assertEqual(calls, [('general', '杯子')]*15)
                 playback = cv2.VideoCapture(workspace.preview_video_path())
                 try:
                     self.assertTrue(playback.isOpened())
