@@ -47,13 +47,17 @@ def execute(image, name, values, api=None):
     return gallery, summary, report, str(bundle)
 
 
-def build_template_tab():
+def build_template_tab(studio=None):
     import gradio as gr
     from src.scenes import GENERAL, CONSTRUCTION
     defaults = form_values(EXAMPLE)
     with gr.Tab("检查模板"):
         gr.Markdown("对一张图片执行多条独立检查。勾选需要的条目，最多 8 条；执行完成不代表合格。")
-        picture = gr.Image(type="filepath", label="上传检查图片")
+        if studio is None:
+            picture = gr.Image(type="filepath", label="上传检查图片")
+        else:
+            picture = studio
+            gr.Markdown("使用识别结果中当前选中的图片。")
         name = gr.Textbox(value=defaults[0], label="模板名称")
         fields = []
         for i in range(8):
@@ -95,6 +99,14 @@ def build_template_tab():
 
         def submitted(image, title, *values):
             try:
+                if studio is not None:
+                    ctrl = image
+                    if ctrl.kind != 'image' or not ctrl.selected or ctrl.active:
+                        raise ValueError("请先选中一张图片，并等待当前任务完成。")
+                    image = ctrl.images.workspace.directory / ctrl.selected / 'original.png'
+                    if not image.is_file():
+                        raise ValueError("当前图片无法读取，请重新上传。")
+                    image = str(image)
                 return execute(image, title, values)
             except ValueError as error:
                 raise gr.Error(str(error)) from None
@@ -102,4 +114,5 @@ def build_template_tab():
         importer.upload(imported, importer, [name, *fields])
         save.click(saved, [name, *fields], template_file)
         run.click(submitted, [picture, name, *fields], [gallery, summary, details, bundle], concurrency_id="models", concurrency_limit=1)
-        picture.change(lambda: ([], "", None, None), outputs=[gallery, summary, details, bundle], queue=False)
+        if studio is None:
+            picture.change(lambda: ([], "", None, None), outputs=[gallery, summary, details, bundle], queue=False)

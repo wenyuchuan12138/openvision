@@ -205,8 +205,10 @@ def build_studio():
                         report_export = gr.Button('下载运行报告')
                         report_file = gr.File(label='运行报告 JSON', visible=False)
                     with gr.Tab('规则与验收'):
+                        from src.template_web import build_template_tab
                         from src.workbench_web import build_workbench_tabs
                         build_workbench_tabs(include_video=False)
+                        build_template_tab(studio=c)
         timer = gr.Timer(1)
 
         config_inputs = [name, checks, styles, threshold, text_threshold, ppe]
