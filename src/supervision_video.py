@@ -21,7 +21,8 @@ def propagate_boxes(previous, current, items):
     if previous is None or not items:
         return []
     height, width = current.shape
-    updated = []
+    groups = []
+    offset = 0
     for item in items:
         box = np.asarray(item['bbox'], dtype=np.float32)
         x1, y1, x2, y2 = box.astype(int)
@@ -33,20 +34,31 @@ def propagate_boxes(previous, current, items):
         if points is None or len(points) < 3:
             continue
         points += np.array([left, top], dtype=np.float32)
-        followed, found, _ = cv2.calcOpticalFlowPyrLK(previous, current, points, None)
-        if followed is None:
+        end = offset + len(points)
+        groups.append((item, box, points, slice(offset, end)))
+        offset = end
+    if not groups:
+        return []
+    points = np.concatenate([group[2] for group in groups])
+    followed, found, _ = cv2.calcOpticalFlowPyrLK(previous, current, points, None)
+    if followed is None:
+        return []
+    returned, back, _ = cv2.calcOpticalFlowPyrLK(current, previous, followed, None)
+    if returned is None:
+        return []
+    good = found.ravel().astype(bool) & back.ravel().astype(bool)
+    good &= np.linalg.norm((points - returned).reshape(-1, 2), axis=1) < 1.5
+    displacement = (followed - points).reshape(-1, 2)
+    updated = []
+    for item, box, group_points, segment in groups:
+        valid = good[segment]
+        if np.count_nonzero(valid) < max(3, len(group_points) // 2):
             continue
-        returned, back, _ = cv2.calcOpticalFlowPyrLK(current, previous, followed, None)
-        if returned is None:
-            continue
-        good = found.ravel().astype(bool) & back.ravel().astype(bool)
-        good &= np.linalg.norm((points - returned).reshape(-1, 2), axis=1) < 1.5
-        if np.count_nonzero(good) < max(3, len(points) // 2):
-            continue
-        motion = (followed - points).reshape(-1, 2)[good]
+        motion = displacement[segment][valid]
         # Round-trip flow can succeed on an occluder too. Require agreement
         # before extending a track or using its location at the next detection.
-        tolerance = float(np.clip(.05 * min(x2-x1, y2-y1), 1.5, 5.0))
+        bounds = box.astype(int)
+        tolerance = float(np.clip(.05 * min(bounds[2:] - bounds[:2]), 1.5, 5.0))
         distance = np.linalg.norm(motion[:, None] - motion[None, :], axis=2)
         support = distance <= tolerance
         inliers = support[np.argmax(support.sum(axis=1))]
