@@ -22,7 +22,7 @@ class RecognitionResult:
 class RecognitionAPI:
     """Explicit scene registry; adding a scene does not require editing the UI service."""
     def __init__(self, backend=None):
-        self.accepts_general_image_frames = backend is None
+        self.accepts_image_frames = backend is None
         if backend is None:
             from src import recognition_service as backend
         self.backend = backend

@@ -264,11 +264,11 @@ class VideoWorkspace:
                 evidence.expire(timestamp)
                 if is_evidence_step:
                     filename = f'frame_{len(r["frames"]):05d}.png'
-                    image.save(jobdir/'input.png')
+                    source = self._frame_source(image, jobdir)
                     profile = r['profile']
                     token = OUTPUT_ROOT.set(str(jobdir/'intermediate'))
                     try:
-                        result = self.api.run('construction', str(jobdir/'input.png'), state={},
+                        result = self.api.run('construction', source, state={},
                             threshold=profile['threshold'], text_threshold=profile['text_threshold'], use_ppe=profile['use_ppe'],
                             **({'small_objects': True} if r['settings'].get('small_objects', False) else {}))
                     finally:
@@ -358,14 +358,17 @@ class VideoWorkspace:
                 if torch and torch.cuda.is_available() else None)
             # No credentials, model weights or intermediate inference directories enter exports.
 
+    def _frame_source(self, image, jobdir):
+        if getattr(self.api, 'accepts_image_frames', False):
+            return image
+        path = jobdir/'input.png'
+        image.save(path)
+        return str(path)
+
     def _general_frame(self, image, jobdir, tracker, step, timestamp, epoch, sv_annotator=None,
                        *, motion_boxes=None, save_evidence=True):
         r = self.record
-        source = image
-        if not getattr(self.api, 'accepts_general_image_frames', False):
-            path = jobdir/'input.png'
-            image.save(path)
-            source = str(path)
+        source = self._frame_source(image, jobdir)
         profile = r['profile']
         token = OUTPUT_ROOT.set(str(jobdir/'intermediate'))
         try:
