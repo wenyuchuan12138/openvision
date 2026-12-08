@@ -178,12 +178,12 @@ class SupervisionBoxSmoother:
         )
         dets = sv.Detections(xyxy=xyxy, confidence=conf, class_id=cls_id, tracker_id=trk_id)
         smoothed = self.smoother.update_with_detections(dets)
-        if len(smoothed) != len(tracks):
+        if smoothed.tracker_id is None:
             return tracks
-        updated = []
-        for orig, box in zip(tracks, smoothed.xyxy.tolist()):
-            updated.append({**orig, "bbox": [round(float(v), 2) for v in box]})
-        return updated
+        by_id = {identity: [round(float(v), 2) for v in box]
+                 for identity, box in zip(smoothed.tracker_id, smoothed.xyxy)}
+        return [{**track, 'bbox': by_id.get(identity, track['bbox'])}
+                for track, identity in zip(tracks, trk_id)]
 
 
 class SupervisionVideoAnnotator:

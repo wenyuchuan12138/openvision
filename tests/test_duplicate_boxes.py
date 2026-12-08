@@ -9,6 +9,15 @@ def detection(box, label='person', score=.8):
 
 
 class DuplicateBoxTests(unittest.TestCase):
+    def test_smoothing_preserves_box_identity_when_input_order_changes(self):
+        from src.supervision_video import SupervisionBoxSmoother
+        smoother = SupervisionBoxSmoother(length=2)
+        left = {'track_id': 1, 'bbox': [0, 0, 20, 50]}
+        right = {'track_id': 2, 'bbox': [100, 0, 120, 50]}
+        smoother.smooth_tracks([left, right])
+        result = smoother.smooth_tracks([right, left])
+        self.assertEqual(result, [right, left])
+
     def test_appearance_keeps_ids_when_motion_predictions_coincide(self):
         import numpy as np
         from src.video_analysis import Tracker
