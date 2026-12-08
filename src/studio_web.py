@@ -132,12 +132,13 @@ def build_studio():
                 with gr.Tabs(selected='result', elem_id='studio-tabs') as panels:
                     with gr.Tab('识别结果', id='result'):
                         playback = gr.Video(label='标注视频', visible=False, interactive=False)
-                        with gr.Row(elem_id='studio-result-nav'):
-                            previous = gr.Button('←', min_width=42, scale=0)
-                            selected = gr.Dropdown([], label='图片 / 视频关键帧', scale=6, show_label=False)
-                            next_button = gr.Button('→', min_width=42, scale=0)
-                        view = gr.Radio([('标注', 'result'), ('原图', 'original'), ('复核', 'review')], value='result', label='视图', scale=3, min_width=0, show_label=False, elem_id='studio-view')
-                        picture = gr.HTML(elem_id='studio-picture')
+                        with gr.Accordion('图片查看', open=True) as frame_panel:
+                            with gr.Row(elem_id='studio-result-nav'):
+                                previous = gr.Button('←', min_width=42, scale=0)
+                                selected = gr.Dropdown([], label='图片 / 视频关键帧', scale=6, show_label=False)
+                                next_button = gr.Button('→', min_width=42, scale=0)
+                            view = gr.Radio([('标注', 'result'), ('原图', 'original'), ('复核', 'review')], value='result', label='视图', scale=3, min_width=0, show_label=False, elem_id='studio-view')
+                            picture = gr.HTML(elem_id='studio-picture')
                         summary = gr.Textbox(label='结论摘要', show_label=False, lines=2, max_lines=5, interactive=False)
                         with gr.Row(elem_id='studio-actions'):
                             save = gr.Button('保存结果', variant='primary')
@@ -247,15 +248,18 @@ def build_studio():
             signature = repr((choices,ctrl.selected,ctrl.active))
             updates = show(ctrl,ctrl.selected,mode) if signature != old else [gr.skip()]*len(display_outputs)
             return ctrl.progress(),gr.update(choices=choices,value=ctrl.selected) if signature!=old else gr.skip(),signature,gr.update(interactive=not ctrl.active),gr.update(interactive=not ctrl.active),*updates
-        playback_path = gr.State(None)
+        playback_state = gr.State(('image', None))
 
-        def playback_update(ctrl, previous_path):
+        def playback_update(ctrl, previous_state):
             path = ctrl.video.preview_video_path() if ctrl.kind == 'video' and not ctrl.active else None
-            if path == previous_path:
-                return gr.skip(), gr.skip()
-            return gr.update(value=path, visible=bool(path)), path
+            state = (ctrl.kind, path)
+            if state == previous_state:
+                return gr.skip(), gr.skip(), gr.skip()
+            return (gr.update(value=path, visible=bool(path)),
+                    gr.update(label='复核关键帧' if ctrl.kind == 'video' else '图片查看', open=not path),
+                    state)
 
-        timer.tick(playback_update, [c, playback_path], [playback, playback_path], queue=False)
+        timer.tick(playback_update, [c, playback_state], [playback, frame_panel, playback_state], queue=False)
         timer.tick(poll,[c,stamp,view],[progress,selected,stamp,files,run]+display_outputs,queue=False)
         selected.input(show,[c,selected,view],display_outputs)
         view.change(lambda ctrl,mode:(ctrl.web_stage(mode), ctrl.result(mode)[1]),[c,view],[picture,summary])
