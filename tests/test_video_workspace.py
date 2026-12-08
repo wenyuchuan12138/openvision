@@ -65,6 +65,13 @@ class VideoTests(unittest.TestCase):
                 record = workspace.snapshot()
                 self.assertEqual(record['status'], 'success', record['error'])
                 self.assertEqual(calls, [('general', '杯子')]*3)
+                playback = cv2.VideoCapture(workspace.preview_video_path())
+                try:
+                    self.assertTrue(playback.isOpened())
+                    self.assertEqual(int(playback.get(cv2.CAP_PROP_FRAME_COUNT)), 30)
+                    self.assertAlmostEqual(playback.get(cv2.CAP_PROP_FPS), 10, places=2)
+                finally:
+                    playback.release()
                 self.assertEqual([len(f['objects']) for f in record['frames']], [1, 1, 1])
                 self.assertEqual({f['objects'][0]['track_id'] for f in record['frames']}, {'1:1'})
                 workspace.review(0, '1:1', 'not_satisfied', '误识别，人工复核')

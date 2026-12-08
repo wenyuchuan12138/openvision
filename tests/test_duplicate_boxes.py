@@ -9,6 +9,17 @@ def detection(box, label='person', score=.8):
 
 
 class DuplicateBoxTests(unittest.TestCase):
+    def test_motion_prediction_keeps_identity_without_previous_box_overlap(self):
+        from src.video_analysis import Tracker
+        tracker = Tracker(smooth=False)
+        old_box = [0, 10, 20, 30]
+        new_box = [60, 10, 80, 30]
+        first = tracker.update([detection(old_box, 'cup')], 0, 0)[0]
+        second = tracker.update([detection(new_box, 'cup')], 1, 1,
+                                motion_boxes={first['track_id']: new_box})[0]
+        self.assertEqual(second['track_id'], first['track_id'])
+        self.assertEqual(second['bbox'], new_box)
+
     def test_synonyms_merge_without_rewriting_display_labels(self):
         full = detection([0, 0, 100, 200], 'television')
         fragment = detection([15, 30, 85, 160], 'TV', .6)

@@ -107,7 +107,7 @@ class VideoWorkspace:
         return yolo.predict(image, conf=.1)
 
     def preview_video_path(self):
-        r = self.snapshot()
+        r = self.record
         if not r or not r.get('id'):
             return None
         for base in (self.directory / r['id'], self.root / r['id']):
@@ -133,18 +133,18 @@ class VideoWorkspace:
             general = r.get('scene') == 'general'
             stride = max(1, round(fps/settings['evidence_fps' if general else 'tracking_fps']))
             actual_fps = fps/stride
-            preview_stride = max(1, round(fps / min(15.0, max(1.0, fps))))
-            preview_fps = fps / preview_stride
+            preview_fps = fps
             r['duration_seconds'] = count/fps
             r['actual_tracking_fps'] = actual_fps
             r['covered_limit_seconds'] = min(count/fps, settings['max_seconds'])
             evidence = TemporalEvidence(r['profile']['checks'], ttl=settings['evidence_ttl_seconds'])
             from src.video_analysis import Tracker
-            from src.supervision_video import H264PreviewWriter, SupervisionVideoAnnotator
-            tracker = Tracker(threshold=.25, max_gap=4) if general else self.tracker_factory(actual_fps)
+            from src.supervision_video import H264PreviewWriter, SupervisionVideoAnnotator, propagate_boxes
+            tracker = Tracker(threshold=.25, max_gap=4, smooth=False) if general else self.tracker_factory(actual_fps)
             sv_annotator = SupervisionVideoAnnotator(trace_length=max(10, round(preview_fps * 2.2)))
-            preview_writer = H264PreviewWriter(jobdir / 'preview.mp4', fps=preview_fps, max_width=960)
+            preview_writer = H264PreviewWriter(jobdir / 'preview.incomplete.mp4', fps=preview_fps, max_width=960)
             latest_sv_items = []
+            previous_gray = None
             epoch, previous, next_check = 1, None, 0.
             stored_bytes = 0
             if self.api is None:
@@ -162,35 +162,42 @@ class VideoWorkspace:
                 if not ok:
                     raise ValueError(f'视频在 {index/fps:.2f} 秒解码失败；已完成结果仍可保存。')
                 r['decoded_seconds'] = (index+1)/fps
-                if index % stride:
-                    if index % preview_stride == 0 and preview_writer is not None:
-                        work_img = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-                        if not r['settings'].get('small_objects', False):
-                            work_img.thumbnail((1280, 1280))
-                        work_bgr = cv2.cvtColor(np.asarray(work_img, dtype=np.uint8), cv2.COLOR_RGB2BGR)
-                        preview_writer.write_bgr(sv_annotator.annotate_bgr(work_bgr, latest_sv_items, show_traces=True))
-                    continue
                 timestamp = index/fps
                 image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-                if not r['settings'].get('small_objects', False):
+                if not settings.get('small_objects', False):
                     image.thumbnail((1280, 1280))
+                work_bgr = cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
+                gray = cv2.cvtColor(work_bgr, cv2.COLOR_BGR2GRAY)
                 small = np.asarray(image.resize((32, 32)), dtype=np.float32)/255
                 # Conservative hard-cut heuristic; this is not a learned shot detector.
                 if previous is not None and float(np.mean(np.abs(small-previous))) > .35:
                     evidence.reset()
-                    tracker = Tracker(threshold=.25, max_gap=4) if general else self.tracker_factory(actual_fps)
+                    tracker = Tracker(threshold=.25, max_gap=4, smooth=False) if general else self.tracker_factory(actual_fps)
                     sv_annotator.reset()
                     latest_sv_items = []
                     epoch += 1
                     r['scene_changes'] += 1
                 previous = small
+                if index % stride:
+                    latest_sv_items = propagate_boxes(previous_gray, gray, latest_sv_items)
+                    previous_gray = gray
+                    preview_writer.write_bgr(sv_annotator.annotate_bgr(work_bgr, latest_sv_items, show_traces=True))
+                    with self.guard:
+                        r['processed_seconds'] = timestamp
+                        r['progress'] = (index+1)/limit
+                    continue
                 if general:
+                    motion_boxes = {
+                        int(item['track_id'].split(':')[1]): item['bbox']
+                        for item in propagate_boxes(previous_gray, gray, latest_sv_items)
+                    }
+                    previous_gray = gray
                     delta_bytes, latest_sv_items = self._general_frame(
-                        image, jobdir, tracker, index//stride, timestamp, epoch, sv_annotator
+                        image, jobdir, tracker, index//stride, timestamp, epoch, sv_annotator,
+                        motion_boxes=motion_boxes,
                     )
                     stored_bytes += delta_bytes
-                    if index % preview_stride == 0 and preview_writer is not None:
-                        work_bgr = cv2.cvtColor(np.asarray(image, dtype=np.uint8), cv2.COLOR_RGB2BGR)
+                    if preview_writer is not None:
                         preview_writer.write_bgr(sv_annotator.annotate_bgr(work_bgr, latest_sv_items, show_traces=True))
                     calls += 1
                     if stored_bytes > 400*1024**2:
@@ -199,6 +206,7 @@ class VideoWorkspace:
                         r['processed_seconds'] = timestamp
                         r['progress'] = (index+1)/limit
                     continue
+                previous_gray = gray
                 with MODEL_LOCK:
                     if self.stop.is_set():
                         break
@@ -265,8 +273,7 @@ class VideoWorkspace:
                         }
                         for tr in tracked
                     ]
-                if index % preview_stride == 0 and preview_writer is not None:
-                    work_bgr = cv2.cvtColor(np.asarray(image, dtype=np.uint8), cv2.COLOR_RGB2BGR)
+                if preview_writer is not None:
                     preview_writer.write_bgr(
                         sv_annotator.annotate_bgr(work_bgr, latest_sv_items, show_traces=not is_evidence_step)
                     )
@@ -280,7 +287,15 @@ class VideoWorkspace:
             r.update(status='failed', error=f'{type(error).__name__}: {error}')
         finally:
             if preview_writer is not None:
-                preview_writer.close()
+                try:
+                    preview_writer.close()
+                    if preview_writer.frames_written:
+                        preview_writer.output_path.replace(jobdir / 'preview.mp4')
+                except Exception as error:
+                    if r['status'] != 'failed':
+                        r.update(status='failed', error=f'标注视频保存失败：{error}')
+                finally:
+                    preview_writer.output_path.unlink(missing_ok=True)
             cap.release()
             if evidence:
                 evidence.reset('task_ended')
@@ -300,7 +315,7 @@ class VideoWorkspace:
                 if torch and torch.cuda.is_available() else None)
             # No credentials, model weights or intermediate inference directories enter exports.
 
-    def _general_frame(self, image, jobdir, tracker, step, timestamp, epoch, sv_annotator=None):
+    def _general_frame(self, image, jobdir, tracker, step, timestamp, epoch, sv_annotator=None, *, motion_boxes=None):
         r = self.record
         path = jobdir/'input.png'
         image.save(path)
@@ -314,7 +329,7 @@ class VideoWorkspace:
             OUTPUT_ROOT.reset(token)
         candidates = result.details.get('objects', result.details.get('detections', []))
         candidates = [o for o in candidates if o.get('verification', {}).get('status', 'match') != 'no_match']
-        objects = tracker.update(candidates, step, timestamp)
+        objects = tracker.update(candidates, step, timestamp, motion_boxes=motion_boxes)
         sv_items = []
         for item in objects:
             item['track_id'] = f'{epoch}:{item["track_id"]}'

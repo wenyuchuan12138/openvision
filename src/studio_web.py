@@ -112,7 +112,7 @@ class StudioBlocks(gr.Blocks):
 def build_studio():
     c = gr.State(Studio, time_to_live=3600, delete_callback=lambda x: x.close())
     stamp = gr.State('')
-    with gr.Tab('图片与视频', id='studio'):
+    with gr.Tab('图片与视频识别', id='studio'):
         with gr.Row(elem_id='studio-shell'):
             with gr.Column(scale=3, min_width=290, elem_id='studio-input'):
                 gr.Markdown('### 素材与任务')
@@ -131,6 +131,7 @@ def build_studio():
             with gr.Column(scale=8, min_width=420, elem_id='studio-main'):
                 with gr.Tabs(selected='result', elem_id='studio-tabs') as panels:
                     with gr.Tab('识别结果', id='result'):
+                        playback = gr.Video(label='标注视频', visible=False, interactive=False)
                         with gr.Row(elem_id='studio-result-nav'):
                             previous = gr.Button('←', min_width=42, scale=0)
                             selected = gr.Dropdown([], label='图片 / 视频关键帧', scale=6, show_label=False)
@@ -201,6 +202,9 @@ def build_studio():
                         runtime = gr.HTML()
                         report_export = gr.Button('下载运行报告')
                         report_file = gr.File(label='运行报告 JSON', visible=False)
+                    with gr.Tab('规则与验收'):
+                        from src.workbench_web import build_workbench_tabs
+                        build_workbench_tabs(include_video=False)
         timer = gr.Timer(1)
 
         config_inputs = [name, checks, styles, threshold, text_threshold, ppe]
@@ -242,6 +246,15 @@ def build_studio():
             signature = repr((choices,ctrl.selected,ctrl.active))
             updates = show(ctrl,ctrl.selected,mode) if signature != old else [gr.skip()]*len(display_outputs)
             return ctrl.progress(),gr.update(choices=choices,value=ctrl.selected) if signature!=old else gr.skip(),signature,gr.update(interactive=not ctrl.active),gr.update(interactive=not ctrl.active),*updates
+        playback_path = gr.State(None)
+
+        def playback_update(ctrl, previous_path):
+            path = ctrl.video.preview_video_path() if ctrl.kind == 'video' and not ctrl.active else None
+            if path == previous_path:
+                return gr.skip(), gr.skip()
+            return gr.update(value=path, visible=bool(path)), path
+
+        timer.tick(playback_update, [c, playback_path], [playback, playback_path], queue=False)
         timer.tick(poll,[c,stamp,view],[progress,selected,stamp,files,run]+display_outputs,queue=False)
         selected.input(show,[c,selected,view],display_outputs)
         view.change(lambda ctrl,mode:(ctrl.web_stage(mode), ctrl.result(mode)[1]),[c,view],[picture,summary])

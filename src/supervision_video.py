@@ -16,6 +16,40 @@ from PIL import Image
 import supervision as sv
 
 
+def propagate_boxes(previous, current, items):
+    """Move boxes between detector updates using consistent local feature motion."""
+    if previous is None or not items:
+        return []
+    height, width = current.shape
+    updated = []
+    for item in items:
+        box = np.asarray(item['bbox'], dtype=np.float32)
+        x1, y1, x2, y2 = box.astype(int)
+        left, top = max(0, x1), max(0, y1)
+        crop = previous[top:min(height, y2), left:min(width, x2)]
+        if min(crop.shape) < 5:
+            continue
+        points = cv2.goodFeaturesToTrack(crop, 20, .02, 3)
+        if points is None or len(points) < 3:
+            continue
+        points += np.array([left, top], dtype=np.float32)
+        followed, found, _ = cv2.calcOpticalFlowPyrLK(previous, current, points, None)
+        if followed is None:
+            continue
+        returned, back, _ = cv2.calcOpticalFlowPyrLK(current, previous, followed, None)
+        if returned is None:
+            continue
+        good = found.ravel().astype(bool) & back.ravel().astype(bool)
+        good &= np.linalg.norm((points - returned).reshape(-1, 2), axis=1) < 1.5
+        if np.count_nonzero(good) < max(3, len(points) // 2):
+            continue
+        dx, dy = np.median((followed - points).reshape(-1, 2)[good], axis=0)
+        moved = np.clip(box + [dx, dy, dx, dy], 0, [width, height, width, height])
+        if moved[2] > moved[0] and moved[3] > moved[1]:
+            updated.append({**item, 'bbox': moved.tolist()})
+    return updated
+
+
 @lru_cache(maxsize=1)
 def resolve_cjk_font_path():
     """Find a system CJK TrueType font on Windows or Linux/Colab for `sv.RichLabelAnnotator`."""
@@ -286,7 +320,7 @@ class H264PreviewWriter:
 
     def __init__(self, output_path, fps=12.0, max_width=1280):
         self.output_path = Path(output_path)
-        self.fps = max(1.0, min(30.0, float(fps)))
+        self.fps = float(fps)
         self.max_width = int(max_width)
         self._container = None
         self._stream = None
@@ -304,7 +338,7 @@ class H264PreviewWriter:
             import av
             from fractions import Fraction
             self._container = av.open(str(self.output_path), mode="w")
-            rate = Fraction(int(round(self.fps * 100)), 100)
+            rate = Fraction(self.fps).limit_denominator(100_000)
             self._stream = self._container.add_stream("libx264", rate=rate)
             self._stream.width = ew
             self._stream.height = eh
@@ -336,17 +370,19 @@ class H264PreviewWriter:
         elif self._cv_writer is not None and self._cv_writer.isOpened():
             self._cv_writer.write(frame_bgr)
             self.frames_written += 1
+        else:
+            raise RuntimeError('无法启动视频编码器。')
 
     def close(self):
         try:
             if self._stream is not None and self._container is not None:
-                for packet in self._stream.encode():
-                    self._container.mux(packet)
-                self._container.close()
+                try:
+                    for packet in self._stream.encode():
+                        self._container.mux(packet)
+                finally:
+                    self._container.close()
             elif self._cv_writer is not None:
                 self._cv_writer.release()
-        except Exception:
-            pass
         finally:
             self._container = None
             self._stream = None

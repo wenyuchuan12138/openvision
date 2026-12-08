@@ -2,7 +2,7 @@
 from src import workbench as ops
 
 
-def build_workbench_tabs():
+def build_workbench_tabs(*, include_video=True):
     import gradio as gr
     from src.scenes import GENERAL, CONSTRUCTION
     scenes = [(s.title, s.key) for s in (GENERAL, CONSTRUCTION)]
@@ -55,6 +55,9 @@ def build_workbench_tabs():
         evaluate = gr.Button("对比保存版本与当前版本")
         metrics, metrics_file = gr.JSON(label="误报、漏报、Precision / Recall / F1"), gr.File(label="下载验收报告", interactive=False)
         evaluate.click(friendly(ops.evaluate_samples), samples, [metrics, metrics_file], concurrency_id="models", concurrency_limit=1)
+
+    if not include_video:
+        return
 
     with gr.Tab("视频分析"):
         gr.Markdown("上传短视频进行有界抽帧、目标跟踪和事件合并。连续三次采样匹配才标记持续出现；不会检查未采样时段。轨迹编号可能因遮挡、快速移动或镜头切换改变。")

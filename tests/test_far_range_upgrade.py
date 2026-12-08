@@ -502,9 +502,11 @@ class FarRangeUpgradeTests(unittest.TestCase):
             preview_mp4 = studio.video.preview_video_path()
             self.assertIsNotNone(preview_mp4)
             self.assertTrue(Path(preview_mp4).is_file())
-            stage_html = studio.web_stage('result')
-            self.assertIn('ov-sv-video', stage_html)
-            self.assertIn('data:video/mp4;base64,', stage_html)
+            from app import demo
+            players = [component for component in demo.config['components']
+                       if component['type'] == 'video' and component['props'].get('label') == '标注视频']
+            self.assertEqual(len(players), 1)
+            self.assertIn('ovp-stage', studio.web_stage('result'))
             studio.close()
 
 

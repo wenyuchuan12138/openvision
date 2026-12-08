@@ -11,22 +11,25 @@ from src.postprocess import nms_by_label, label_key
 
 
 class Tracker:
-    def __init__(self, threshold=.3, max_gap=2):
+    def __init__(self, threshold=.3, max_gap=2, *, smooth=True):
         self.threshold, self.max_gap = threshold, max_gap
         self.tracks = {}
         self.next_id = 1
-        try:
-            from src.supervision_video import SupervisionBoxSmoother
-            self.smoother = SupervisionBoxSmoother(length=4)
-        except Exception:
-            self.smoother = None
+        self.smoother = None
+        if smooth:
+            try:
+                from src.supervision_video import SupervisionBoxSmoother
+                self.smoother = SupervisionBoxSmoother(length=4)
+            except ImportError:
+                pass
 
-    def update(self, objects, step, timestamp):
+    def update(self, objects, step, timestamp, *, motion_boxes=None):
         objects = nms_by_label([{**o, 'score': o.get('score', 1.)} for o in objects])
+        motion_boxes = motion_boxes or {}
         active = [t for t in self.tracks.values() if step - t["last_step"] <= self.max_gap]
         scores = np.zeros((len(active), len(objects)))
         for i, track in enumerate(active):
-            tb = track["bbox"]
+            tb = motion_boxes.get(track["track_id"], track["bbox"])
             tcx, tcy = (tb[0] + tb[2]) * .5, (tb[1] + tb[3]) * .5
             tspan = max(16.0, tb[2] - tb[0], tb[3] - tb[1])
             for j, obj in enumerate(objects):
