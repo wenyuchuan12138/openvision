@@ -46,6 +46,39 @@ class FakeTracker:
 
 
 class VideoTests(unittest.TestCase):
+    def test_short_detection_gap_is_backfilled_only_after_recovery(self):
+        from src.supervision_video import H264PreviewWriter
+
+        item = dict(label='person', bbox=[20, 10, 70, 110], score=.9)
+        detections = iter([[item], [], [item], []])
+
+        class GeneralAPI:
+            def run(self, scene, path, **kwargs):
+                return RecognitionResult(Image.open(path).convert('RGB'), 'person',
+                                         {'objects': next(detections)}, scene=scene)
+
+        written = []
+
+        def capture(writer, frame, items, annotator):
+            written.append([item['track_id'] for item in items])
+
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'clip.avi'
+            video(path)
+            workspace = VideoWorkspace(Path(root) / 'store', api=GeneralAPI())
+            try:
+                with patch('src.supervision_video.propagate_boxes', side_effect=lambda a, b, items: items), \
+                     patch.object(H264PreviewWriter, 'write_annotated', capture):
+                    workspace.start(path, scene='general', query='person', tracking_fps=1)
+                    workspace.worker.join(20)
+                record = workspace.snapshot()
+                self.assertEqual(record['status'], 'success', record['error'])
+                self.assertEqual(written[:30], [['1:1']] * 30)
+                self.assertEqual(written[30:], [[]] * 10)
+                self.assertEqual(record['frames'][1]['objects'], [])
+            finally:
+                workspace.close()
+
     def test_fractional_video_sampling_keeps_detection_and_review_in_sync(self):
         class GeneralAPI:
             def run(self, scene, path, **kwargs):

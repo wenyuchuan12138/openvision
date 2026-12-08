@@ -15,6 +15,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 from src.execution_context import MODEL_LOCK, OUTPUT_ROOT
 from src.image_workspace import now
+from src.postprocess import calculate_iou, label_key
 from src.run_manifest import run_manifest
 from src.site_profiles import DEFAULT_PROFILE, validate_profile
 from src.video_tracking import PersonTracker, TemporalEvidence, associate
@@ -219,9 +220,10 @@ class VideoWorkspace:
                 if is_evidence_step:
                     next_check += evidence_period
                 if general:
+                    propagated = propagate_boxes(previous_gray, gray, latest_sv_items)
                     motion_boxes = {
                         int(item['track_id'].split(':')[1]): item['bbox']
-                        for item in propagate_boxes(previous_gray, gray, latest_sv_items)
+                        for item in propagated
                     }
                     previous_gray = gray
                     delta_bytes, latest_sv_items = self._general_frame(
@@ -231,6 +233,16 @@ class VideoWorkspace:
                     stored_bytes += delta_bytes
                     flush_waiting({item['track_id'] for item in latest_sv_items
                                    if not item['pending_confirmation']})
+                    detected_ids = {item['track_id'] for item in latest_sv_items}
+                    missed = [
+                        {**item, 'pending_confirmation': True}
+                        for item in propagated
+                        if not item['pending_confirmation'] and item['track_id'] not in detected_ids
+                        and not any(label_key(item['label']) == label_key(other['label'])
+                                    and calculate_iou(item['bbox'], other['bbox']) >= .3
+                                    for other in latest_sv_items)
+                    ]
+                    latest_sv_items.extend(missed)
                     write_preview(work_bgr, latest_sv_items)
                     calls += 1
                     if stored_bytes > 400*1024**2:
@@ -374,6 +386,7 @@ class VideoWorkspace:
             sv_items.append({
                 'bbox': item['bbox'],
                 'track_id': item['track_id'],
+                'label': item['label'],
                 'score': item.get('score', .85),
                 'pending_confirmation': pending,
                 'status': st,
