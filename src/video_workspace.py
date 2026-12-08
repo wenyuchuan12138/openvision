@@ -181,7 +181,7 @@ class VideoWorkspace:
                 if index % stride:
                     latest_sv_items = propagate_boxes(previous_gray, gray, latest_sv_items)
                     previous_gray = gray
-                    preview_writer.write_bgr(sv_annotator.annotate_bgr(work_bgr, latest_sv_items, show_traces=True))
+                    preview_writer.write_annotated(work_bgr, latest_sv_items, sv_annotator)
                     with self.guard:
                         r['processed_seconds'] = timestamp
                         r['progress'] = (index+1)/limit
@@ -201,7 +201,7 @@ class VideoWorkspace:
                     )
                     stored_bytes += delta_bytes
                     if preview_writer is not None:
-                        preview_writer.write_bgr(sv_annotator.annotate_bgr(work_bgr, latest_sv_items, show_traces=True))
+                        preview_writer.write_annotated(work_bgr, latest_sv_items, sv_annotator)
                     calls += 1
                     if stored_bytes > 400*1024**2:
                         raise ValueError('关键帧已达 400 MB 限制，请缩短视频或降低检查频率。')
@@ -275,9 +275,7 @@ class VideoWorkspace:
                         for tr in tracked
                     ]
                 if preview_writer is not None:
-                    preview_writer.write_bgr(
-                        sv_annotator.annotate_bgr(work_bgr, latest_sv_items, show_traces=True)
-                    )
+                    preview_writer.write_annotated(work_bgr, latest_sv_items, sv_annotator)
                 with self.guard:
                     r['processed_seconds'] = timestamp
                     r['progress'] = (index+1)/limit

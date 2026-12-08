@@ -397,6 +397,19 @@ class H264PreviewWriter:
         else:
             raise RuntimeError('无法启动视频编码器。')
 
+    def write_annotated(self, frame_bgr, items, annotator):
+        height, width = frame_bgr.shape[:2]
+        if self._size is None:
+            self._init_size(width, height)
+        output_width, output_height = self._size
+        if self._size != (width, height):
+            frame_bgr = cv2.resize(frame_bgr, self._size, interpolation=cv2.INTER_AREA)
+            sx, sy = output_width / width, output_height / height
+            items = [{**item, 'bbox': [item['bbox'][0] * sx, item['bbox'][1] * sy,
+                                       item['bbox'][2] * sx, item['bbox'][3] * sy]}
+                     for item in items]
+        self.write_bgr(annotator.annotate_bgr(frame_bgr, items))
+
     def close(self):
         try:
             if self._stream is not None and self._container is not None:
