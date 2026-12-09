@@ -148,7 +148,7 @@ class VideoTests(unittest.TestCase):
             writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*'MJPG'), 10, (160, 120))
             try:
                 for i in range(10):
-                    writer.write(np.full((120, 160, 3), 0 if i < 4 else 255, np.uint8))
+                    writer.write(np.full((120, 160, 3), 80 if i < 4 else 145, np.uint8))
             finally:
                 writer.release()
             workspace = VideoWorkspace(Path(root) / 'store', api=GeneralAPI())
@@ -158,7 +158,9 @@ class VideoTests(unittest.TestCase):
                 record = workspace.snapshot()
                 self.assertEqual(record['status'], 'success', record['error'])
                 self.assertEqual(record['scene_changes'], 1)
-                self.assertEqual(colors, [0, 255])
+                self.assertEqual(colors, [80, 145])
+                self.assertEqual([(frame['time'], frame['objects'][0]['track_id'])
+                                  for frame in record['frames']], [(0., '1:1'), (.4, '2:1')])
             finally:
                 workspace.close()
 

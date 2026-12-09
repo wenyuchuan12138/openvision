@@ -36,6 +36,22 @@ def _file_sha256(path):
     return digest.hexdigest()
 
 
+def _hard_cut(previous, current):
+    difference = float(cv2.absdiff(previous, current).mean()) / 255
+    if difference > .35:
+        return True
+    if difference <= .17:
+        return False
+    # Require a change in the color distribution as well as pixel positions
+    # so pans and moving workers are less likely to restart the tracker.
+    distributions = []
+    for frame in (previous, current):
+        blue, green, red = cv2.split(frame // 64)
+        counts = np.bincount((blue + 4 * green + 16 * red).ravel(), minlength=64)
+        distributions.append(np.sqrt(counts / counts.sum()))
+    return np.linalg.norm(distributions[0] - distributions[1]) > .24 * np.sqrt(2)
+
+
 class VideoWorkspace:
     def __init__(self, root=None, api=None, detector=None, tracker_factory=None):
         self.root = Path(root or Path(__file__).resolve().parents[1]/'.runtime/video_workbench')
@@ -221,16 +237,17 @@ class VideoWorkspace:
                     image.thumbnail((1280, 1280))
                 work_bgr = cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
                 gray = cv2.cvtColor(work_bgr, cv2.COLOR_BGR2GRAY)
-                small = np.asarray(image.resize((32, 32)), dtype=np.float32)/255
-                # Conservative hard-cut heuristic; this is not a learned shot detector.
-                if previous is not None and float(np.mean(np.abs(small-previous))) > .35:
+                small = cv2.resize(work_bgr, (32, 32), interpolation=cv2.INTER_AREA)
+                if previous is not None and _hard_cut(previous, small):
                     flush_waiting()
                     evidence.reset()
                     tracker = Tracker(threshold=.25, max_gap=4, smooth=False) if general else self.tracker_factory(actual_fps)
                     sv_annotator.reset()
                     latest_sv_items = []
                     missed_items = []
+                    previous_gray = missed_gray = None
                     next_detection = index
+                    next_check = timestamp
                     epoch += 1
                     r['scene_changes'] += 1
                 previous = small
