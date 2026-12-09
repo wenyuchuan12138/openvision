@@ -53,6 +53,27 @@ class StudioTests(unittest.TestCase):
                 self.assertEqual(start.call_args.kwargs['query'], '杯子')
             c.close()
 
+    def test_followup_preserves_other_images_in_the_batch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first, second = root/'first.png', root/'second.png'
+            for path in (first, second):
+                Image.new('RGB', (32, 32)).save(path)
+            c = Studio(root/'store', API())
+            try:
+                c.upload([first, second])
+                c.start('general', 'cat', DEFAULT_PROFILE)
+                c.worker.join(10)
+                untouched, parent = c.images.ids
+                c.select(parent)
+                c.follow('有几个')
+                c.worker.join(10)
+                self.assertEqual(c.images.ids, [untouched, c.selected])
+                self.assertEqual(c.images.workspace.tasks[c.selected]['parent_id'], parent)
+                self.assertEqual(c.images.workspace.tasks[untouched]['status'], 'success')
+            finally:
+                c.close()
+
     def test_video_review_renders_latest_decision_without_changing_model(self):
         with tempfile.TemporaryDirectory() as directory:
             c,image=self.create(directory)

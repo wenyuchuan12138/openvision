@@ -111,8 +111,10 @@ class Studio:
     def follow(self, query, profile=None):
         if self.active or self.kind != 'image' or not self.selected:
             raise ValueError('先选择一张完成的通用识别图片。')
-        self.images.ids = self.images.workspace.followup(self.selected, query, profile or self.profile)
-        self.selected = None
+        index = self.images.ids.index(self.selected)
+        [child] = self.images.workspace.followup(self.selected, query, profile or self.profile)
+        self.images.ids[index] = child
+        self.select(child)
         self._images_run()
 
     def change_scene(self, scene):
