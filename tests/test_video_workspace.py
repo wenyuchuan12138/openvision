@@ -470,6 +470,41 @@ class VideoTests(unittest.TestCase):
             self.assertTrue(Path(c.export(identity)).exists())
             c.close()
 
+    def test_inference_failure_preserves_frames_awaiting_confirmation(self):
+        from src.supervision_video import H264PreviewWriter
+        calls = iter([True, False])
+
+        class FailingAPI:
+            def run(self, scene, path, **kwargs):
+                if not next(calls):
+                    raise RuntimeError('detector stopped')
+                item = dict(label='cup', bbox=[20, 10, 70, 110], score=.35)
+                return RecognitionResult(Image.open(path).convert('RGB'), 'cup',
+                                         {'objects': [item]}, scene=scene)
+
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)/'clip.avi'
+            video(path, count=20)
+            c = VideoWorkspace(Path(root)/'store', api=FailingAPI())
+            written = []
+            write = H264PreviewWriter.write_annotated
+
+            def capture(writer, frame, items, annotator):
+                written.append(items)
+                return write(writer, frame, items, annotator)
+
+            try:
+                with patch.object(H264PreviewWriter, 'write_annotated', capture):
+                    c.start(path, scene='general', query='杯子', tracking_fps=1)
+                    c.worker.join(20)
+                self.assertEqual(c.record['status'], 'failed')
+                self.assertEqual(c.record['error'], 'RuntimeError: detector stopped')
+                self.assertEqual(c.record['preview_seconds'], 1.)
+                self.assertTrue(Path(c.preview_video_path()).is_file())
+                self.assertEqual(written, [[]] * 10)
+            finally:
+                c.close()
+
     def test_import_path_checksum_and_conflict(self):
         with tempfile.TemporaryDirectory() as root:
             c = self.make_job(root)

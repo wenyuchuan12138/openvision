@@ -147,6 +147,7 @@ class VideoWorkspace:
         r = self.record
         evidence = None
         preview_writer = None
+        waiting_frames = []
         calls = 0
         try:
             r['status'] = 'running'
@@ -171,17 +172,16 @@ class VideoWorkspace:
             sv_annotator = SupervisionVideoAnnotator(trace_length=max(10, round(preview_fps * 2.2)))
             preview_writer = H264PreviewWriter(jobdir / 'preview.incomplete.mp4', fps=preview_fps,
                                                max_side=1920 if small_objects else 960)
-            waiting_frames = []
             waiting_bytes = 0
 
             def flush_waiting(confirmed=()):
-                nonlocal waiting_bytes
-                for frame, items in waiting_frames:
+                nonlocal waiting_frames, waiting_bytes
+                frames, waiting_frames = waiting_frames, []
+                waiting_bytes = 0
+                for frame, items in frames:
                     visible = [item for item in items
                                if not item.get('pending_confirmation') or item['track_id'] in confirmed]
                     preview_writer.write_annotated(frame, visible, sv_annotator)
-                waiting_frames.clear()
-                waiting_bytes = 0
 
             def write_preview(frame, items):
                 nonlocal waiting_bytes
@@ -378,7 +378,11 @@ class VideoWorkspace:
         finally:
             if preview_writer is not None:
                 try:
-                    preview_writer.close()
+                    try:
+                        if waiting_frames:
+                            flush_waiting()
+                    finally:
+                        preview_writer.close()
                     if preview_writer.frames_written:
                         preview_writer.output_path.replace(jobdir / 'preview.mp4')
                         r['preview_seconds'] = preview_writer.frames_written / preview_writer.fps
