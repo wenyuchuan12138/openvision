@@ -47,6 +47,20 @@ class DuplicateBoxTests(unittest.TestCase):
         annotator.annotate_bgr(frame, [{**person, 'bbox': [75, 70, 95, 100]}])
         self.assertEqual(len(annotator.trace_annotator.trace.get(1)), 1)
 
+    def test_motion_recovers_id_after_miss_only_with_similar_appearance(self):
+        import numpy as np
+        from src.video_analysis import Tracker
+
+        red = np.full((100, 180, 3), [220, 35, 20], dtype=np.uint8)
+        blue = red[:, :, ::-1].copy()
+        for image, expected in ((red, 1), (blue, 2)):
+            tracker = Tracker(smooth=False)
+            tracker.update([detection([10, 10, 40, 40])], 0, 0, image=red)
+            tracker.update([detection([35, 10, 65, 40])], 1, 1, image=red)
+            self.assertEqual(tracker.update([], 2, 2, image=red), [])
+            recovered = tracker.update([detection([85, 10, 115, 40])], 3, 3, image=image)
+            self.assertEqual(recovered[0]['track_id'], expected)
+
     def test_ambiguous_motion_does_not_move_box_between_groups(self):
         from unittest.mock import patch
         import numpy as np

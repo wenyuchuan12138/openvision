@@ -45,6 +45,12 @@ class Tracker:
         scores = np.zeros((len(active), len(objects)))
         for i, track in enumerate(active):
             tb = motion_boxes.get(track["track_id"], track["bbox"])
+            # One missed detection can interrupt optical flow. Use the last
+            # measured motion only as a recovery candidate, never to draw a box.
+            recovery = None
+            if (track["track_id"] not in motion_boxes and step - track["last_step"] == 2
+                    and track.get("velocity") is not None):
+                recovery = np.asarray(tb) + 2 * np.asarray(track["velocity"])
             tcx, tcy = (tb[0] + tb[2]) * .5, (tb[1] + tb[3]) * .5
             tspan = max(16.0, tb[2] - tb[0], tb[3] - tb[1])
             for j, obj in enumerate(objects):
@@ -61,6 +67,10 @@ class Tracker:
                     prior, current = track.get('appearance'), appearances[j]
                     if scores[i, j] > 0 and prior is not None and current is not None:
                         scores[i, j] += .2 * (float(np.dot(prior, current)) - .5)
+                    elif recovery is not None and prior is not None and current is not None:
+                        overlap = calculate_iou(recovery, ob)
+                        if overlap >= .4 and float(np.dot(prior, current)) >= .85:
+                            scores[i, j] = .35 + .1 * overlap
         assigned = {}
         if scores.size:
             left, right = linear_sum_assignment(-scores)
@@ -75,6 +85,8 @@ class Tracker:
                 self.next_id += 1
             confirmed = obj.get("verification", {}).get("status", "match") == "match"
             adjacent = track["last_step"] == step - 1
+            if appearances[j] is not None:
+                track["velocity"] = (np.asarray(obj["bbox"]) - track["bbox"]).tolist() if adjacent else None
             track["streak"] = (track["streak"] + 1 if track["last_step"] == step - 1 else 1) if confirmed else 0
             for kind, status in obj.get("ppe_status", {}).items():
                 history = track.setdefault("ppe_history", {}).setdefault(kind, {"streak": 0, "events": []})
