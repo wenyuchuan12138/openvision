@@ -33,6 +33,24 @@ class DuplicateBoxTests(unittest.TestCase):
         self.assertEqual(sizes.count((900, 900)), 1)
         self.assertGreaterEqual(sizes.count((640, 640)), 2)
 
+    def test_worker_slicer_discards_side_fragment_and_keeps_small_worker(self):
+        from unittest.mock import Mock, patch
+        import numpy as np
+        from PIL import Image
+        import supervision as sv
+        from src.supervision_video import sliced_person_detections
+
+        worker = [40, 20, 140, 220]
+        fragment = [100, 20, 141, 220]
+        small_worker = [80, 150, 105, 215]
+        detector = Mock()
+        detector.predict.return_value = [detection(worker)]
+        sliced = sv.Detections(xyxy=np.array([fragment, small_worker]),
+                               confidence=np.array([.5, .4]), class_id=np.array([0, 0]))
+        with patch('src.supervision_video.sv.InferenceSlicer', return_value=Mock(return_value=sliced)):
+            rows = sliced_person_detections(Image.new('RGB', (900, 900)), detector)
+        self.assertCountEqual([row['bbox'] for row in rows], [worker, small_worker])
+
     def test_smoothing_preserves_box_identity_when_input_order_changes(self):
         from src.supervision_video import SupervisionBoxSmoother
         smoother = SupervisionBoxSmoother(length=2)

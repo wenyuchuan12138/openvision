@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 from PIL import Image
 import supervision as sv
+from src.safety_geometry import area, intersection
 
 
 def propagate_boxes(previous, current, items):
@@ -347,19 +348,30 @@ def sliced_person_detections(image_pil, yolo_detector, conf=0.12):
         thread_workers=1,
     )
     merged = slicer(bgr)
-    # Combine with full-frame pass so large foreground workers are never split
-    all_xyxy = list(merged.xyxy.tolist()) + [d["bbox"] for d in full_preds]
-    all_conf = list(merged.confidence.tolist()) + [float(d.get("score", conf)) for d in full_preds]
-    if not all_xyxy:
+    # A slice edge can cut off the side of a person already detected in the
+    # full frame. A narrow, vertically aligned fragment should not get an ID.
+    full_boxes = [d["bbox"] for d in full_preds if d.get("score", conf) >= .3]
+    combined = [
+        (box, score) for box, score in zip(merged.xyxy.tolist(), merged.confidence.tolist())
+        if not any(
+            area(box) < .65 * area(full)
+            and intersection(box, full) >= .85 * area(box)
+            and max(abs(box[1] - full[1]), abs(box[3] - full[3])) <= .15 * (full[3] - full[1])
+            for full in full_boxes
+        )
+    ]
+    combined.extend((d["bbox"], d.get("score", conf)) for d in full_preds)
+    if not combined:
         return []
-    combined = sv.Detections(
-        xyxy=np.asarray(all_xyxy, dtype=np.float32).reshape(-1, 4),
-        confidence=np.asarray(all_conf, dtype=np.float32),
-        class_id=np.zeros(len(all_xyxy), dtype=int),
+    boxes, scores = zip(*combined)
+    detections = sv.Detections(
+        xyxy=np.asarray(boxes, dtype=np.float32).reshape(-1, 4),
+        confidence=np.asarray(scores, dtype=np.float32),
+        class_id=np.zeros(len(boxes), dtype=int),
     ).with_nmm(threshold=0.5, class_agnostic=True)
     return [
         {"label": "person", "bbox": [float(v) for v in box], "score": float(sc)}
-        for box, sc in zip(combined.xyxy.tolist(), combined.confidence.tolist())
+        for box, sc in zip(detections.xyxy.tolist(), detections.confidence.tolist())
     ]
 
 
