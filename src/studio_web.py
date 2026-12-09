@@ -170,7 +170,7 @@ def build_studio():
                         with gr.Row():
                             name = gr.Textbox(value='默认工地', label='配置名称')
                             ppe = gr.Checkbox(value=True,label='专用装备复核')
-                            small_objects = gr.Checkbox(value=False,label='小目标增强（实验）',info='保留原图并分块检测；耗时增加，新增框需复核。')
+                            small_objects = gr.Checkbox(value=False,label='小目标增强（实验）',info='使用原始分辨率分块检测，标注视频长边最高 1920 像素。处理耗时增加，新增框需复核。')
                         checks = gr.CheckboxGroup(CHECKS,value=['helmet','vest'],label='检查项')
                         styles = gr.CheckboxGroup(STYLES,value=DEFAULT_PROFILE['allowed_styles'],label='允许的工作服款式（当前模型需复核）')
                         with gr.Accordion('视频采样', open=False):

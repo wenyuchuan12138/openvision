@@ -131,6 +131,7 @@ class VideoWorkspace:
             if not cap.isOpened() or not all(math.isfinite(v) and v > 0 for v in (fps, count, width, height)) or width*height > 25_000_000:
                 raise ValueError('无法读取视频或画面超过 2500 万像素。')
             settings = r['settings']
+            small_objects = settings['small_objects']
             general = r.get('scene') == 'general'
             actual_fps = min(fps, settings['tracking_fps'])
             detection_period = fps / actual_fps
@@ -144,7 +145,8 @@ class VideoWorkspace:
             from src.supervision_video import H264PreviewWriter, SupervisionVideoAnnotator, propagate_boxes
             tracker = Tracker(threshold=.25, max_gap=4, smooth=False) if general else self.tracker_factory(actual_fps)
             sv_annotator = SupervisionVideoAnnotator(trace_length=max(10, round(preview_fps * 2.2)))
-            preview_writer = H264PreviewWriter(jobdir / 'preview.incomplete.mp4', fps=preview_fps, max_width=960)
+            preview_writer = H264PreviewWriter(jobdir / 'preview.incomplete.mp4', fps=preview_fps,
+                                               max_side=1920 if small_objects else 960)
             waiting_frames = []
             waiting_bytes = 0
 
@@ -191,7 +193,7 @@ class VideoWorkspace:
                 r['decoded_seconds'] = (index+1)/fps
                 timestamp = index/fps
                 image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-                if not settings.get('small_objects', False):
+                if not small_objects:
                     image.thumbnail((1280, 1280))
                 work_bgr = cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
                 gray = cv2.cvtColor(work_bgr, cv2.COLOR_BGR2GRAY)

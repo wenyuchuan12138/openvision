@@ -228,6 +228,13 @@ class VideoTests(unittest.TestCase):
                     self.assertEqual(observed, [(expected, enabled)])
                     with Image.open(workspace.frame_path(original=True)) as image:
                         self.assertEqual(image.size, expected)
+                    capture = cv2.VideoCapture(str(workspace.preview_video_path()))
+                    try:
+                        decoded, frame = capture.read()
+                        self.assertTrue(decoded)
+                        self.assertEqual(frame.shape[:2], (900, 1440) if enabled else (600, 960))
+                    finally:
+                        capture.release()
                 finally:
                     workspace.close()
 

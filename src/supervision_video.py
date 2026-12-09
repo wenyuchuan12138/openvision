@@ -363,10 +363,10 @@ def sliced_person_detections(image_pil, yolo_detector, conf=0.12):
 class H264PreviewWriter:
     """Browser-compatible H.264 (`libx264`, `yuv420p`) MP4 writer using PyAV (`av`), with OpenCV fallback."""
 
-    def __init__(self, output_path, fps=12.0, max_width=1280):
+    def __init__(self, output_path, fps=12.0, max_side=1280):
         self.output_path = Path(output_path)
         self.fps = float(fps)
-        self.max_width = int(max_width)
+        self.max_side = int(max_side)
         self._container = None
         self._stream = None
         self._cv_writer = None
@@ -374,7 +374,7 @@ class H264PreviewWriter:
         self.frames_written = 0
 
     def _init_size(self, w, h):
-        scale = min(1.0, self.max_width / float(max(1, w)))
+        scale = min(1.0, self.max_side / max(w, h, 1))
         # yuv420p requires even width & height
         ew = max(16, int(round(w * scale)) & ~1)
         eh = max(16, int(round(h * scale)) & ~1)
