@@ -423,6 +423,7 @@ class H264PreviewWriter:
         self.max_side = int(max_side)
         self._container = None
         self._stream = None
+        self._last_packet = None
         self._size = None
         self.frames_written = 0
         self.duration_seconds = 0.
@@ -465,10 +466,17 @@ class H264PreviewWriter:
         timestamp = self.frames_written / self.fps if timestamp is None else timestamp
         av_frame.pts = round(timestamp / self.time_base)
         av_frame.time_base = self.time_base
-        for packet in self._stream.encode(av_frame):
-            self._container.mux(packet)
+        self._mux_before_last(self._stream.encode(av_frame))
         self.frames_written += 1
         self.duration_seconds = timestamp + 1 / self.fps
+
+    def _mux_before_last(self, packets):
+        # Keep the last packet until the clip boundary is known. This lets
+        # the final frame end at the requested time even on variable-rate input.
+        for packet in packets:
+            if self._last_packet is not None:
+                self._container.mux(self._last_packet)
+            self._last_packet = packet
 
     def prepare_overlay(self, frame_bgr, items):
         height, width = frame_bgr.shape[:2]
@@ -487,14 +495,20 @@ class H264PreviewWriter:
         frame_bgr, items = self.prepare_overlay(frame_bgr, items)
         self.write_bgr(annotator.annotate_bgr(frame_bgr, items), timestamp)
 
-    def close(self):
+    def close(self, end_time=None):
         try:
             if self._stream is not None and self._container is not None:
                 try:
-                    for packet in self._stream.encode():
+                    self._mux_before_last(self._stream.encode())
+                    packet = self._last_packet
+                    if packet is not None:
+                        if end_time is not None and end_time > float(packet.pts * packet.time_base):
+                            packet.duration = round(end_time / packet.time_base) - packet.pts
+                            self.duration_seconds = end_time
                         self._container.mux(packet)
                 finally:
                     self._container.close()
         finally:
             self._container = None
             self._stream = None
+            self._last_packet = None

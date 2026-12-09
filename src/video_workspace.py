@@ -147,6 +147,7 @@ class VideoWorkspace:
         r = self.record
         evidence = None
         preview_writer = None
+        preview_end = None
         waiting_frames = []
         calls = 0
         try:
@@ -239,6 +240,7 @@ class VideoWorkspace:
                 previous_timestamp = timestamp
                 timestamp = relative if math.isfinite(relative) and relative > timestamp else timestamp + 1 / fps
                 if timestamp + 1e-6 >= settings['max_seconds']:
+                    preview_end = float(settings['max_seconds'])
                     break
                 r['decoded_seconds'] = timestamp + 1 / fps
                 progress = min(1., r['decoded_seconds'] / limit)
@@ -394,8 +396,10 @@ class VideoWorkspace:
                         if waiting_frames:
                             flush_waiting()
                     finally:
-                        preview_writer.close()
+                        preview_writer.close(end_time=preview_end)
                     if preview_writer.frames_written:
+                        if preview_end is not None:
+                            r['decoded_seconds'] = min(r['decoded_seconds'], preview_end)
                         preview_writer.output_path.replace(jobdir / 'preview.mp4')
                         r['preview_seconds'] = preview_writer.duration_seconds
                         r['duration_seconds'] = max(r['duration_seconds'], r['preview_seconds'])

@@ -169,6 +169,13 @@ class VideoTests(unittest.TestCase):
                 self.assertEqual(workspace.record['scene_changes'], 0)
                 with av.open(workspace.preview_video_path()) as result:
                     self.assertEqual([round(frame.time * 1000) for frame in result.decode(video=0)], timestamps)
+                workspace.start(path, scene='general', query='person', max_seconds=1)
+                workspace.worker.join(15)
+                self.assertEqual(workspace.record['status'], 'success', workspace.record['error'])
+                with av.open(workspace.preview_video_path()) as result:
+                    stream = result.streams.video[0]
+                    self.assertEqual(float(stream.duration * stream.time_base), 1.)
+                    self.assertEqual([round(frame.time * 1000) for frame in result.decode(stream)], timestamps[:-1])
             finally:
                 workspace.close()
 
