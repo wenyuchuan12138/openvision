@@ -101,6 +101,22 @@ class DuplicateBoxTests(unittest.TestCase):
         annotator.annotate_bgr(frame, [{**person, 'bbox': [75, 70, 95, 100]}])
         self.assertEqual(len(annotator.trace_annotator.trace.get(1)), 1)
 
+    def test_crowd_size_does_not_make_appearance_overrule_clear_motion(self):
+        import numpy as np
+        from src.video_analysis import Tracker
+
+        image = np.zeros((60, 1600, 3), dtype=np.uint8)
+        image[:, :32] = [220, 30, 20]
+        image[:, 32:64] = [30, 45, 220]
+        neighbors = [detection([x, 4, x + 40, 54]) for x in range(100, 1550, 60)]
+        boxes = [detection([0, 4, 40, 54]), detection([24, 4, 64, 54]), *neighbors]
+        tracker = Tracker(threshold=.25, smooth=False)
+        first = tracker.update(boxes, 0, 0, image=image)
+        changed = image.copy()
+        changed[:, :64] = image[:, :64][:, ::-1]
+        second = tracker.update(boxes, 1, 1, image=changed)
+        self.assertEqual([row['track_id'] for row in second], [row['track_id'] for row in first])
+
     def test_motion_recovers_id_after_miss_only_with_similar_appearance(self):
         import numpy as np
         from src.video_analysis import Tracker

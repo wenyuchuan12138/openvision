@@ -43,6 +43,7 @@ class Tracker:
         motion_boxes = motion_boxes or {}
         active = [t for t in self.tracks.values() if step - t["last_step"] <= self.max_gap]
         scores = np.zeros((len(active), len(objects)))
+        overlap_weight = 1 / (1 + min(scores.shape))
         for i, track in enumerate(active):
             tb = motion_boxes.get(track["track_id"], track["bbox"])
             # One missed detection can interrupt optical flow. Use the last
@@ -58,7 +59,7 @@ class Tracker:
                     ob = obj["bbox"]
                     overlap = calculate_iou(tb, ob)
                     if overlap >= self.threshold:
-                        scores[i, j] = 1.0 + overlap / (1 + min(scores.shape))
+                        scores[i, j] = 1.0 + overlap * overlap_weight
                     else:
                         ocx, ocy = (ob[0] + ob[2]) * .5, (ob[1] + ob[3]) * .5
                         dist = math.hypot(tcx - ocx, tcy - ocy)
@@ -66,7 +67,10 @@ class Tracker:
                             scores[i, j] = 0.5 + 0.4 * (1.0 - dist / (tspan * .85))
                     prior, current = track.get('appearance'), appearances[j]
                     if scores[i, j] > 0 and prior is not None and current is not None:
-                        scores[i, j] += .2 * (float(np.dot(prior, current)) - .5)
+                        # Keep the appearance contribution on the same scale as
+                        # box overlap so crowded scenes do not drown out motion.
+                        weight = overlap_weight if overlap >= self.threshold else 1.
+                        scores[i, j] += .2 * weight * (float(np.dot(prior, current)) - .5)
                     elif recovery is not None and prior is not None and current is not None:
                         overlap = calculate_iou(recovery, ob)
                         if overlap >= .4 and float(np.dot(prior, current)) >= .85:
