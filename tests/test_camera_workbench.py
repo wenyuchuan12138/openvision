@@ -96,7 +96,8 @@ class CameraTests(unittest.TestCase):
         import gradio as gr
         with gr.Blocks() as ui: callbacks=build_camera_workbench()
         a,b=CameraSession(),CameraSession()
-        _, _, active_timer = callbacks['configure'](a,'杯子')
+        _, _, active_timer, configured = callbacks['configure'](a,'杯子')
+        self.assertIs(configured, a)
         self.assertTrue(active_timer.active)
         self.assertTrue(a.enabled);self.assertFalse(b.enabled)
         a.detector = Detector()

@@ -208,7 +208,7 @@ def build_camera_workbench():
     }"""
     with gr.Tab('摄像头识别'):
         gr.Markdown('先开启摄像头，再开始识别。需要重点识别远方微小物体时，**直接在左或右画面按住鼠标拖动框选区域**——框选后将**仅针对该裁剪区域做超分放大与细粒度识别**（自动清除框外目标框与信息），并在右侧大幅放大显示裁剪画面。')
-        state = gr.State(CameraSession, time_to_live=3600, delete_callback=lambda c: c.close())
+        state = gr.State(CameraSession(), time_to_live=3600, delete_callback=lambda c: c.close())
         with gr.Row():
             mode = gr.Radio(['通用识别', '工地检查'], value='通用识别', label='识别用途', scale=1, min_width=240)
             query = gr.Textbox(label='识别目标', value='所有物体', placeholder='所有物体，或指定目标，例如人、汽车、保温杯、手机', scale=3)
@@ -309,10 +309,28 @@ def build_camera_workbench():
 
         def configure(c, q, selected_mode='通用识别'):
             c.configure(q, mode=selected_mode)
-            return None, '目标已更新，等待摄像头画面。' if c.enabled else '请输入目标。', gr.Timer(active=c.enabled)
+            return None, '目标已更新，等待摄像头画面。' if c.enabled else '请输入目标。', gr.Timer(active=c.enabled), c
 
-        start.click(configure, [state, query, mode], [result, status, timer], queue=False, js=start_js)
-        query.submit(configure, [state, query, mode], [result, status, timer], queue=False, js=start_js)
+        start.click(configure, [state, query, mode], [result, status, timer, state], queue=False, js=start_js)
+        query.submit(configure, [state, query, mode], [result, status, timer, state], queue=False, js=start_js)
+
+        def threshold_changed(c):
+            with c.guard:
+                if not c.enabled:
+                    return gr.skip(), gr.skip()
+                c.version += 1
+            return None, '检测阈值已更新，等待新检测。'
+
+        threshold.change(threshold_changed, state, [result, status], queue=False, js="""(state) => {
+            const root=document.getElementById('ov-camera-v4');
+            if(root?.dataset.active==='true') {
+                root.dataset.epoch=crypto.randomUUID();
+                root._ov?.sync();
+                const still=document.getElementById('ov-still-result');
+                if(still){still.style.display='none';still.removeAttribute('src');}
+            }
+            return [state];
+        }""")
 
         def suspend(c, message):
             c.close()
