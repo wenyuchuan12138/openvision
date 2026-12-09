@@ -149,6 +149,7 @@ class VideoWorkspace:
         preview_writer = None
         preview_end = None
         waiting_frames = []
+        waiting_spool = None
         calls = 0
         try:
             r['status'] = 'running'
@@ -179,18 +180,30 @@ class VideoWorkspace:
                 nonlocal waiting_frames, waiting_bytes
                 frames, waiting_frames = waiting_frames, []
                 waiting_bytes = 0
+                if waiting_spool is not None:
+                    waiting_spool.seek(0)
                 for frame, items, timestamp in frames:
+                    if frame is None:
+                        frame = np.load(waiting_spool, allow_pickle=False)
                     visible = [item for item in items
                                if not item.get('pending_confirmation') or item['track_id'] in confirmed]
                     preview_writer.write_annotated(frame, visible, sv_annotator, timestamp)
+                if waiting_spool is not None:
+                    waiting_spool.seek(0)
+                    waiting_spool.truncate()
 
             def write_preview(frame, items, timestamp):
-                nonlocal waiting_bytes
+                nonlocal waiting_bytes, waiting_spool
                 if waiting_frames or any(item.get('pending_confirmation') for item in items):
                     frame, items = preview_writer.prepare_overlay(frame, items)
-                    if waiting_bytes + frame.nbytes <= 64 * 1024**2:
-                        waiting_frames.append((frame, items, timestamp))
+                    if waiting_bytes + frame.nbytes <= 256 * 1024**2:
                         waiting_bytes += frame.nbytes
+                        if waiting_bytes > 64 * 1024**2:
+                            if waiting_spool is None:
+                                waiting_spool = tempfile.TemporaryFile(dir=jobdir)
+                            np.save(waiting_spool, frame, allow_pickle=False)
+                            frame = None
+                        waiting_frames.append((frame, items, timestamp))
                         return
                     flush_waiting()
                 visible = [item for item in items if not item.get('pending_confirmation')]
@@ -408,6 +421,8 @@ class VideoWorkspace:
                         r.update(status='failed', error=f'标注视频保存失败：{error}')
                 finally:
                     preview_writer.output_path.unlink(missing_ok=True)
+            if waiting_spool is not None:
+                waiting_spool.close()
             cap.release()
             if evidence:
                 evidence.reset('task_ended')
