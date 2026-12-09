@@ -196,6 +196,11 @@ class SupervisionVideoAnnotator:
             thickness=2,
             color_lookup=sv.ColorLookup.CLASS,
         )
+        self.small_box_annotator = sv.BoxAnnotator(
+            color=SUPERVISION_PALETTE,
+            thickness=1,
+            color_lookup=sv.ColorLookup.CLASS,
+        )
         self.corner_annotator = sv.BoxCornerAnnotator(
             color=SUPERVISION_PALETTE,
             thickness=3,
@@ -285,15 +290,15 @@ class SupervisionVideoAnnotator:
                 canvas = self.trace_annotator.annotate(scene=canvas, detections=dets)
             except Exception:
                 pass
-        canvas = self.box_annotator.annotate(scene=canvas, detections=dets)
-        canvas = self.corner_annotator.annotate(scene=canvas, detections=dets)
+        sizes = xyxy[:, 2:] - xyxy[:, :2]
+        tiny = np.min(sizes, axis=1) < 16
+        canvas = self.small_box_annotator.annotate(scene=canvas, detections=dets[tiny])
+        canvas = self.box_annotator.annotate(scene=canvas, detections=dets[~tiny])
 
-        # Hide bulky text labels on tiny distant boxes (<56x48 px) so small targets are never covered
-        large_indices = [
-            i for i, it in enumerate(items)
-            if (it["bbox"][2] - it["bbox"][0]) >= 52 and (it["bbox"][3] - it["bbox"][1]) >= 44
-            and it.get("display_label")
-        ]
+        # Thick corners and banners can cover the object in small boxes.
+        large = (sizes[:, 0] >= 52) & (sizes[:, 1] >= 44)
+        canvas = self.corner_annotator.annotate(scene=canvas, detections=dets[large])
+        large_indices = [i for i in np.flatnonzero(large) if items[i].get("display_label")]
         if large_indices:
             sub_dets = dets[large_indices]
             label_ann = self.label_annotator

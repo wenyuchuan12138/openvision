@@ -62,6 +62,16 @@ class DuplicateBoxTests(unittest.TestCase):
         result = smoother.smooth_tracks([right, left])
         self.assertEqual(result, [right, left])
 
+    def test_tiny_overlay_draws_an_outline_without_covering_the_object(self):
+        import numpy as np
+        from src.supervision_video import SupervisionVideoAnnotator
+
+        frame = np.zeros((48, 48, 3), dtype=np.uint8)
+        box = {'bbox': [10, 10, 18, 18], 'track_id': 1, 'status': 'track', 'display_label': '#1 person'}
+        rendered = SupervisionVideoAnnotator().annotate_bgr(frame, [box], show_traces=False)
+        self.assertTrue(rendered[10, 14].any())
+        self.assertFalse(rendered[11:18, 11:18].any())
+
     def test_appearance_keeps_ids_when_motion_predictions_coincide(self):
         import numpy as np
         from src.video_analysis import Tracker
