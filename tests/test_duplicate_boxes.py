@@ -144,6 +144,21 @@ class DuplicateBoxTests(unittest.TestCase):
         self.assertEqual(moved[0]['track_id'], 1)
         np.testing.assert_allclose(moved[0]['bbox'], [22, 21, 30, 29], atol=.2)
 
+    def test_flow_scales_a_box_when_the_target_approaches(self):
+        import cv2
+        import numpy as np
+        from src.supervision_video import propagate_boxes
+
+        previous = np.full((260, 320), 80, dtype=np.uint8)
+        previous[50:210, 65:255] = np.random.default_rng(20).integers(0, 256, (160, 190), dtype=np.uint8)
+        transform = cv2.getRotationMatrix2D((160, 130), 0, 1.08)
+        transform[:, 2] += (3, -2)
+        current = cv2.warpAffine(previous, transform, (320, 260), borderValue=80)
+        moved = propagate_boxes(previous, current, [{'bbox': [65, 50, 255, 210], 'track_id': 1}])
+        self.assertEqual(len(moved), 1)
+        self.assertEqual(moved[0]['track_id'], 1)
+        np.testing.assert_allclose(moved[0]['bbox'], [60.4, 41.6, 265.6, 214.4], atol=.4)
+
     def test_motion_prediction_keeps_identity_without_previous_box_overlap(self):
         from src.video_analysis import Tracker
         tracker = Tracker(smooth=False)

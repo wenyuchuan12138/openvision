@@ -65,22 +65,35 @@ def propagate_boxes(previous, current, items):
         distance = np.linalg.norm(motion[:, None] - motion[None, :], axis=2)
         support = distance <= tolerance
         inliers = support[np.argmax(support.sum(axis=1))]
+        anchors = group_points.reshape(-1, 2)[valid]
+        tracked = anchors + motion
         if np.count_nonzero(inliers) < max(3, .6 * len(motion)):
-            continue
-        anchors = group_points.reshape(-1, 2)[valid][inliers]
-        tracked = anchors + motion[inliers]
-        pivot = np.median(anchors, axis=0)
-        delta = np.median(motion[inliers], axis=0)
-        before = np.linalg.norm(anchors[:, None] - anchors[None, :], axis=2)
-        far = before >= max(8, .25 * min(box[2:] - box[:2]))
-        scale = 1.
-        if np.count_nonzero(far) >= 6:
-            after = np.linalg.norm(tracked[:, None] - tracked[None, :], axis=2)
-            ratios = after[far] / before[far]
-            estimate = float(np.median(ratios))
-            if .92 <= estimate <= 1.08 and np.median(np.abs(ratios - estimate)) < .025:
-                scale = estimate
-        resized = pivot + delta + (box.reshape(2, 2) - pivot) * scale
+            # Scale changes distribute the corner velocities in different
+            # directions. Require a strong shared transform before following.
+            matrix, matched = cv2.estimateAffinePartial2D(
+                anchors, tracked, method=cv2.RANSAC, ransacReprojThreshold=1.5)
+            if matrix is None or np.count_nonzero(matched) < max(5, .8 * len(anchors)):
+                continue
+            scale = float(np.hypot(matrix[0, 0], matrix[1, 0]))
+            if not .9 <= scale <= 1.1 or abs(matrix[1, 0]) > .12 * scale:
+                continue
+            corners = box.reshape(2, 2)
+            center = corners.mean(axis=0)
+            resized = center @ matrix[:, :2].T + matrix[:, 2] + (corners - center) * scale
+        else:
+            anchors, tracked = anchors[inliers], tracked[inliers]
+            pivot = np.median(anchors, axis=0)
+            delta = np.median(motion[inliers], axis=0)
+            before = np.linalg.norm(anchors[:, None] - anchors[None, :], axis=2)
+            far = before >= max(8, .25 * min(box[2:] - box[:2]))
+            scale = 1.
+            if np.count_nonzero(far) >= 6:
+                after = np.linalg.norm(tracked[:, None] - tracked[None, :], axis=2)
+                ratios = after[far] / before[far]
+                estimate = float(np.median(ratios))
+                if .92 <= estimate <= 1.08 and np.median(np.abs(ratios - estimate)) < .025:
+                    scale = estimate
+            resized = pivot + delta + (box.reshape(2, 2) - pivot) * scale
         moved = np.clip(resized.ravel(), 0, [width, height, width, height])
         if moved[2] > moved[0] and moved[3] > moved[1]:
             updated.append({**item, 'bbox': moved.tolist()})
