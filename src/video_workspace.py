@@ -437,6 +437,7 @@ class VideoWorkspace:
             # another detection before drawing them throughout the video.
             score = item.get('score')
             pending = observations == 1 and score is not None and score < min(.9, profile['threshold'] + .08)
+            item['pending_confirmation'] = pending
             st = 'unknown' if item.get('verification', {}).get('status') == 'unknown' else 'track'
             sv_items.append({
                 'bbox': item['bbox'],

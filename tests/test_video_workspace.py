@@ -198,6 +198,11 @@ class VideoTests(unittest.TestCase):
                 self.assertEqual(written[0], [confirmed])
                 self.assertTrue(all(unconfirmed not in ids for ids in written))
                 self.assertEqual(len(written), 20)
+                from src.video_presenter import frame_details
+                rows, _, _ = frame_details(workspace, 0)
+                self.assertEqual([row[2] for row in rows], ['待复核', '待复核'])
+                rows, _, _ = frame_details(workspace, 1)
+                self.assertEqual([row[2] for row in rows], ['匹配'])
             finally:
                 workspace.close()
 

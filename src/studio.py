@@ -7,7 +7,7 @@ from src.image_workbench import ImageWorkbench
 from src.image_workspace import STATUS_TEXT
 from src.site_profiles import DEFAULT_PROFILE, validate_profile
 from src.video_workspace import VideoWorkspace
-from src.video_presenter import frame_details, status as video_status
+from src.video_presenter import frame_details, status as video_status, video_object_needs_review
 
 VIDEO_SUFFIXES = {'.mp4', '.avi', '.mov', '.mkv', '.webm'}
 
@@ -178,12 +178,15 @@ class Studio:
                     draw = ImageDraw.Draw(picture)
                     for obj in frame.get('objects', []):
                         review = latest.get(obj['track_id'])
-                        decision = review['decision'] if review else ('unknown' if obj.get('verification', {}).get('status') == 'unknown' else 'satisfied')
+                        decision = review['decision'] if review else ('unknown' if video_object_needs_review(obj) else 'satisfied')
                         color = {'unknown': 'orange', 'satisfied': 'lime', 'not_satisfied': 'red'}[decision]
                         draw.rectangle(obj['bbox'], outline=color, width=3)
                         draw.text(obj['bbox'][:2], 'T'+obj['track_id']+(' R' if review else ''), fill=color)
+                objects = frame.get('objects', [])
+                pending = sum(bool(video_object_needs_review(obj)) for obj in objects)
+                count = f'{len(objects) - pending} 个匹配目标' + (f' · {pending} 个待复核' if pending else '')
                 return (picture,
-                        f"{frame['time']:.2f} 秒 · {len(frame.get('objects', []))} 个目标 · {r.get('query', '')}",
+                        f"{frame['time']:.2f} 秒 · {count} · {r.get('query', '')}",
                         rows, [], [], tracks, r)
             summary = f"{r['frames'][index]['time']:.2f} 秒 · {len(rows)} 名人员 · {len(events)} 个疑似事件"
             picture = self.video.frame_path(index, view == 'original')
@@ -245,7 +248,7 @@ class Studio:
                 for obj in frame.get('objects', []):
                     rev = latest.get(obj['track_id'])
                     decision = (rev['decision'] if rev else
-                                ('unknown' if obj.get('verification', {}).get('status') == 'unknown' else 'satisfied'))
+                                ('unknown' if video_object_needs_review(obj) else 'satisfied'))
                     boxes.append({
                         'bbox': obj['bbox'],
                         'label': f"轨迹 T{obj['track_id']} · {obj['label']}" + ('（已复核）' if rev else ''),

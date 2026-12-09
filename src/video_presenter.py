@@ -26,6 +26,10 @@ def status(c):
     return f"{summary} · {len(r['events'])} 个疑似不符合事件{error}"
 
 
+def video_object_needs_review(obj):
+    return obj.get('pending_confirmation', False) or obj.get('verification', {}).get('status') == 'unknown'
+
+
 def frame_details(c, index):
     r = c.snapshot()
     if not r or not r['frames']:
@@ -33,8 +37,9 @@ def frame_details(c, index):
     frame = r['frames'][min(max(int(index), 0), len(r['frames'])-1)]
     if r.get('scene') == 'general':
         rows = [[o['track_id'], o['label'],
-                 '待复核' if o.get('verification', {}).get('status') == 'unknown' else '匹配',
-                 o.get('source', '检测模型'), '连续观察' if o.get('persistent') else '首次或短暂观察']
+                 '待复核' if video_object_needs_review(o) else '匹配',
+                 o.get('source', '检测模型'), '低分候选，待后续帧确认' if o.get('pending_confirmation')
+                 else '连续观察' if o.get('persistent') else '首次或短暂观察']
                 for o in frame.get('objects', [])]
         return rows, [], [o['track_id'] for o in frame.get('objects', [])]
     people = [[p['track_id'], TEXT[p['decision']['status']],
