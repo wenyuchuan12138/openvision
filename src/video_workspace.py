@@ -232,10 +232,11 @@ class VideoWorkspace:
                     raise ValueError(f'视频在 {index/fps:.2f} 秒解码失败；已完成结果仍可保存。')
                 r['decoded_seconds'] = (index+1)/fps
                 timestamp = index/fps
-                image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-                if not small_objects:
-                    image.thumbnail((1280, 1280))
-                work_bgr = cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
+                work_bgr = frame
+                if not small_objects and max(frame.shape[:2]) > 1280:
+                    scale = 1280 / max(frame.shape[:2])
+                    size = (max(1, round(frame.shape[1] * scale)), max(1, round(frame.shape[0] * scale)))
+                    work_bgr = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
                 gray = cv2.cvtColor(work_bgr, cv2.COLOR_BGR2GRAY)
                 small = cv2.resize(work_bgr, (32, 32), interpolation=cv2.INTER_AREA)
                 if previous is not None and _hard_cut(previous, small):
@@ -262,6 +263,7 @@ class VideoWorkspace:
                 is_evidence_step = timestamp + .5 / fps + 1e-6 >= next_check
                 if is_evidence_step:
                     next_check += evidence_period
+                image = Image.fromarray(cv2.cvtColor(work_bgr, cv2.COLOR_BGR2RGB))
                 if general:
                     propagated = advance_boxes(gray)
                     motion_boxes = {
