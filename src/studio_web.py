@@ -159,6 +159,7 @@ def build_studio():
                         with gr.Group(visible=False) as video_review:
                             track = gr.Dropdown([], label='当前关键帧目标')
                             verdict = gr.Radio([(v,k) for k,v in TEXT.items()], value='unknown', label='人工结论')
+                            seek_video = gr.Button('在标注视频中查看此时点', size='sm')
                         note = gr.Textbox(label='复核说明', placeholder='记录修改依据，原始模型结果始终保留')
                         review = gr.Button('记录复核版本')
                         with gr.Accordion('完整记录与视频事件', open=False):
@@ -301,5 +302,11 @@ def build_studio():
             updates[5] = gr.update(choices=ctrl.result(mode)[5],value=target)
             return choice,gr.update(selected='review'),*updates
         event_open.click(locate_event,[c,event_pick,view],[selected,panels]+display_outputs)
+        def seek_keyframe(ctrl):
+            if ctrl.kind != 'video' or ctrl.active or ctrl.selected is None or not ctrl.video.preview_video_path():
+                raise gr.Error('请先选中一张关键帧，并等待标注视频完成。')
+            frame = ctrl.video.record['frames'][int(ctrl.selected)]
+            return gr.update(selected='result'), gr.update(playback_position=frame['time'])
+        seek_video.click(seek_keyframe, c, [panels, playback], queue=False)
         report_export.click(lambda ctrl:gr.update(value=ctrl.export_report(),visible=True),c,report_file)
     return {'show':show,'poll':poll,'begin':begin,'changed':changed,'opened':opened,'events':events,'locate_event':locate_event}
