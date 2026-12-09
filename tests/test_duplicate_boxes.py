@@ -9,6 +9,30 @@ def detection(box, label='person', score=.8):
 
 
 class DuplicateBoxTests(unittest.TestCase):
+    def test_worker_slicer_uses_one_pass_for_frames_that_fit_a_tile(self):
+        from unittest.mock import Mock
+        from PIL import Image
+        from src.supervision_video import sliced_person_detections
+
+        prediction = detection([15, 25, 60, 105])
+        detector = Mock()
+        detector.predict.return_value = [prediction, detection([0, 0, 30, 30], 'cup')]
+        image = Image.new('RGB', (640, 640))
+        self.assertEqual(sliced_person_detections(image, detector), [prediction])
+        detector.predict.assert_called_once_with(image, conf=.12)
+
+    def test_worker_slicer_tiles_medium_square_frames_at_detector_resolution(self):
+        from unittest.mock import Mock
+        from PIL import Image
+        from src.supervision_video import sliced_person_detections
+
+        detector = Mock()
+        detector.predict.return_value = []
+        self.assertEqual(sliced_person_detections(Image.new('RGB', (900, 900)), detector), [])
+        sizes = [call.args[0].size for call in detector.predict.call_args_list]
+        self.assertEqual(sizes.count((900, 900)), 1)
+        self.assertGreaterEqual(sizes.count((640, 640)), 2)
+
     def test_smoothing_preserves_box_identity_when_input_order_changes(self):
         from src.supervision_video import SupervisionBoxSmoother
         smoother = SupervisionBoxSmoother(length=2)

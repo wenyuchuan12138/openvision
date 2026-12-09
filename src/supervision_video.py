@@ -318,6 +318,12 @@ class SupervisionVideoAnnotator:
 
 def sliced_person_detections(image_pil, yolo_detector, conf=0.12):
     """Use `supervision.InferenceSlicer` (`NON_MAX_MERGE` + `IOS`) for small/distant video workers."""
+    width, height = image_pil.size
+    slice_side = 640 if max(width, height) >= 960 else min(640, max(320, min(width, height)))
+    full_preds = [d for d in yolo_detector.predict(image_pil, conf=conf) if d.get("label") == "person"]
+    if max(image_pil.size) <= slice_side:
+        return full_preds
+
     rgb = np.asarray(image_pil.convert("RGB"), dtype=np.uint8)
     bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
 
@@ -331,8 +337,6 @@ def sliced_person_detections(image_pil, yolo_detector, conf=0.12):
         cls_id = np.zeros(len(preds), dtype=int)
         return sv.Detections(xyxy=xyxy, confidence=scores, class_id=cls_id)
 
-    h, w = bgr.shape[:2]
-    slice_side = 640 if max(w, h) >= 960 else max(320, min(w, h))
     slicer = sv.InferenceSlicer(
         callback=callback,
         slice_wh=(slice_side, slice_side),
@@ -344,7 +348,6 @@ def sliced_person_detections(image_pil, yolo_detector, conf=0.12):
     )
     merged = slicer(bgr)
     # Combine with full-frame pass so large foreground workers are never split
-    full_preds = [d for d in yolo_detector.predict(image_pil, conf=conf) if d.get("label") == "person"]
     all_xyxy = list(merged.xyxy.tolist()) + [d["bbox"] for d in full_preds]
     all_conf = list(merged.confidence.tolist()) + [float(d.get("score", conf)) for d in full_preds]
     if not all_xyxy:
