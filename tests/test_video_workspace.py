@@ -206,6 +206,35 @@ class VideoTests(unittest.TestCase):
             finally:
                 workspace.close()
 
+    def test_isolated_weak_observations_do_not_confirm_each_other(self):
+        from src.supervision_video import H264PreviewWriter
+
+        item = dict(label='cup', bbox=[20, 10, 70, 110], score=.35)
+        detections = iter([[item], [], [item]])
+
+        class GeneralAPI:
+            def run(self, scene, path, **kwargs):
+                return RecognitionResult(Image.open(path).convert('RGB'), 'cups',
+                                         {'objects': next(detections)}, scene=scene)
+
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)/'clip.avi'
+            video(path, count=30)
+            workspace = VideoWorkspace(Path(root)/'store', api=GeneralAPI())
+            try:
+                with patch.object(H264PreviewWriter, 'write_annotated') as annotate:
+                    workspace.start(path, scene='general', query='杯子', tracking_fps=1)
+                    workspace.worker.join(20)
+                record = workspace.snapshot()
+                self.assertEqual(record['status'], 'success', record['error'])
+                first, recovered = [record['frames'][i]['objects'][0] for i in (0, 2)]
+                self.assertEqual(first['track_id'], recovered['track_id'])
+                self.assertTrue(recovered['pending_confirmation'])
+                self.assertEqual(annotate.call_count, 30)
+                self.assertTrue(all(not call.args[1] for call in annotate.call_args_list))
+            finally:
+                workspace.close()
+
     def test_general_video_honors_query_deduplicates_and_restores(self):
         calls = []
         class GeneralAPI:

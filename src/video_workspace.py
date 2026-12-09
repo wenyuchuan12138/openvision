@@ -431,12 +431,14 @@ class VideoWorkspace:
                                  image=np.asarray(image))
         sv_items = []
         for item in objects:
-            observations = tracker.tracks[item['track_id']]['observations']
+            track = tracker.tracks[item['track_id']]
             item['track_id'] = f'{epoch}:{item["track_id"]}'
-            # Weak single observations remain available for review. Wait for
-            # another detection before drawing them throughout the video.
+            # Weak proposals need consecutive detections before they appear
+            # in the video. A miss must break the initial confirmation streak.
             score = item.get('score')
-            pending = observations == 1 and score is not None and score < min(.9, profile['threshold'] + .08)
+            weak = score is not None and score < min(.9, profile['threshold'] + .08)
+            track['video_confirmed'] = track.get('video_confirmed', False) or not weak or track['streak'] >= 2
+            pending = not track['video_confirmed']
             item['pending_confirmation'] = pending
             st = 'unknown' if item.get('verification', {}).get('status') == 'unknown' else 'track'
             sv_items.append({
