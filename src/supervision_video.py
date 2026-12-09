@@ -394,7 +394,7 @@ def sliced_person_detections(image_pil, yolo_detector, conf=0.12):
 
 
 class H264PreviewWriter:
-    """Browser-compatible H.264 (`libx264`, `yuv420p`) MP4 writer using PyAV (`av`), with OpenCV fallback."""
+    """Browser-compatible H.264 MP4 with playback metadata at the start."""
 
     def __init__(self, output_path, fps=12.0, max_side=1280):
         self.output_path = Path(output_path)
@@ -402,31 +402,30 @@ class H264PreviewWriter:
         self.max_side = int(max_side)
         self._container = None
         self._stream = None
-        self._cv_writer = None
         self._size = None
         self.frames_written = 0
 
     def _init_size(self, w, h):
+        from fractions import Fraction
+        import av
+
         scale = min(1.0, self.max_side / max(w, h, 1))
         # yuv420p requires even width & height
         ew = max(16, int(round(w * scale)) & ~1)
         eh = max(16, int(round(h * scale)) & ~1)
         self._size = (ew, eh)
+        container = av.open(str(self.output_path), mode="w", options={"movflags": "+faststart"})
         try:
-            import av
-            from fractions import Fraction
-            self._container = av.open(str(self.output_path), mode="w")
             rate = Fraction(self.fps).limit_denominator(100_000)
-            self._stream = self._container.add_stream("libx264", rate=rate)
-            self._stream.width = ew
-            self._stream.height = eh
-            self._stream.pix_fmt = "yuv420p"
-            self._stream.options = {"crf": "23", "preset": "veryfast"}
+            stream = container.add_stream("libx264", rate=rate)
+            stream.width = ew
+            stream.height = eh
+            stream.pix_fmt = "yuv420p"
+            stream.options = {"crf": "23", "preset": "veryfast"}
         except Exception:
-            self._container = None
-            self._stream = None
-            fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-            self._cv_writer = cv2.VideoWriter(str(self.output_path), fourcc, self.fps, (ew, eh))
+            container.close()
+            raise
+        self._container, self._stream = container, stream
 
     def write_bgr(self, frame_bgr):
         if frame_bgr is None:
@@ -438,18 +437,11 @@ class H264PreviewWriter:
         if (w, h) != (ew, eh):
             frame_bgr = cv2.resize(frame_bgr, (ew, eh), interpolation=cv2.INTER_AREA)
 
-        if self._stream is not None:
-            import av
-            rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-            av_frame = av.VideoFrame.from_ndarray(rgb, format="rgb24")
-            for packet in self._stream.encode(av_frame):
-                self._container.mux(packet)
-            self.frames_written += 1
-        elif self._cv_writer is not None and self._cv_writer.isOpened():
-            self._cv_writer.write(frame_bgr)
-            self.frames_written += 1
-        else:
-            raise RuntimeError('无法启动视频编码器。')
+        import av
+        av_frame = av.VideoFrame.from_ndarray(frame_bgr, format="bgr24")
+        for packet in self._stream.encode(av_frame):
+            self._container.mux(packet)
+        self.frames_written += 1
 
     def prepare_overlay(self, frame_bgr, items):
         height, width = frame_bgr.shape[:2]
@@ -476,9 +468,6 @@ class H264PreviewWriter:
                         self._container.mux(packet)
                 finally:
                     self._container.close()
-            elif self._cv_writer is not None:
-                self._cv_writer.release()
         finally:
             self._container = None
             self._stream = None
-            self._cv_writer = None

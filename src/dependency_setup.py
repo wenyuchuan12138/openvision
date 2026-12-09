@@ -31,7 +31,8 @@ def ensure_dependencies(path="requirements-colab.txt", _allow_install=True):
         except metadata.PackageNotFoundError:
             missing.append(f"{req}（未安装）")
     mapping = {"transformers": "transformers", "gradio": "gradio", "torch": "torch",
-               "numpy": "numpy", "PIL": "pillow", "ultralytics": "ultralytics"}
+               "numpy": "numpy", "PIL": "pillow", "ultralytics": "ultralytics",
+               "supervision": "supervision", "av": "av"}
     stale = []
     for module, distribution in mapping.items():
         loaded = sys.modules.get(module)

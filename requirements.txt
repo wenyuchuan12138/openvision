@@ -11,4 +11,5 @@ clip @ git+https://github.com/ultralytics/CLIP.git@7ffa84b3bfa40c42ecc1c77147a85
 lap>=0.5.12,<0.6
 numpy
 scipy
-supervision>=0.25.0
+supervision>=0.33,<1
+av>=14
