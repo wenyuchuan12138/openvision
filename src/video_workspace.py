@@ -488,6 +488,8 @@ class VideoWorkspace:
             OUTPUT_ROOT.reset(token)
         candidates = result.details.get('objects', result.details.get('detections', []))
         candidates = [o for o in candidates if o.get('verification', {}).get('status', 'match') != 'no_match']
+        if r['settings']['small_objects'] and r['query'].strip().lower() in {'person', 'people', '人', '行人', '所有人'}:
+            candidates.extend(self._recover_small_people(image, tracker, step, candidates, motion_boxes or {}))
         objects = tracker.update(candidates, step, timestamp, motion_boxes=motion_boxes,
                                  image=np.asarray(image))
         sv_items = []
@@ -532,6 +534,55 @@ class VideoWorkspace:
             r['frames'].append(dict(time=timestamp, image=filename, original=original,
                                     persons=[], objects=objects, raw_result=result.report()))
         return (jobdir/filename).stat().st_size + (jobdir/original).stat().st_size, sv_items
+
+    def _recover_small_people(self, image, tracker, step, candidates, motion_boxes):
+        """Recheck recent, confirmed distant people missed by the full-frame detector."""
+        from src.model_providers import get_yolo_detector
+
+        width, height = image.size
+        occupied = [item['bbox'] for item in candidates if label_key(item['label']) == 'person']
+        regions = []
+        for track_id, track in tracker.tracks.items():
+            if not track.get('video_confirmed') or track['last_step'] != step - 1:
+                continue
+            if label_key(track['label']) != 'person':
+                continue
+            box = motion_boxes.get(track_id, track['bbox'])
+            x1, y1, x2, y2 = box
+            w, h = x2 - x1, y2 - y1
+            if not 12 <= w <= .035 * width or not 24 <= h <= .09 * height:
+                continue
+            if min(x1, y1, width - x2, height - y2) <= 4:
+                continue
+            if any(calculate_iou(box, other) >= .55 for other in occupied):
+                continue
+            regions.append((w * h, box))
+        recovered = []
+        for _, box in sorted(regions)[:4]:
+            if self.stop.is_set():
+                break
+            if any(calculate_iou(box, other['bbox']) >= .45 for other in recovered):
+                continue
+            x1, y1, x2, y2 = box
+            pad_x = max(8, (x2 - x1) * .55)
+            pad_y = max(3, (y2 - y1) * .05)
+            left, top = max(0, math.floor(x1 - pad_x)), max(0, math.floor(y1 - pad_y))
+            crop = image.crop((left, top, min(width, math.ceil(x2 + pad_x)),
+                               min(height, math.ceil(y2 + 4 * pad_y))))
+            with MODEL_LOCK:
+                detector = self.detector or get_yolo_detector().predict
+                found = detector(crop, conf=.5) if self.detector is None else detector(crop)
+            matches = []
+            for item in found:
+                if label_key(item['label']) != 'person' or item.get('score', 0.) < .5:
+                    continue
+                translated = [value + offset for value, offset in zip(item['bbox'], (left, top, left, top))]
+                overlap = calculate_iou(box, translated)
+                if overlap >= .55 and all(calculate_iou(translated, other) < .55 for other in occupied):
+                    matches.append({**item, 'bbox': translated})
+            if len(matches) == 1:
+                recovered.append(matches[0])
+        return recovered
 
     def frame_path(self, index=0, original=False):
         r = self.snapshot()

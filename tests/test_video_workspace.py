@@ -147,6 +147,28 @@ class VideoTests(unittest.TestCase):
             finally:
                 workspace.close()
 
+    def test_small_person_recovery_requires_unique_matching_crop_detection(self):
+        from src.video_analysis import Tracker
+
+        tracker = Tracker(smooth=False)
+        box = [1252, 32, 1279, 103]
+        tracker.update([dict(label='person', bbox=box)], 0, 0)
+        tracker.tracks[1]['video_confirmed'] = True
+        image = Image.new('RGB', (1920, 1080))
+        match = dict(label='person', bbox=[19, 1, 44, 73], score=.6)
+        neighbor = dict(label='person', bbox=[0, 0, 18, 42], score=.9)
+        with tempfile.TemporaryDirectory() as root:
+            workspace = VideoWorkspace(Path(root), detector=lambda crop: [neighbor, match])
+            try:
+                recovered = workspace._recover_small_people(image, tracker, 1, [], {})
+                self.assertEqual(recovered, [{**match, 'bbox': [1256, 29, 1281, 101]}])
+                self.assertEqual(workspace._recover_small_people(image, tracker, 2, [], {}), [])
+                self.assertEqual(workspace._recover_small_people(image, tracker, 1, recovered, {}), [])
+                workspace.detector = lambda crop: [match, {**match, 'bbox': [17, 1, 44, 73]}]
+                self.assertEqual(workspace._recover_small_people(image, tracker, 1, [], {}), [])
+            finally:
+                workspace.close()
+
     def test_fractional_video_sampling_keeps_detection_and_review_in_sync(self):
         class GeneralAPI:
             def run(self, scene, path, **kwargs):
