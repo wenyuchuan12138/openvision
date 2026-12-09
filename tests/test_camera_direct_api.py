@@ -25,7 +25,7 @@ class CameraDirectApiTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200, response.text)
             return response.json()['data']
 
-        call('CameraSession', [])
+        self.assertTrue(call('configure', [None, '人', '通用识别'])[2]['active'])
         state_id = next(i for i, block in page.blocks.items() if isinstance(block, gr.State))
         state = page.state_holder[session][state_id]
         self.assertIsInstance(state, CameraSession)
@@ -37,7 +37,6 @@ class CameraDirectApiTests(unittest.TestCase):
         frame = json.dumps(dict(epoch='test',seq=1,captured_ms=123,
             image='data:image/jpeg;base64,' + base64.b64encode(buffer.getvalue()).decode()))
 
-        self.assertTrue(call('configure', [None, '人', '通用识别'])[2]['active'])
         output = call('received', [None, frame, .35, '清晰（640）'])
         self.assertIn('data-ov-detection', output[0])
         self.assertIn('1 个目标', output[1])
