@@ -305,6 +305,21 @@ class VideoTests(unittest.TestCase):
         self.assertEqual(e.decision('2:1')['status'], 'unknown')
         self.assertEqual(e.events[0]['end_reason'], 'scene_change')
 
+    def test_missing_track_interrupts_ppe_confirmation_and_active_event(self):
+        evidence = TemporalEvidence(['helmet'])
+        for t in (0, 1):
+            evidence.observe('worker', 'helmet', 'absent', t, f'f{t}')
+        evidence.mark_unobserved(set())
+        evidence.observe('worker', 'helmet', 'absent', 3, 'f3')
+        self.assertEqual(evidence.decision('worker')['status'], 'unknown')
+        for t in (4, 5):
+            evidence.mark_unobserved({'worker'})
+            evidence.observe('worker', 'helmet', 'absent', t, f'f{t}')
+        self.assertEqual(evidence.events[0]['start'], 3)
+        evidence.mark_unobserved(set())
+        self.assertEqual(evidence.decision('worker')['status'], 'unknown')
+        self.assertEqual(evidence.events[0]['end_reason'], 'insufficient_evidence')
+
     def make_job(self, root, **kwargs):
         path = Path(root)/'input.avi'
         video(path)

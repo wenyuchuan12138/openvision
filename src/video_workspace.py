@@ -265,6 +265,7 @@ class VideoWorkspace:
                     track['track_id'] = f'{epoch}:{track["local_id"]}'
                 evidence.expire(timestamp)
                 if is_evidence_step:
+                    evidence.mark_unobserved({track['track_id'] for track in tracked})
                     filename = f'frame_{len(r["frames"]):05d}.png'
                     source = self._frame_source(image, jobdir)
                     profile = r['profile']

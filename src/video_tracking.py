@@ -120,6 +120,12 @@ class TemporalEvidence:
             if state['last'] is not None and timestamp - state['last'] > self.ttl:
                 self._unknown(state, 'evidence_expired')
 
+    def mark_unobserved(self, observed_tracks):
+        """An empty review interval breaks the PPE evidence streak for that track."""
+        for (track, _), state in self.states.items():
+            if track not in observed_tracks:
+                self._unknown(state, 'insufficient_evidence')
+
     def reset(self, reason='scene_change'):
         for state in self.states.values():
             self._unknown(state, reason)
