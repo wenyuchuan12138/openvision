@@ -147,7 +147,7 @@ def build_studio():
                             export = gr.Button('下载当前项目')
                         download = gr.File(label='项目下载', visible=False)
                     with gr.Tab('依据与复核', id='review'):
-                        with gr.Accordion('继续追问 / 失败重试', open=False):
+                        with gr.Accordion('继续追问 / 失败重试', open=False) as image_follow:
                             follow_query = gr.Textbox(label='对当前通用图片追问', placeholder='只保留左边的 / 有几个')
                             with gr.Row():
                                 follow = gr.Button('追问当前图片')
@@ -159,10 +159,10 @@ def build_studio():
                         with gr.Group(visible=False) as video_review:
                             track = gr.Dropdown([], label='当前关键帧目标')
                             verdict = gr.Radio([(v,k) for k,v in TEXT.items()], value='unknown', label='人工结论')
-                            seek_video = gr.Button('在标注视频中查看此时点', size='sm')
+                            seek_video = gr.Button('在标注视频中查看此时点', size='sm', visible=False)
                         note = gr.Textbox(label='复核说明', placeholder='记录修改依据，原始模型结果始终保留')
                         review = gr.Button('记录复核版本')
-                        with gr.Accordion('完整记录与视频事件', open=False):
+                        with gr.Accordion('完整记录', open=False):
                             detail = gr.JSON()
                     with gr.Tab('参数与配置', id='settings'):
                         gr.Markdown('### 按需调整\n默认参数即可开始。配置同时用于工地图片与视频，历史结论保留原配置。')
@@ -175,7 +175,7 @@ def build_studio():
                             small_objects = gr.Checkbox(value=False,label='小目标增强（实验）',info='使用原始分辨率分块检测，标注视频长边最高 1920 像素。处理耗时增加，新增框需复核。')
                         checks = gr.CheckboxGroup(CHECKS,value=['helmet','vest'],label='检查项')
                         styles = gr.CheckboxGroup(STYLES,value=DEFAULT_PROFILE['allowed_styles'],label='允许的工作服款式（当前模型需复核）')
-                        with gr.Accordion('视频采样', open=False):
+                        with gr.Accordion('视频检测与复核', open=False, visible=False) as video_settings:
                             fps = gr.Slider(1,10,value=5,step=1,label='目标检测 / 秒')
                             efps = gr.Slider(.2,2,value=1,step=.2,label='复核留图 / 秒（工地含穿戴检查）')
                             seconds = gr.Slider(1,300,value=120,step=1,label='视频处理时长上限（秒）',
@@ -197,7 +197,7 @@ def build_studio():
                         history_download = gr.File(label='项目下载',visible=False)
                         archive = gr.File(label='恢复图片 / 视频项目 ZIP',file_types=['.zip'])
                         restore = gr.Button('导入备份')
-                    with gr.Tab('视频事件与运行报告', id='events'):
+                    with gr.Tab('视频事件与运行报告', id='events', visible=False) as video_events:
                         gr.Markdown('选择事件可定位到确认时的人员关键帧。人工复核只适用于该帧，不会改写整段事件。')
                         event_table = gr.Dataframe(headers=EVENT_HEADERS, interactive=False, label='疑似事件', max_height=240)
                         with gr.Row(elem_id='studio-event-actions'):
@@ -254,17 +254,23 @@ def build_studio():
             return ctrl.progress(),gr.update(choices=choices,value=ctrl.selected) if signature!=old else gr.skip(),signature,gr.update(interactive=not ctrl.active),gr.update(interactive=not ctrl.active),*updates
         playback_state = gr.State(('image', None))
 
+        video_outputs = [playback, video_download, frame_panel, video_settings, video_events,
+                         seek_video, image_follow, save_all, playback_state]
+
         def playback_update(ctrl, previous_state):
-            path = ctrl.video.preview_video_path() if ctrl.kind == 'video' and not ctrl.active else None
+            is_video = ctrl.kind == 'video'
+            path = ctrl.video.preview_video_path() if is_video and not ctrl.active else None
             state = (ctrl.kind, path)
             if state == previous_state:
-                return gr.skip(), gr.skip(), gr.skip(), gr.skip()
+                return [gr.skip()] * len(video_outputs)
             return (gr.update(value=path, visible=bool(path)),
                     gr.update(value=path, visible=bool(path)),
-                    gr.update(label='复核关键帧' if ctrl.kind == 'video' else '图片查看', open=not path),
+                    gr.update(label='复核关键帧' if is_video else '图片查看', open=not path),
+                    gr.update(visible=is_video), gr.update(visible=is_video),
+                    gr.update(visible=bool(path)), gr.update(visible=not is_video), gr.update(visible=not is_video),
                     state)
 
-        timer.tick(playback_update, [c, playback_state], [playback, video_download, frame_panel, playback_state], queue=False)
+        timer.tick(playback_update, [c, playback_state], video_outputs, queue=False)
         timer.tick(poll,[c,stamp,view],[progress,selected,stamp,files,run]+display_outputs,queue=False)
         selected.input(show,[c,selected,view],display_outputs)
         view.change(lambda ctrl,mode:(ctrl.web_stage(mode), ctrl.result(mode)[1]),[c,view],[picture,summary])
