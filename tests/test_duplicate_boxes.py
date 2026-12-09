@@ -128,6 +128,20 @@ class DuplicateBoxTests(unittest.TestCase):
         output = tracker.update(observed, 2, 2, motion_boxes={worker: [63, 0, 87, 46]})
         self.assertEqual(output[0]['track_id'], worker)
 
+    def test_lost_id_is_not_transferred_to_a_different_object_in_the_same_location(self):
+        import numpy as np
+        from src.video_analysis import Tracker
+
+        box = [10, 10, 50, 50]
+        first = np.full((64, 64, 3), [220, 35, 20], dtype=np.uint8)
+        different = first[..., ::-1].copy()
+        for returning, identity in ((first, 1), (different, 2)):
+            tracker = Tracker(smooth=False)
+            tracker.update([detection(box)], 0, 0, image=first)
+            tracker.update([], 1, 1, image=first)
+            result = tracker.update([detection(box)], 2, 2, image=returning)
+            self.assertEqual(result[0]['track_id'], identity)
+
     def test_motion_recovers_id_after_miss_only_with_similar_appearance(self):
         import numpy as np
         from src.video_analysis import Tracker

@@ -47,20 +47,27 @@ class Tracker:
         overlap_weight = 1 / (1 + min(scores.shape))
         anchor_threshold = max(.65, self.threshold)
         for i, track in enumerate(active):
+            has_flow = track["track_id"] in motion_boxes
+            gap = step - track["last_step"]
             tb = motion_boxes.get(track["track_id"], track["bbox"])
             # One missed detection can interrupt optical flow. Use the last
             # measured motion only as a recovery candidate, never to draw a box.
             recovery = None
-            if (track["track_id"] not in motion_boxes and step - track["last_step"] == 2
-                    and track.get("velocity") is not None):
+            if not has_flow and gap == 2 and track.get("velocity") is not None:
                 recovery = np.asarray(tb) + 2 * np.asarray(track["velocity"])
             tcx, tcy = (tb[0] + tb[2]) * .5, (tb[1] + tb[3]) * .5
             tspan = max(16.0, tb[2] - tb[0], tb[3] - tb[1])
             for j, obj in enumerate(objects):
                 if label_key(track["label"]) == label_key(obj["label"]):
+                    prior, current = track.get('appearance'), appearances[j]
+                    similarity = float(np.dot(prior, current)) if prior is not None and current is not None else None
+                    # A different-looking target can enter the same spot
+                    # while a track is missing. Geometry alone is insufficient.
+                    if gap > 1 and not has_flow and similarity is not None and similarity < .45:
+                        continue
                     ob = obj["bbox"]
                     overlap = calculate_iou(tb, ob)
-                    clear_motion[i, j] = track["track_id"] in motion_boxes and overlap >= anchor_threshold
+                    clear_motion[i, j] = has_flow and overlap >= anchor_threshold
                     if overlap >= self.threshold:
                         scores[i, j] = 1.0 + overlap * overlap_weight
                     else:
@@ -68,15 +75,14 @@ class Tracker:
                         dist = math.hypot(tcx - ocx, tcy - ocy)
                         if dist <= tspan * .85:
                             scores[i, j] = 0.5 + 0.4 * (1.0 - dist / (tspan * .85))
-                    prior, current = track.get('appearance'), appearances[j]
-                    if scores[i, j] > 0 and prior is not None and current is not None:
+                    if similarity is not None and scores[i, j] > 0:
                         # Keep the appearance contribution on the same scale as
                         # box overlap so crowded scenes do not drown out motion.
                         weight = overlap_weight if overlap >= self.threshold else 1.
-                        scores[i, j] += .2 * weight * (float(np.dot(prior, current)) - .5)
-                    elif recovery is not None and prior is not None and current is not None:
+                        scores[i, j] += .2 * weight * (similarity - .5)
+                    elif recovery is not None and similarity is not None:
                         overlap = calculate_iou(recovery, ob)
-                        if overlap >= .4 and float(np.dot(prior, current)) >= .85:
+                        if overlap >= .4 and similarity >= .85:
                             scores[i, j] = .35 + .1 * overlap
         # A uniquely matched flow box is stronger evidence than an old box
         # left behind by a missing target. Reserve it before weaker matches.
