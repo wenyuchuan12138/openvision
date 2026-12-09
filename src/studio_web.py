@@ -131,7 +131,8 @@ def build_studio():
             with gr.Column(scale=8, min_width=420, elem_id='studio-main'):
                 with gr.Tabs(selected='result', elem_id='studio-tabs') as panels:
                     with gr.Tab('识别结果', id='result'):
-                        playback = gr.Video(label='标注视频', visible=False, interactive=False)
+                        playback = gr.Video(label='标注视频', visible=False, interactive=False, buttons=[])
+                        video_download = gr.DownloadButton('下载标注视频（MP4）', visible=False)
                         with gr.Accordion('图片查看', open=True) as frame_panel:
                             with gr.Row(elem_id='studio-result-nav'):
                                 previous = gr.Button('←', min_width=42, scale=0)
@@ -256,12 +257,13 @@ def build_studio():
             path = ctrl.video.preview_video_path() if ctrl.kind == 'video' and not ctrl.active else None
             state = (ctrl.kind, path)
             if state == previous_state:
-                return gr.skip(), gr.skip(), gr.skip()
+                return gr.skip(), gr.skip(), gr.skip(), gr.skip()
             return (gr.update(value=path, visible=bool(path)),
+                    gr.update(value=path, visible=bool(path)),
                     gr.update(label='复核关键帧' if ctrl.kind == 'video' else '图片查看', open=not path),
                     state)
 
-        timer.tick(playback_update, [c, playback_state], [playback, frame_panel, playback_state], queue=False)
+        timer.tick(playback_update, [c, playback_state], [playback, video_download, frame_panel, playback_state], queue=False)
         timer.tick(poll,[c,stamp,view],[progress,selected,stamp,files,run]+display_outputs,queue=False)
         selected.input(show,[c,selected,view],display_outputs)
         view.change(lambda ctrl,mode:(ctrl.web_stage(mode), ctrl.result(mode)[1]),[c,view],[picture,summary])
