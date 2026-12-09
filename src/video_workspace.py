@@ -180,7 +180,9 @@ class VideoWorkspace:
                                                max_side=1920 if small_objects else 960)
             waiting_bytes = 0
 
-            def flush_waiting(confirmed=()):
+            anchors = {}
+
+            def flush_waiting(confirmed=(), bridges=()):
                 nonlocal waiting_frames, waiting_bytes
                 frames, waiting_frames = waiting_frames, []
                 waiting_bytes = 0
@@ -191,6 +193,15 @@ class VideoWorkspace:
                         frame = np.load(waiting_spool, allow_pickle=False)
                     visible = [item for item in items
                                if not item.get('pending_confirmation') or item['track_id'] in confirmed]
+                    present = {item['track_id'] for item in visible}
+                    for start, before, end, after in bridges:
+                        if after['track_id'] in present or not start < timestamp < end:
+                            continue
+                        fraction = (timestamp - start) / (end - start)
+                        box = [a + (b - a) * fraction for a, b in zip(before['bbox'], after['bbox'])]
+                        if not any(label_key(item['label']) == label_key(after['label'])
+                                   and calculate_iou(box, item['bbox']) >= .3 for item in visible):
+                            visible.append({**after, 'bbox': box})
                     preview_writer.write_annotated(frame, visible, sv_annotator, timestamp)
                 if waiting_spool is not None:
                     waiting_spool.seek(0)
@@ -198,7 +209,8 @@ class VideoWorkspace:
 
             def write_preview(frame, items, timestamp):
                 nonlocal waiting_bytes, waiting_spool
-                if waiting_frames or any(item.get('pending_confirmation') for item in items):
+                flow_gap = general and not anchors.keys() <= {item['track_id'] for item in items}
+                if waiting_frames or flow_gap or any(item.get('pending_confirmation') for item in items):
                     frame, items = preview_writer.prepare_overlay(frame, items)
                     if waiting_bytes + frame.nbytes <= PREVIEW_BUFFER_LIMIT:
                         waiting_bytes += frame.nbytes
@@ -275,6 +287,7 @@ class VideoWorkspace:
                     evidence.reset('scene_change' if hard_cut else 'evidence_expired')
                     tracker = Tracker(threshold=.25, max_gap=4, smooth=False) if general else self.tracker_factory(actual_fps)
                     sv_annotator.reset()
+                    anchors.clear()
                     latest_sv_items = []
                     missed_items = []
                     previous_gray = missed_gray = None
@@ -307,8 +320,16 @@ class VideoWorkspace:
                         motion_boxes=motion_boxes, save_evidence=is_evidence_step,
                     )
                     stored_bytes += delta_bytes
-                    flush_waiting({item['track_id'] for item in latest_sv_items
-                                   if not item['pending_confirmation']})
+                    _, scaled = preview_writer.prepare_overlay(work_bgr, latest_sv_items)
+                    confirmed = {item['track_id']: item for item in scaled if not item['pending_confirmation']}
+                    bridges = []
+                    for track_id in anchors.keys() & confirmed.keys():
+                        start, before = anchors[track_id]
+                        after = confirmed[track_id]
+                        if timestamp - start <= 1.1 and calculate_iou(before['bbox'], after['bbox']) >= .3:
+                            bridges.append((start, before, timestamp, after))
+                    flush_waiting(confirmed, bridges)
+                    anchors = {track_id: (timestamp, item) for track_id, item in confirmed.items()}
                     detected_ids = {item['track_id'] for item in latest_sv_items}
                     missed = [
                         {**item, 'pending_confirmation': True}

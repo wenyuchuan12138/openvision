@@ -113,6 +113,40 @@ class VideoTests(unittest.TestCase):
             finally:
                 workspace.close()
 
+    def test_flow_gap_bridges_confirmed_endpoints_only_in_preview(self):
+        from src.supervision_video import H264PreviewWriter
+
+        def target(x):
+            return dict(label='person', bbox=[x, 10, x + 50, 110], score=.9)
+
+        detections = iter([[target(20)], [target(30)], [], []])
+
+        class GeneralAPI:
+            def run(self, scene, path, **kwargs):
+                return RecognitionResult(Image.open(path).convert('RGB'), 'person',
+                                         {'objects': next(detections)}, scene=scene)
+
+        written = []
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'clip.avi'
+            video(path)
+            workspace = VideoWorkspace(Path(root) / 'store', api=GeneralAPI())
+            try:
+                with patch('src.supervision_video.propagate_boxes', return_value=[]), \
+                     patch.object(H264PreviewWriter, 'write_annotated',
+                                  lambda writer, frame, items, annotator, timestamp: written.append(items)):
+                    workspace.start(path, scene='general', query='person', tracking_fps=1)
+                    workspace.worker.join(20)
+                record = workspace.snapshot()
+                self.assertEqual(record['status'], 'success', record['error'])
+                self.assertEqual(len(written), 40)
+                self.assertEqual(written[5][0]['track_id'], '1:1')
+                self.assertAlmostEqual(written[5][0]['bbox'][0], 25)
+                self.assertFalse(any(written[11:]))
+                self.assertEqual(record['frames'][2]['objects'], [])
+            finally:
+                workspace.close()
+
     def test_fractional_video_sampling_keeps_detection_and_review_in_sync(self):
         class GeneralAPI:
             def run(self, scene, path, **kwargs):
