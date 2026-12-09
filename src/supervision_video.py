@@ -68,7 +68,22 @@ def propagate_boxes(previous, current, items):
         inliers = support[np.argmax(support.sum(axis=1))]
         anchors = group_points.reshape(-1, 2)[valid]
         tracked = anchors + motion
-        if np.count_nonzero(inliers) < max(3, .6 * len(motion)):
+        required = max(3, .6 * len(motion))
+        span = box[2:] - box[:2]
+        if (np.count_nonzero(inliers) < required and item.get('label') == 'person'
+                and span[1] >= 1.5 * span[0]
+                and not any(other is not item and intersection(box, other['bbox']) > 0 for other in items)):
+            # Limbs can move at different speeds while the person moves in
+            # one direction. Do not use this fallback for overlapping boxes.
+            median = np.median(motion, axis=0)
+            speed = np.linalg.norm(median)
+            lengths = np.linalg.norm(motion, axis=1)
+            candidate = (lengths >= 1) & (motion @ median >= .9 * lengths * speed)
+            candidate &= lengths <= speed + .1 * span[1]
+            if speed >= 1 and np.count_nonzero(candidate) >= max(6, .8 * len(motion)):
+                inliers = candidate
+                required = np.count_nonzero(candidate)
+        if np.count_nonzero(inliers) < required:
             # Scale changes distribute the corner velocities in different
             # directions. Require a strong shared transform before following.
             matrix, matched = cv2.estimateAffinePartial2D(
