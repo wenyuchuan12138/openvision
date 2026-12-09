@@ -46,6 +46,40 @@ class FakeTracker:
 
 
 class VideoTests(unittest.TestCase):
+    def test_optical_flow_recovers_after_one_untrackable_frame(self):
+        from src.supervision_video import H264PreviewWriter
+
+        class GeneralAPI:
+            def run(self, scene, path, **kwargs):
+                item = dict(label='person', bbox=[20, 20, 60, 90], score=.9)
+                return RecognitionResult(Image.open(path).convert('RGB'), 'person', {'objects': [item]}, scene=scene)
+
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)/'clip.avi'
+            texture = np.random.default_rng(7).integers(0, 255, (70, 40, 3), dtype=np.uint8)
+            writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*'MJPG'), 10, (160, 120))
+            self.assertTrue(writer.isOpened())
+            for x in (20, None, 24, 26):
+                frame = np.full((120, 160, 3), 100, np.uint8)
+                if x is not None:
+                    frame[20:90, x:x+40] = texture
+                writer.write(frame)
+            writer.release()
+            workspace = VideoWorkspace(Path(root)/'store', api=GeneralAPI())
+            written = []
+
+            def capture(writer, frame, items, annotator):
+                written.append([(item['track_id'], round(item['bbox'][0])) for item in items])
+
+            try:
+                with patch.object(H264PreviewWriter, 'write_annotated', capture):
+                    workspace.start(path, scene='general', query='person', tracking_fps=1)
+                    workspace.worker.join(20)
+                self.assertEqual(workspace.record['status'], 'success', workspace.record['error'])
+                self.assertEqual(written, [[('1:1', 20)], [], [('1:1', 24)], [('1:1', 26)]])
+            finally:
+                workspace.close()
+
     def test_short_detection_gap_is_backfilled_only_after_recovery(self):
         from src.supervision_video import H264PreviewWriter
 

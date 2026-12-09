@@ -181,6 +181,22 @@ class VideoWorkspace:
 
             latest_sv_items = []
             previous_gray = None
+            missed_gray = None
+            missed_items = []
+
+            def advance_boxes(gray):
+                nonlocal previous_gray, missed_gray, missed_items
+                moved = propagate_boxes(previous_gray, gray, latest_sv_items)
+                # Retry a dropped flow track from the last frame where it was
+                # visible. One bad intermediate frame need not erase the box
+                # until inference runs again.
+                if missed_items:
+                    moved.extend(propagate_boxes(missed_gray, gray, missed_items))
+                moved_ids = {item['track_id'] for item in moved}
+                missed_items = [item for item in latest_sv_items if item['track_id'] not in moved_ids]
+                missed_gray, previous_gray = previous_gray, gray
+                return moved
+
             epoch, previous, next_check = 1, None, 0.
             next_detection = 0
             stored_bytes = 0
@@ -213,13 +229,13 @@ class VideoWorkspace:
                     tracker = Tracker(threshold=.25, max_gap=4, smooth=False) if general else self.tracker_factory(actual_fps)
                     sv_annotator.reset()
                     latest_sv_items = []
+                    missed_items = []
                     next_detection = index
                     epoch += 1
                     r['scene_changes'] += 1
                 previous = small
                 if index + .5 < next_detection:
-                    latest_sv_items = propagate_boxes(previous_gray, gray, latest_sv_items)
-                    previous_gray = gray
+                    latest_sv_items = advance_boxes(gray)
                     write_preview(work_bgr, latest_sv_items)
                     with self.guard:
                         r['processed_seconds'] = timestamp
@@ -230,12 +246,12 @@ class VideoWorkspace:
                 if is_evidence_step:
                     next_check += evidence_period
                 if general:
-                    propagated = propagate_boxes(previous_gray, gray, latest_sv_items)
+                    propagated = advance_boxes(gray)
                     motion_boxes = {
                         int(item['track_id'].split(':')[1]): item['bbox']
                         for item in propagated
                     }
-                    previous_gray = gray
+                    missed_items = []
                     delta_bytes, latest_sv_items = self._general_frame(
                         image, jobdir, tracker, calls, timestamp, epoch, sv_annotator,
                         motion_boxes=motion_boxes, save_evidence=is_evidence_step,
@@ -262,6 +278,7 @@ class VideoWorkspace:
                         r['progress'] = (index+1)/limit
                     continue
                 previous_gray = gray
+                missed_items = []
                 with MODEL_LOCK:
                     if self.stop.is_set():
                         break
