@@ -286,7 +286,8 @@ def build_camera_workbench():
             return [];
         }""")
         payload = gr.Textbox(visible=False)
-        threshold = gr.Slider(.1, .9, value=.25, step=.05, label='基础检测阈值（全画面）')
+        threshold = gr.Slider(.1, .9, value=.25, step=.05, label='基础检测阈值（全画面）',
+                              info='误框多时调高。远处或被遮挡的目标漏框时，可试着调低。')
         with gr.Row():
             transfer = gr.Radio(
                 [FAR_TRANSFER_LABEL, '高清（960）', '清晰（640）', '流畅（480）'],
