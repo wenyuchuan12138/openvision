@@ -1,6 +1,5 @@
-"""Notebook-native rule, review, benchmark and video controls."""
+"""Notebook-native rule, review, and benchmark controls."""
 import json
-from pathlib import Path
 
 from src import workbench as ops
 
@@ -25,7 +24,7 @@ def workbench_widgets(session, upload_image, single_button):
                 c.disabled = True
             with output:
                 clear_output(wait=True)
-                print("处理中；任务逐项执行，视频和验收样本较多时需要等待。")
+                print("处理中；任务逐项执行，验收样本较多时需要等待。")
                 try:
                     operation()
                 except Exception as error:
@@ -141,34 +140,7 @@ def workbench_widgets(session, upload_image, single_button):
     review_panel = w.VBox([w.HTML("使用上方图片。标注 JSON 中每个目标包含 label 和 bbox：[左,上,右,下] 像素坐标。只标注本次指令要求的目标；保留英文类别。"),
                            review_query, review_scene, detect, expected, note, confirmed, save, samples, evaluate])
 
-    video = w.FileUpload(accept=".mp4,.avi,.mov,.mkv", multiple=False, description="上传视频")
-    video_query = w.Text(value="框出所有人", description="视频指令", layout=w.Layout(width="95%"))
-    video_scene = w.Dropdown(options=scenes, value="general", description="场景")
-    interval = w.BoundedIntText(value=2, min=1, max=60, description="间隔秒数")
-    limit = w.BoundedIntText(value=30, min=1, max=60, description="最多帧数")
-    video_button = w.Button(description="分析视频", button_style="primary")
-    controls.extend([video, video_query, video_scene, interval, limit])
-    def process_video():
-        items = uploaded_items(video)
-        if not items or len(items[0]["content"]) > 200 * 1024**2:
-            raise ValueError("请选择不超过 200 MB 的视频。")
-        directory = ops.output_directory()
-        suffix = Path(items[0].get("name", "video.mp4")).suffix.lower()
-        if suffix not in (".mp4", ".avi", ".mov", ".mkv"):
-            raise ValueError("视频格式不支持。")
-        path = directory / ("input" + suffix)
-        path.write_bytes(bytes(items[0]["content"]))
-        gallery, report, bundle = ops.video_run(str(path), video_query.value, video_scene.value, interval.value, limit.value, session.api)
-        print(f"分析 {len(report['frames'])} 个采样点；合并为 {len(report['events'])} 条轨迹。因上限截断：{report['truncated']}")
-        print(report["note"])
-        for picture, name in gallery[:12]:
-            print(name)
-            display(picture)
-        print("页面最多预览 12 帧；下载包包含全部结果帧和时间线。")
-        download(bundle)
-    action(video_button, process_video)
-    video_panel = w.VBox([w.HTML("视频最大 200 MB。抽帧分析与跟踪不会覆盖未采样时段；轨迹编号不代表人员身份。"), video, video_query, video_scene, interval, limit, video_button])
-    tabs = w.Tab(children=[rule_panel, review_panel, video_panel])
-    for i, title in enumerate(("场景规则", "人工纠错与验收", "视频分析")):
+    tabs = w.Tab(children=[rule_panel, review_panel])
+    for i, title in enumerate(("场景规则", "人工纠错与验收")):
         tabs.set_title(i, title)
     return w.VBox([tabs, output])

@@ -1,4 +1,4 @@
-"""Shared operations for rules, review, benchmark and video frontends."""
+"""Shared operations for rules, review, and benchmark frontends."""
 import io
 import json
 import zipfile
@@ -7,7 +7,6 @@ from pathlib import Path
 from src.evaluation import predicted_objects, save_review, benchmark
 from src.scene_rules import run_rules, parse_rules
 from src.template_web import output_directory
-from src.video_analysis import analyze_video
 from src.run_manifest import run_manifest
 
 
@@ -107,10 +106,3 @@ def evaluate_samples(paths, api=None):
     path = directory / "benchmark.json"
     path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     return report, str(path)
-
-
-def video_run(path, query, scene, interval, limit, api=None):
-    directory = output_directory()
-    report, pictures = analyze_video(api_or_default(api), path, scene, query, directory, interval, limit)
-    bundle = archive(directory / "video_results.zip", report, pictures)
-    return [(image, name) for name, image in pictures.items()], report, bundle

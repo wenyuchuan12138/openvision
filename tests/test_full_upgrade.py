@@ -201,4 +201,4 @@ class UpgradeTests(unittest.TestCase):
         from src.workbench_widgets import workbench_widgets
         from types import SimpleNamespace
         panel = workbench_widgets(SimpleNamespace(api=self.api, image_path=str(self.image)), w.FileUpload(), w.Button())
-        self.assertEqual(len(panel.children[0].children), 3)
+        self.assertEqual(len(panel.children[0].children), 2)
