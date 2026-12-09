@@ -182,6 +182,27 @@ class DuplicateBoxTests(unittest.TestCase):
                  (followed, found, None), (points, found, None)]):
             self.assertEqual(propagate_boxes(frame, frame, [detection([0, 0, 50, 50])]), [])
 
+    def test_walk_motion_fallback_requires_an_isolated_person(self):
+        from unittest.mock import patch
+        import numpy as np
+        from src.supervision_video import propagate_boxes
+
+        frame = np.zeros((100, 100), dtype=np.uint8)
+        person = {'bbox': [0, 0, 40, 80], 'label': 'person', 'track_id': 1}
+        points = np.float32([[[10, 20]], [[20, 20]], [[30, 20]],
+                             [[10, 50]], [[20, 50]], [[30, 50]]])
+        moved = points.copy()
+        moved[:3, :, 1] -= 2
+        moved[3:, :, 1] -= 7
+        found = np.ones((6, 1), dtype=np.uint8)
+        for items, expected in (([person], 1), ([person, {**person, 'track_id': 2}], 0)):
+            with patch('cv2.goodFeaturesToTrack', side_effect=lambda *args: points.copy()), \
+                 patch('cv2.calcOpticalFlowPyrLK', side_effect=[
+                     (np.tile(moved, (len(items), 1, 1)), np.tile(found, (len(items), 1)), None),
+                     (np.tile(points, (len(items), 1, 1)), np.tile(found, (len(items), 1)), None)]), \
+                 patch('cv2.estimateAffinePartial2D', return_value=(None, None)):
+                self.assertEqual(len(propagate_boxes(frame, frame, items)), expected)
+
     def test_flow_tracks_a_small_box_with_close_feature_points(self):
         import numpy as np
         from src.supervision_video import propagate_boxes
