@@ -43,21 +43,27 @@ class PersonTracker:
                 BaseTrack._count = previous
         raw_tracks = [{'bbox': list(map(float, r[:4])), 'local_id': int(r[4]), 'score': float(r[5])}
                       for r in tracks]
-        return self.smoother.smooth_tracks(raw_tracks)
+        smoothed = self.smoother.smooth_tracks(raw_tracks)
+        return [
+            {**current, 'bbox': display['bbox'] if calculate_iou(current['bbox'], display['bbox']) >= .7
+             else current['bbox'], 'detection_bbox': current['bbox']}
+            for current, display in zip(raw_tracks, smoothed)
+        ]
 
 
 def associate(tracks, persons, threshold=.5, margin=.15):
     """Require mutually unique matches. Crossings do not inherit a neighbour's PPE."""
     matches = {}
-    for i, track in enumerate(tracks):
-        candidates = sorted([(calculate_iou(track['bbox'], p['person_bbox']), j)
+    boxes = [t.get('detection_bbox', t['bbox']) for t in tracks]
+    for i, box in enumerate(boxes):
+        candidates = sorted([(calculate_iou(box, p['person_bbox']), j)
                              for j, p in enumerate(persons)], reverse=True)
         if not candidates or candidates[0][0] < threshold:
             continue
         best, j = candidates[0]
         if len(candidates) > 1 and best - candidates[1][0] < margin:
             continue
-        competitors = [calculate_iou(t['bbox'], persons[j]['person_bbox']) for k, t in enumerate(tracks) if k != i]
+        competitors = [calculate_iou(other, persons[j]['person_bbox']) for k, other in enumerate(boxes) if k != i]
         if competitors and best - max(competitors) < margin:
             continue
         matches[i] = persons[j]

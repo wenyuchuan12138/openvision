@@ -280,7 +280,8 @@ class VideoWorkspace:
                     rows = []
                     for i, track in enumerate(tracked):
                         person = matches.get(i, {})
-                        reliable = track['score'] >= .3 and track['bbox'][3]-track['bbox'][1] >= 64
+                        observed_box = track.get('detection_bbox', track['bbox'])
+                        reliable = track['score'] >= .3 and observed_box[3] - observed_box[1] >= 64
                         for kind in profile['checks']:
                             status = person.get(kind+'_status', 'unknown') if reliable and kind != 'workwear' else 'unknown'
                             evidence.observe(track['track_id'], kind, status, timestamp, filename)

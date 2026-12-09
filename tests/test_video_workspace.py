@@ -263,6 +263,22 @@ class VideoTests(unittest.TestCase):
         self.assertEqual(associate(tracks, [{'person_bbox': [0, 0, 50, 100]}]), {})
         self.assertEqual(len(associate(tracks[:1], [{'person_bbox': [0, 0, 50, 100]}])), 1)
 
+    def test_ppe_association_uses_current_detection_without_display_lag(self):
+        current = [55, 10, 105, 110]
+        person = {'person_bbox': current, 'helmet_status': 'present'}
+        track = {'bbox': [15, 10, 65, 110], 'detection_bbox': current}
+        self.assertEqual(associate([track], [person]), {0: person})
+
+    def test_fast_worker_keeps_id_without_display_lag(self):
+        tracker = PersonTracker(5)
+        ids = []
+        for x in (20, 32, 44, 56):
+            tracks = tracker.update([{'bbox': [x, 10, x + 50, 110], 'score': .9, 'label': 'person'}])
+            self.assertEqual(len(tracks), 1)
+            ids.append(tracks[0]['local_id'])
+        self.assertEqual(len(set(ids)), 1)
+        self.assertEqual(tracks[0]['bbox'], tracks[0]['detection_bbox'])
+
     def test_real_bytetrack_low_confidence_and_new_job(self):
         a = PersonTracker(5)
         first = a.update(detect(None))
