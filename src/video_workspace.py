@@ -28,6 +28,14 @@ def frame_targets(frame):
     return frame.get('objects', frame.get('persons', []))
 
 
+def _file_sha256(path):
+    digest = hashlib.sha256()
+    with path.open('rb') as source:
+        for chunk in iter(lambda: source.read(1024**2), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 class VideoWorkspace:
     def __init__(self, root=None, api=None, detector=None, tracker_factory=None):
         self.root = Path(root or Path(__file__).resolve().parents[1]/'.runtime/video_workbench')
@@ -457,18 +465,20 @@ class VideoWorkspace:
         self._validate(r, files)
         if len(encoded(r)) > 32*1024**2 or sum(map(len, files.values())) > 400*1024**2:
             raise ValueError('记录或关键帧过大，请缩短分析时长。')
-        self._write(r, files)
+        preview = source/'preview.mp4'
+        if preview.is_file():
+            r['preview_sha256'] = _file_sha256(preview)
+        self._write(r, files, preview if preview.is_file() else None)
         return r['id']
 
-    def _write(self, record, files):
+    def _write(self, record, files, preview=None):
         with STORE_LOCK:
             target = self.root/identifier(record['id'])
             target.mkdir(exist_ok=True)
             for name, content in files.items():
                 (target/name).write_bytes(content)
-            preview_src = self.directory / record['id'] / 'preview.mp4'
-            if preview_src.is_file():
-                shutil.copy2(preview_src, target / 'preview.mp4')
+            if preview is not None:
+                shutil.copy2(preview, target / 'preview.mp4')
             temp = target/(uuid4().hex+'.tmp')
             temp.write_bytes(encoded(record))
             temp.replace(target/'record.json')
@@ -500,39 +510,61 @@ class VideoWorkspace:
         path = self.root/identifier(identity)
         record = json.loads((path/'record.json').read_text(encoding='utf-8'))
         names = self._files(record) | {'record.json'}
+        preview = path/'preview.mp4'
+        if preview.is_file():
+            record['preview_sha256'] = _file_sha256(preview)
+            names.add('preview.mp4')
         if sum((path/n).stat().st_size for n in names) > 512*1024**2:
             raise ValueError('项目超过 512 MB，请缩短视频任务。')
         output = self.directory/(uuid4().hex+'.zip')
         with zipfile.ZipFile(output, 'w', zipfile.ZIP_DEFLATED) as z:
             for name in sorted(names):
-                z.write(path/name, name)
+                if name == 'record.json':
+                    z.writestr(name, encoded(record))
+                else:
+                    z.write(path/name, name, compress_type=zipfile.ZIP_STORED)
         return str(output)
 
     def import_project(self, path):
         if Path(path).stat().st_size > 512*1024**2:
             raise ValueError('项目包超过 512 MB。')
-        with zipfile.ZipFile(path) as z:
+        with tempfile.TemporaryDirectory(prefix='openvision-restore-') as staging, zipfile.ZipFile(path) as z:
             infos = z.infolist()
             names = [i.filename for i in infos]
-            if len(names) > 1201 or len(set(names)) != len(names) or sum(i.file_size for i in infos) > 512*1024**2 or any(i.file_size > 32*1024**2 for i in infos) or 'record.json' not in names:
+            if (len(names) > 1202 or len(set(names)) != len(names) or sum(i.file_size for i in infos) > 512*1024**2
+                    or any(i.file_size > 32*1024**2 for i in infos if i.filename != 'preview.mp4')
+                    or 'record.json' not in names):
                 raise ValueError('项目包大小、文件数量或结构无效。')
             import re
-            if any(n != 'record.json' and not re.fullmatch(r'(frame|original)_\d{5}\.png', n) for n in names):
+            if any(n not in {'record.json', 'preview.mp4'} and not re.fullmatch(r'(frame|original)_\d{5}\.png', n) for n in names):
                 raise ValueError('项目包含不允许的路径或文件。')
             if z.getinfo('record.json').file_size > 32*1024**2:
                 raise ValueError('记录过大。')
             record = json.loads(z.read('record.json'))
-            files = {n: z.read(n) for n in names if n != 'record.json'}
-        self._validate(record, files)
-        fingerprint = hashlib.sha256(encoded(record)).hexdigest()
-        with STORE_LOCK:
-            for p in self.root.glob('*/record.json'):
-                old = json.loads(p.read_text(encoding='utf-8'))
-                if encoded(old) == encoded(record) or old.get('import_fingerprint') == fingerprint:
-                    return old['id']
-            if (self.root/record['id']).exists():
-                record.update(imported_from=record['id'], id=uuid4().hex, import_fingerprint=fingerprint)
-            self._write(record, files)
+            files = {n: z.read(n) for n in names if n not in {'record.json', 'preview.mp4'}}
+            self._validate(record, files)
+            preview = None
+            if 'preview.mp4' in names:
+                preview = Path(staging)/'preview.mp4'
+                with z.open('preview.mp4') as source, preview.open('wb') as target:
+                    shutil.copyfileobj(source, target, length=1024**2)
+                if _file_sha256(preview) != record.get('preview_sha256'):
+                    raise ValueError('标注视频校验失败。')
+            elif 'preview_sha256' in record:
+                raise ValueError('备份缺少标注视频。')
+            fingerprint = hashlib.sha256(encoded(record)).hexdigest()
+            with STORE_LOCK:
+                for p in self.root.glob('*/record.json'):
+                    old = json.loads(p.read_text(encoding='utf-8'))
+                    old_preview = p.parent/'preview.mp4'
+                    if (preview is not None and old['id'] == record['id']
+                            and 'preview_sha256' not in old and old_preview.is_file()):
+                        old['preview_sha256'] = _file_sha256(old_preview)
+                    if encoded(old) == encoded(record) or old.get('import_fingerprint') == fingerprint:
+                        return old['id']
+                if (self.root/record['id']).exists():
+                    record.update(imported_from=record['id'], id=uuid4().hex, import_fingerprint=fingerprint)
+                self._write(record, files, preview)
         return record['id']
 
     def _validate(self, r, files):

@@ -353,6 +353,8 @@ class VideoTests(unittest.TestCase):
             from src.video_reports import runtime_report
             self.assertEqual(runtime_report(restored.record), runtime_report(c.record))
             self.assertTrue(Path(restored.frame_path()).is_file())
+            self.assertEqual(Path(restored.preview_video_path()).read_bytes(),
+                             Path(c.preview_video_path()).read_bytes())
             c.close(); restored.close()
 
     def test_cancel_and_block_parallel_start(self):
@@ -416,6 +418,20 @@ class VideoTests(unittest.TestCase):
             second = c.import_project(conflict)
             self.assertNotEqual(second, identity)
             self.assertEqual(c.import_project(conflict), second)
+            preview = files.pop('preview.mp4')
+            with zipfile.ZipFile(hostile, 'w') as z:
+                for name, content in files.items(): z.writestr(name, content)
+                z.writestr('preview.mp4', preview + b'bad')
+            with self.assertRaisesRegex(ValueError, '标注视频校验失败'):
+                c.import_project(hostile)
+            r.pop('preview_sha256')
+            r['id'] = 'a'*32
+            files['record.json'] = json.dumps(r).encode()
+            with zipfile.ZipFile(hostile, 'w') as z:
+                for name, content in files.items(): z.writestr(name, content)
+            legacy = c.import_project(hostile)
+            c.load(legacy)
+            self.assertIsNone(c.preview_video_path())
             files[next(n for n in files if n.endswith('.png'))] = b'bad'
             with zipfile.ZipFile(hostile, 'w') as z:
                 for name, content in files.items(): z.writestr(name, content)

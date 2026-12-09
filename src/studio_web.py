@@ -187,7 +187,7 @@ def build_studio():
                             import_profile = gr.Button('导入配置')
                             profile_download = gr.File(label='配置下载')
                     with gr.Tab('历史与备份', id='history'):
-                        gr.Markdown('### 已保存的项目\nColab 重启前请下载项目备份。标注成片可从识别结果的播放器单独下载。')
+                        gr.Markdown('### 已保存的项目\n视频项目备份包含标注成片和复核记录。Colab 重启前请下载项目备份。')
                         history = gr.Dropdown([],label='选择历史记录')
                         with gr.Row():
                             refresh_history = gr.Button('刷新历史')
