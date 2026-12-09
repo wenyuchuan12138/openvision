@@ -110,7 +110,9 @@ class StudioBlocks(gr.Blocks):
 
 
 def build_studio():
-    c = gr.State(Studio, time_to_live=3600, delete_callback=lambda x: x.close())
+    # Gradio deep-copies the default on first use. An early upload can arrive
+    # before a callable State default has been initialized by the load event.
+    c = gr.State(Studio(), time_to_live=3600, delete_callback=lambda x: x.close())
     stamp = gr.State('')
     with gr.Tab('图片与视频识别', id='studio'):
         with gr.Row(elem_id='studio-shell'):
@@ -234,7 +236,8 @@ def build_studio():
                 gr.update(visible=True),gr.update(visible=False,choices=[('使用当前参数','')]+[(p['name'],k) for k,p in ctrl.images.profiles().items()]),
                 '视频 · 可选择通用识别或工地检查' if kind=='video' else '图片 · 支持单图和小批量',gr.update(choices=[],value=None),
                 *show(ctrl,None,'result'),gr.update(visible=False),gr.update(selected='result'))
-        files.change(changed,[c,files],[scene,query,profile_pick,hint,selected]+display_outputs+[download,panels])
+        files.change(lambda ctrl, paths: (*changed(ctrl, paths), ctrl),
+                     [c,files],[scene,query,profile_pick,hint,selected]+display_outputs+[download,panels,c])
         def scene_changed(ctrl,value):
             ctrl.change_scene(value)
             return gr.update(visible=value=='general'),gr.update(visible=value=='construction')
@@ -287,7 +290,8 @@ def build_studio():
             q=ctrl.video.record.get('query','') if ctrl.kind=='video' else ctrl.images.workspace.tasks[ctrl.selected]['query']
             return (gr.update(choices=ctrl.choices(),value=ctrl.selected),gr.update(selected='result'),*values(ctrl.profile),
                     gr.update(value=None),gr.update(value=s,interactive=True),gr.update(value=q,visible=s=='general'),gr.update(visible=s=='construction'))
-        open_history.click(opened,[c,history],[selected,panels]+config_inputs+[files,scene,query,profile_pick]).then(show,[c,selected,view],display_outputs)
+        open_history.click(lambda ctrl, key: (*opened(ctrl, key), ctrl),[c,history],
+                           [selected,panels]+config_inputs+[files,scene,query,profile_pick,c]).then(show,[c,selected,view],display_outputs)
         export_history.click(lambda ctrl,key:gr.update(value=ctrl.export(key),visible=True),[c,history],history_download)
         restore.click(lambda ctrl,path:('备份已恢复',gr.update(choices=ctrl.history())) if ctrl.restore(path) else ('已恢复',gr.update(choices=ctrl.history())),[c,archive],[message,history])
         def saved(ctrl,*v):
