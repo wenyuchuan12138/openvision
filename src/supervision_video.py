@@ -32,6 +32,8 @@ def propagate_boxes(previous, current, items):
         if min(crop.shape) < 5:
             continue
         points = cv2.goodFeaturesToTrack(crop, 20, .02, 3)
+        if min(crop.shape) < 16 and (points is None or len(points) < 3):
+            points = cv2.goodFeaturesToTrack(crop, 12, .02, 1.5)
         if points is None or len(points) < 3:
             continue
         points += np.array([left, top], dtype=np.float32)

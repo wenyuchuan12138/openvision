@@ -130,6 +130,20 @@ class DuplicateBoxTests(unittest.TestCase):
                  (followed, found, None), (points, found, None)]):
             self.assertEqual(propagate_boxes(frame, frame, [detection([0, 0, 50, 50])]), [])
 
+    def test_flow_tracks_a_small_box_with_close_feature_points(self):
+        import numpy as np
+        from src.supervision_video import propagate_boxes
+
+        texture = np.random.default_rng(4).integers(0, 256, (8, 8), dtype=np.uint8)
+        previous = np.full((64, 64), 100, dtype=np.uint8)
+        current = previous.copy()
+        previous[20:28, 20:28] = texture
+        current[21:29, 22:30] = texture
+        moved = propagate_boxes(previous, current, [{'bbox': [20, 20, 28, 28], 'track_id': 1}])
+        self.assertEqual(len(moved), 1)
+        self.assertEqual(moved[0]['track_id'], 1)
+        np.testing.assert_allclose(moved[0]['bbox'], [22, 21, 30, 29], atol=.2)
+
     def test_motion_prediction_keeps_identity_without_previous_box_overlap(self):
         from src.video_analysis import Tracker
         tracker = Tracker(smooth=False)
