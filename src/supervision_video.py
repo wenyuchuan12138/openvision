@@ -14,7 +14,7 @@ import cv2
 import numpy as np
 from PIL import Image
 import supervision as sv
-from src.safety_geometry import area, intersection
+from src.safety_geometry import area, calculate_iou, intersection
 
 
 def propagate_boxes(previous, current, items):
@@ -360,10 +360,28 @@ def sliced_person_detections(image_pil, yolo_detector, conf=0.12):
             for full in full_boxes
         )
     ]
-    combined.extend((d["bbox"], d.get("score", conf)) for d in full_preds)
-    if not combined:
+    # Recheck the strongest small, tile-only candidates with a closer view.
+    # Use the same detector and require it to locate the same object.
+    checks = 0
+    verified = []
+    for box, score in sorted(combined, key=lambda item: item[1], reverse=True):
+        x1, y1, x2, y2 = box
+        if (checks < 4 and score < .45 and max(x2 - x1, y2 - y1) <= 128
+                and not any(calculate_iou(box, d["bbox"]) >= .35 for d in full_preds)):
+            checks += 1
+            crop_width, crop_height = min(320, width), min(320, height)
+            left = int(np.clip((x1 + x2 - crop_width) / 2, 0, width - crop_width))
+            top = int(np.clip((y1 + y2 - crop_height) / 2, 0, height - crop_height))
+            crop = image_pil.crop((left, top, left + crop_width, top + crop_height))
+            local_box = [x1 - left, y1 - top, x2 - left, y2 - top]
+            if not any(d["label"] == "person" and calculate_iou(local_box, d["bbox"]) >= .35
+                       for d in yolo_detector.predict(crop, conf=conf)):
+                continue
+        verified.append((box, score))
+    verified.extend((d["bbox"], d.get("score", conf)) for d in full_preds)
+    if not verified:
         return []
-    boxes, scores = zip(*combined)
+    boxes, scores = zip(*verified)
     detections = sv.Detections(
         xyxy=np.asarray(boxes, dtype=np.float32).reshape(-1, 4),
         confidence=np.asarray(scores, dtype=np.float32),

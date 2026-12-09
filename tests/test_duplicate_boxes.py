@@ -43,13 +43,15 @@ class DuplicateBoxTests(unittest.TestCase):
         worker = [40, 20, 140, 220]
         fragment = [100, 20, 141, 220]
         small_worker = [80, 150, 105, 215]
+        background = [700, 70, 760, 105]
         detector = Mock()
-        detector.predict.return_value = [detection(worker)]
-        sliced = sv.Detections(xyxy=np.array([fragment, small_worker]),
-                               confidence=np.array([.5, .4]), class_id=np.array([0, 0]))
+        detector.predict.side_effect = [[detection(worker)], [detection([80, 128, 105, 193])], []]
+        sliced = sv.Detections(xyxy=np.array([fragment, small_worker, background]),
+                               confidence=np.array([.5, .4, .32]), class_id=np.array([0, 0, 0]))
         with patch('src.supervision_video.sv.InferenceSlicer', return_value=Mock(return_value=sliced)):
             rows = sliced_person_detections(Image.new('RGB', (900, 900)), detector)
         self.assertCountEqual([row['bbox'] for row in rows], [worker, small_worker])
+        self.assertEqual(detector.predict.call_count, 3)
 
     def test_smoothing_preserves_box_identity_when_input_order_changes(self):
         from src.supervision_video import SupervisionBoxSmoother
