@@ -236,6 +236,7 @@ class VideoWorkspace:
                 if first_pts is None:
                     first_pts = pts if math.isfinite(pts) else 0.
                 relative = round(pts - first_pts, 9)
+                previous_timestamp = timestamp
                 timestamp = relative if math.isfinite(relative) and relative > timestamp else timestamp + 1 / fps
                 if timestamp + 1e-6 >= settings['max_seconds']:
                     break
@@ -248,9 +249,11 @@ class VideoWorkspace:
                     work_bgr = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
                 gray = cv2.cvtColor(work_bgr, cv2.COLOR_BGR2GRAY)
                 small = cv2.resize(work_bgr, (32, 32), interpolation=cv2.INTER_AREA)
-                if previous is not None and _hard_cut(previous, small):
+                hard_cut = previous is not None and _hard_cut(previous, small)
+                time_gap = previous is not None and timestamp - previous_timestamp > max(1., 3 / fps)
+                if hard_cut or time_gap:
                     flush_waiting()
-                    evidence.reset()
+                    evidence.reset('scene_change' if hard_cut else 'evidence_expired')
                     tracker = Tracker(threshold=.25, max_gap=4, smooth=False) if general else self.tracker_factory(actual_fps)
                     sv_annotator.reset()
                     latest_sv_items = []
@@ -259,7 +262,7 @@ class VideoWorkspace:
                     next_detection = timestamp
                     next_check = timestamp
                     epoch += 1
-                    r['scene_changes'] += 1
+                    r['scene_changes'] += int(hard_cut)
                 previous = small
                 if timestamp + .5 / fps + 1e-6 < next_detection:
                     latest_sv_items = advance_boxes(gray)

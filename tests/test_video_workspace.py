@@ -137,12 +137,13 @@ class VideoTests(unittest.TestCase):
         from fractions import Fraction
         import av
 
-        timestamps = [0, 40, 80, 320, 360, 400, 440, 640]
+        timestamps = [0, 40, 80, 320, 360, 400, 440, 640, 2300]
 
-        class EmptyAPI:
+        class GeneralAPI:
             def run(self, scene, path, **kwargs):
                 with Image.open(path) as image:
-                    return RecognitionResult(image.copy(), '', {'objects': []}, scene=scene)
+                    candidate = dict(label='person', bbox=[32, 20, 76, 101], score=.9)
+                    return RecognitionResult(image.copy(), 'person', {'objects': [candidate]}, scene=scene)
 
         with tempfile.TemporaryDirectory() as root:
             path = Path(root)/'variable.mp4'
@@ -158,12 +159,14 @@ class VideoTests(unittest.TestCase):
                         output.mux(packet)
                 for packet in stream.encode():
                     output.mux(packet)
-            workspace = VideoWorkspace(Path(root)/'store', api=EmptyAPI())
+            workspace = VideoWorkspace(Path(root)/'store', api=GeneralAPI())
             try:
                 workspace.start(path, scene='general', query='person', tracking_fps=2, evidence_fps=2)
                 workspace.worker.join(15)
                 self.assertEqual(workspace.record['status'], 'success', workspace.record['error'])
-                self.assertEqual([frame['time'] for frame in workspace.record['frames']], [0., .64])
+                self.assertEqual([(frame['time'], frame['objects'][0]['track_id'])
+                                  for frame in workspace.record['frames']], [(0., '1:1'), (.64, '1:1'), (2.3, '2:1')])
+                self.assertEqual(workspace.record['scene_changes'], 0)
                 with av.open(workspace.preview_video_path()) as result:
                     self.assertEqual([round(frame.time * 1000) for frame in result.decode(video=0)], timestamps)
             finally:
