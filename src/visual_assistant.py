@@ -5,7 +5,8 @@ import math
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 from src.query_plan import basic_plan, QueryError
 from src.safety_geometry import calculate_iou
-from src.postprocess import nms_by_label
+from src.postprocess import label_key, nms_by_label
+from src.sliced_detection import resolve_prompt_label
 
 
 def load_image(path):
@@ -111,7 +112,17 @@ class VisualAssistant:
             selected, unknown = [target["object_id"]], []
         else:
             if plan.targets:
-                detections, _ = self.detector_factory().predict(image_path, ". ".join(plan.targets)+".", threshold, text_threshold)
+                prompt = ". ".join(plan.targets) + "."
+                detections, _ = self.detector_factory().predict(image_path, prompt, threshold, text_threshold)
+                if len(plan.targets) > 1:
+                    # Grounding DINO can join words across target boundaries.
+                    # Only assign a class when the phrase resolves to one target.
+                    labels = {label_key(target): target for target in plan.targets}
+                    detections = [
+                        {**item, "label": labels[key]}
+                        for item in detections
+                        if (key := label_key(resolve_prompt_label(str(item.get("label", "")), prompt))) in labels
+                    ]
                 candidates = assign_ids(clean_candidates(detections, image.size), current["objects"])
                 if plan.action == "refine" and current["history"]:
                     previous_ids = set(current["selected_ids"] + current["unknown_ids"])

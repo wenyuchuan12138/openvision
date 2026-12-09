@@ -19,6 +19,25 @@ class Detector:
 
 
 class AssistantTests(unittest.TestCase):
+    def test_basic_query_accepts_category_lists_without_discarding_conditions(self):
+        for query in ('find cars and trucks', '框出汽车和卡车', 'car and truck'):
+            plan = basic_plan(query)
+            self.assertEqual(len(plan.targets), 2)
+        self.assertEqual(basic_plan('car and truck').targets, ['car', 'truck'])
+        self.assertEqual(basic_plan('cell phone and fire truck').targets, ['cell phone', 'fire truck'])
+        for query in ('car near truck', 'red car and truck'):
+            with self.assertRaises(QueryError):
+                basic_plan(query)
+
+    def test_multiple_targets_ignore_a_joined_model_label(self):
+        from unittest.mock import patch
+        detections = [{"label": name, "bbox": box, "score": .9} for name, box in [
+            ("car truck", [2, 2, 28, 30]), ("car", [32, 2, 58, 30]), ("truck", [62, 2, 88, 30]),
+        ]]
+        with patch.object(self.detector, "predict", return_value=(detections, None)):
+            _, _, details, _ = self.assistant.run(self.path, "car and truck")
+        self.assertCountEqual([row["label"] for row in details["objects"]], ["car", "truck"])
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

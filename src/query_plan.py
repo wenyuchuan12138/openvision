@@ -57,7 +57,7 @@ def validate_plan(data):
 
 ALIASES = {"安全帽": "helmet", "反光背心": "safety vest", "人员": "person", "工人": "person",
            "行人": "person", "人": "person", "杯子": "cup", "水杯": "cup", "汽车": "car",
-           "车辆": "car", "自行车": "bicycle", "摩托车": "motorcycle", "桌子": "table",
+           "车辆": "car", "卡车": "truck", "货车": "truck", "自行车": "bicycle", "摩托车": "motorcycle", "桌子": "table",
            "椅子": "chair", "瓶子": "bottle", "手机": "cell phone", "电脑": "laptop",
            "背包": "backpack", "书包": "backpack", "箱子": "box", "苹果": "apple",
            "香蕉": "banana", "猫": "cat", "狗": "dog", "鸟": "bird", "书": "book",
@@ -99,7 +99,10 @@ def basic_plan(query):
     if text:
         if plan.targets or re.search(r"[\u4e00-\u9fff]|\b(on|under|near|behind|wearing|with|left|right)\b", text):
             raise QueryError("此条件超出基础模式；需要启用视觉理解模型，不能忽略条件直接框选。")
-        plan.targets = [s.strip() for s in re.split(r"[.,;，、]", text) if s.strip()]
+        targets = re.split(r"\s+and\s+|[.,;，、]", text)
+        if plan.attributes and len(targets) > 1 and re.search(r"\band\b", text):
+            raise QueryError("多个类别的颜色条件请分别查询，或启用视觉理解模型。")
+        plan.targets = [s.strip() for s in targets if s.strip()]
         compounds = {"cell phone", "safety vest", "hard hat", "fire truck", "traffic light", "water bottle", "remote control"}
         if any(" " in target and target not in compounds for target in plan.targets):
             raise QueryError("复合英文描述需要视觉理解模型；基础模式请使用物体类别。")
