@@ -50,6 +50,10 @@ class Tracker:
             has_flow = track["track_id"] in motion_boxes
             gap = step - track["last_step"]
             tb = motion_boxes.get(track["track_id"], track["bbox"])
+            if image is not None and gap >= 3 and not has_flow:
+                height, width = image.shape[:2]
+                if min(tb[0], tb[1], width - tb[2], height - tb[3]) <= 2:
+                    continue
             # One missed detection can interrupt optical flow. Use the last
             # measured motion only as a recovery candidate, never to draw a box.
             recovery = None

@@ -9,6 +9,17 @@ def detection(box, label='person', score=.8):
 
 
 class DuplicateBoxTests(unittest.TestCase):
+    def test_lost_edge_track_does_not_claim_a_new_entry(self):
+        import numpy as np
+        from src.video_analysis import Tracker
+
+        frame = np.zeros((80, 80, 3), dtype=np.uint8)
+        tracker = Tracker(max_gap=4, smooth=False)
+        entry = detection([20, 0, 50, 30])
+        first = tracker.update([entry], 0, 0, image=frame)[0]
+        second = tracker.update([entry], 3, 3, image=frame)[0]
+        self.assertNotEqual(first['track_id'], second['track_id'])
+
     def test_worker_slicer_uses_one_pass_for_frames_that_fit_a_tile(self):
         from unittest.mock import Mock
         from PIL import Image
