@@ -38,6 +38,13 @@ assert.equal(lateTracker.accept(detection,19000),false,'late result cannot mark 
 lateTracker.step({...frame(20,20),seq:2,t:20000});
 assert.equal(lateTracker.accept(detection,20000),true,'late result can mark a visually unchanged target');
 assert.equal(lateTracker.tracks.length,1);
+const bounded=new OpenVisionCameraTrack(15000,1500,{persistStationary:true,captureBufferLimit:21600});
+bounded.start('budget');
+for(let i=0;i<4;i++) bounded.rememberCapture({...frame(20,20),seq:i,t:i});
+assert.deepEqual([...bounded.captureAnchors.keys()],[2,3]);
+assert.equal(bounded.captureBufferBytes,21600);
+bounded.stop();
+assert.equal(bounded.captureBufferBytes,0);
 assert.equal(tracker.accept(detection,335),true);
 assert.ok(Math.abs(tracker.tracks[0].bbox[0]-35)<1,'delayed box replays motion to latest frame');
 tracker.start('pen');

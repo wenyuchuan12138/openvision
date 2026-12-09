@@ -284,6 +284,7 @@ globalThis.OpenVisionCameraTrack = class {
         this.persistStationary=Boolean(options.persistStationary);
         this.stationaryMaxMisses=options.stationaryMaxMisses ?? 24;
         this.stationaryTtl=options.stationaryTtl ?? 60000;
+        this.captureBufferLimit=options.captureBufferLimit ?? 32*1024*1024;
         this.smoothAlpha=options.smoothAlpha ?? 0.55;
         this.stop();
     }
@@ -291,14 +292,19 @@ globalThis.OpenVisionCameraTrack = class {
         this.epoch=epoch; this.active=true; this.frames=[]; this.tracks=[]; this.recovering=[];
         this.lastAccepted=-1;
         this.captureAnchors=new Map();
+        this.captureBufferBytes=0;
     }
     stop() { this.start(''); this.active=false; }
     rememberCapture(frame) {
         if(this.persistStationary) {
             const {width,height,gray,t,seq}=frame;
+            if(this.captureAnchors.has(seq)) return;
             this.captureAnchors.set(seq,{width,height,gray,t,seq});
+            this.captureBufferBytes+=gray.byteLength;
             for(const [key,anchor] of this.captureAnchors) {
-                if(t-anchor.t<=this.stationaryTtl && this.captureAnchors.size<=640) break;
+                if(t-anchor.t<=this.stationaryTtl && this.captureAnchors.size<=640 &&
+                   this.captureBufferBytes<=this.captureBufferLimit) break;
+                this.captureBufferBytes-=anchor.gray.byteLength;
                 this.captureAnchors.delete(key);
             }
         }
@@ -468,8 +474,9 @@ globalThis.OpenVisionCameraTrack = class {
         this.recovering=this.recovering.filter(item=>item.anchor.seq>packet.seq &&
             !tracks.some(fresh=>fresh.label===item.track.label && overlap(fresh.bbox,item.track.bbox)>.3));
         this.lastAccepted=packet.seq;
-        for(const seq of this.captureAnchors.keys()) {
+        for(const [seq,anchor] of this.captureAnchors) {
             if(seq>packet.seq) break;
+            this.captureBufferBytes-=anchor.gray.byteLength;
             this.captureAnchors.delete(seq);
         }
         this.tracks=[...tracks,...retained];
