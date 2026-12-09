@@ -234,13 +234,16 @@ class VideoTests(unittest.TestCase):
             video(path, count=20)
             workspace = VideoWorkspace(Path(root) / 'store', api=GeneralAPI())
             try:
-                with patch.object(H264PreviewWriter, 'write_annotated', capture):
+                with patch.object(H264PreviewWriter, 'write_annotated', capture), \
+                     patch('src.video_workspace.PREVIEW_MEMORY_LIMIT', 160 * 120 * 3), \
+                     patch('src.video_workspace.np.save', wraps=np.save) as spool:
                     workspace.start(path, scene='general', query='杯子', tracking_fps=1)
                     workspace.worker.join(20)
                 record = workspace.snapshot()
                 self.assertEqual(record['status'], 'success', record['error'])
                 first = record['frames'][0]['objects']
                 confirmed, unconfirmed = [item['track_id'] for item in first]
+                self.assertGreater(spool.call_count, 0)
                 self.assertEqual(written[0], [confirmed])
                 self.assertTrue(all(unconfirmed not in ids for ids in written))
                 self.assertEqual(len(written), 20)

@@ -24,6 +24,10 @@ from src.workspace_store import encoded, identifier, STORE_LOCK
 TEXT = {'unknown': '待复核', 'satisfied': '符合', 'not_satisfied': '不符合'}
 
 
+PREVIEW_MEMORY_LIMIT = 64 * 1024**2
+PREVIEW_BUFFER_LIMIT = 256 * 1024**2
+
+
 def frame_targets(frame):
     return frame.get('objects', frame.get('persons', []))
 
@@ -196,9 +200,9 @@ class VideoWorkspace:
                 nonlocal waiting_bytes, waiting_spool
                 if waiting_frames or any(item.get('pending_confirmation') for item in items):
                     frame, items = preview_writer.prepare_overlay(frame, items)
-                    if waiting_bytes + frame.nbytes <= 256 * 1024**2:
+                    if waiting_bytes + frame.nbytes <= PREVIEW_BUFFER_LIMIT:
                         waiting_bytes += frame.nbytes
-                        if waiting_bytes > 64 * 1024**2:
+                        if waiting_bytes > PREVIEW_MEMORY_LIMIT:
                             if waiting_spool is None:
                                 waiting_spool = tempfile.TemporaryFile(dir=jobdir)
                             np.save(waiting_spool, frame, allow_pickle=False)
