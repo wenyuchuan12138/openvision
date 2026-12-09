@@ -9,6 +9,7 @@ Provides:
 4. Browser-playable H.264 (`libx264`, `yuv420p`) MP4 video writer powered by PyAV (`av`).
 """
 from functools import lru_cache
+from fractions import Fraction
 from pathlib import Path
 import cv2
 import numpy as np
@@ -424,9 +425,10 @@ class H264PreviewWriter:
         self._stream = None
         self._size = None
         self.frames_written = 0
+        self.duration_seconds = 0.
+        self.time_base = Fraction(1, 90_000)
 
     def _init_size(self, w, h):
-        from fractions import Fraction
         import av
 
         scale = min(1.0, self.max_side / max(w, h, 1))
@@ -441,13 +443,14 @@ class H264PreviewWriter:
             stream.width = ew
             stream.height = eh
             stream.pix_fmt = "yuv420p"
-            stream.options = {"crf": "23", "preset": "veryfast"}
+            stream.codec_context.time_base = self.time_base
+            stream.options = {"crf": "23", "preset": "veryfast", "bf": "0"}
         except Exception:
             container.close()
             raise
         self._container, self._stream = container, stream
 
-    def write_bgr(self, frame_bgr):
+    def write_bgr(self, frame_bgr, timestamp=None):
         if frame_bgr is None:
             return
         h, w = frame_bgr.shape[:2]
@@ -459,9 +462,13 @@ class H264PreviewWriter:
 
         import av
         av_frame = av.VideoFrame.from_ndarray(frame_bgr, format="bgr24")
+        timestamp = self.frames_written / self.fps if timestamp is None else timestamp
+        av_frame.pts = round(timestamp / self.time_base)
+        av_frame.time_base = self.time_base
         for packet in self._stream.encode(av_frame):
             self._container.mux(packet)
         self.frames_written += 1
+        self.duration_seconds = timestamp + 1 / self.fps
 
     def prepare_overlay(self, frame_bgr, items):
         height, width = frame_bgr.shape[:2]
@@ -476,9 +483,9 @@ class H264PreviewWriter:
                      for item in items]
         return frame_bgr, items
 
-    def write_annotated(self, frame_bgr, items, annotator):
+    def write_annotated(self, frame_bgr, items, annotator, timestamp=None):
         frame_bgr, items = self.prepare_overlay(frame_bgr, items)
-        self.write_bgr(annotator.annotate_bgr(frame_bgr, items))
+        self.write_bgr(annotator.annotate_bgr(frame_bgr, items), timestamp)
 
     def close(self):
         try:

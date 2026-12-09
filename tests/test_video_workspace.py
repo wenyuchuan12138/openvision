@@ -68,7 +68,7 @@ class VideoTests(unittest.TestCase):
             workspace = VideoWorkspace(Path(root)/'store', api=GeneralAPI())
             written = []
 
-            def capture(writer, frame, items, annotator):
+            def capture(writer, frame, items, annotator, timestamp=None):
                 written.append([(item['track_id'], round(item['bbox'][0])) for item in items])
 
             try:
@@ -93,7 +93,7 @@ class VideoTests(unittest.TestCase):
 
         written = []
 
-        def capture(writer, frame, items, annotator):
+        def capture(writer, frame, items, annotator, timestamp=None):
             written.append([item['track_id'] for item in items])
 
         with tempfile.TemporaryDirectory() as root:
@@ -130,6 +130,42 @@ class VideoTests(unittest.TestCase):
                 self.assertEqual(record['status'], 'success', record['error'])
                 self.assertEqual(record['tracking_calls'], 4)
                 self.assertEqual([f['time'] for f in record['frames']], [0, .48, 1, 1.48])
+            finally:
+                workspace.close()
+
+    def test_variable_frame_rate_preserves_timestamps_in_the_annotated_video(self):
+        from fractions import Fraction
+        import av
+
+        timestamps = [0, 40, 80, 320, 360, 400, 440, 640]
+
+        class EmptyAPI:
+            def run(self, scene, path, **kwargs):
+                with Image.open(path) as image:
+                    return RecognitionResult(image.copy(), '', {'objects': []}, scene=scene)
+
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)/'variable.mp4'
+            with av.open(str(path), 'w') as output:
+                stream = output.add_stream('libx264', rate=25)
+                stream.width = stream.height = 128
+                stream.pix_fmt = 'yuv420p'
+                stream.codec_context.time_base = Fraction(1, 1000)
+                for timestamp in timestamps:
+                    frame = av.VideoFrame.from_ndarray(np.zeros((128, 128, 3), dtype=np.uint8), format='rgb24')
+                    frame.pts, frame.time_base = timestamp, Fraction(1, 1000)
+                    for packet in stream.encode(frame):
+                        output.mux(packet)
+                for packet in stream.encode():
+                    output.mux(packet)
+            workspace = VideoWorkspace(Path(root)/'store', api=EmptyAPI())
+            try:
+                workspace.start(path, scene='general', query='person', tracking_fps=2, evidence_fps=2)
+                workspace.worker.join(15)
+                self.assertEqual(workspace.record['status'], 'success', workspace.record['error'])
+                self.assertEqual([frame['time'] for frame in workspace.record['frames']], [0., .64])
+                with av.open(workspace.preview_video_path()) as result:
+                    self.assertEqual([round(frame.time * 1000) for frame in result.decode(video=0)], timestamps)
             finally:
                 workspace.close()
 
@@ -179,9 +215,9 @@ class VideoTests(unittest.TestCase):
         written = []
         original = H264PreviewWriter.write_annotated
 
-        def capture(writer, frame, items, annotator):
+        def capture(writer, frame, items, annotator, timestamp=None):
             written.append([item['track_id'] for item in items])
-            return original(writer, frame, items, annotator)
+            return original(writer, frame, items, annotator, timestamp)
 
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / 'clip.avi'
@@ -489,9 +525,9 @@ class VideoTests(unittest.TestCase):
             written = []
             write = H264PreviewWriter.write_annotated
 
-            def capture(writer, frame, items, annotator):
+            def capture(writer, frame, items, annotator, timestamp=None):
                 written.append(items)
-                return write(writer, frame, items, annotator)
+                return write(writer, frame, items, annotator, timestamp)
 
             try:
                 with patch.object(H264PreviewWriter, 'write_annotated', capture):

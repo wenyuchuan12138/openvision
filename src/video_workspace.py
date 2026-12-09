@@ -159,7 +159,7 @@ class VideoWorkspace:
             small_objects = settings['small_objects']
             general = r.get('scene') == 'general'
             actual_fps = min(fps, settings['tracking_fps'])
-            detection_period = fps / actual_fps
+            detection_period = 1 / actual_fps
             evidence_period = 1 / min(actual_fps, settings['evidence_fps'])
             preview_fps = fps
             r['duration_seconds'] = count/fps
@@ -178,22 +178,22 @@ class VideoWorkspace:
                 nonlocal waiting_frames, waiting_bytes
                 frames, waiting_frames = waiting_frames, []
                 waiting_bytes = 0
-                for frame, items in frames:
+                for frame, items, timestamp in frames:
                     visible = [item for item in items
                                if not item.get('pending_confirmation') or item['track_id'] in confirmed]
-                    preview_writer.write_annotated(frame, visible, sv_annotator)
+                    preview_writer.write_annotated(frame, visible, sv_annotator, timestamp)
 
-            def write_preview(frame, items):
+            def write_preview(frame, items, timestamp):
                 nonlocal waiting_bytes
                 if waiting_frames or any(item.get('pending_confirmation') for item in items):
                     frame, items = preview_writer.prepare_overlay(frame, items)
                     if waiting_bytes + frame.nbytes <= 64 * 1024**2:
-                        waiting_frames.append((frame, items))
+                        waiting_frames.append((frame, items, timestamp))
                         waiting_bytes += frame.nbytes
                         return
                     flush_waiting()
                 visible = [item for item in items if not item.get('pending_confirmation')]
-                preview_writer.write_annotated(frame, visible, sv_annotator)
+                preview_writer.write_annotated(frame, visible, sv_annotator, timestamp)
 
             latest_sv_items = []
             previous_gray = None
@@ -223,15 +223,24 @@ class VideoWorkspace:
             r['manifest'].update(threshold=r['profile']['threshold'], text_threshold=r['profile']['text_threshold'],
                                  tracker='Supervision+IoU' if general else 'Supervision+ByteTrack',
                                  note='阈值为本任务配置快照；源代码摘要用于区分版本。')
-            limit = min(int(count), math.ceil(settings['max_seconds']*fps))
-            for index in range(limit):
+            first_pts = None
+            timestamp = -1 / fps
+            limit = r['covered_limit_seconds']
+            for _ in range(int(count)):
                 if self.stop.is_set():
                     break
                 ok, frame = cap.read()
                 if not ok:
-                    raise ValueError(f'视频在 {index/fps:.2f} 秒解码失败；已完成结果仍可保存。')
-                r['decoded_seconds'] = (index+1)/fps
-                timestamp = index/fps
+                    raise ValueError(f'视频在约 {timestamp + 1 / fps:.2f} 秒解码失败；已完成结果仍可保存。')
+                pts = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
+                if first_pts is None:
+                    first_pts = pts if math.isfinite(pts) else 0.
+                relative = round(pts - first_pts, 9)
+                timestamp = relative if math.isfinite(relative) and relative > timestamp else timestamp + 1 / fps
+                if timestamp + 1e-6 >= settings['max_seconds']:
+                    break
+                r['decoded_seconds'] = timestamp + 1 / fps
+                progress = min(1., r['decoded_seconds'] / limit)
                 work_bgr = frame
                 if not small_objects and max(frame.shape[:2]) > 1280:
                     scale = 1280 / max(frame.shape[:2])
@@ -247,22 +256,22 @@ class VideoWorkspace:
                     latest_sv_items = []
                     missed_items = []
                     previous_gray = missed_gray = None
-                    next_detection = index
+                    next_detection = timestamp
                     next_check = timestamp
                     epoch += 1
                     r['scene_changes'] += 1
                 previous = small
-                if index + .5 < next_detection:
+                if timestamp + .5 / fps + 1e-6 < next_detection:
                     latest_sv_items = advance_boxes(gray)
-                    write_preview(work_bgr, latest_sv_items)
+                    write_preview(work_bgr, latest_sv_items, timestamp)
                     with self.guard:
                         r['processed_seconds'] = timestamp
-                        r['progress'] = (index+1)/limit
+                        r['progress'] = progress
                     continue
-                next_detection += detection_period
+                next_detection = max(next_detection + detection_period, timestamp + detection_period - .5 / fps)
                 is_evidence_step = timestamp + .5 / fps + 1e-6 >= next_check
                 if is_evidence_step:
-                    next_check += evidence_period
+                    next_check = max(next_check + evidence_period, timestamp + evidence_period - .5 / fps)
                 image = Image.fromarray(cv2.cvtColor(work_bgr, cv2.COLOR_BGR2RGB))
                 if general:
                     propagated = advance_boxes(gray)
@@ -288,13 +297,13 @@ class VideoWorkspace:
                                     for other in latest_sv_items)
                     ]
                     latest_sv_items.extend(missed)
-                    write_preview(work_bgr, latest_sv_items)
+                    write_preview(work_bgr, latest_sv_items, timestamp)
                     calls += 1
                     if stored_bytes > 400*1024**2:
                         raise ValueError('关键帧已达 400 MB 限制，请缩短视频或降低检查频率。')
                     with self.guard:
                         r['processed_seconds'] = timestamp
-                        r['progress'] = (index+1)/limit
+                        r['progress'] = progress
                     continue
                 previous_gray = gray
                 missed_items = []
@@ -365,10 +374,10 @@ class VideoWorkspace:
                         for tr in tracked
                     ]
                 if preview_writer is not None:
-                    preview_writer.write_annotated(work_bgr, latest_sv_items, sv_annotator)
+                    preview_writer.write_annotated(work_bgr, latest_sv_items, sv_annotator, timestamp)
                 with self.guard:
                     r['processed_seconds'] = timestamp
-                    r['progress'] = (index+1)/limit
+                    r['progress'] = progress
             flush_waiting()
             r['status'] = 'cancelled' if self.stop.is_set() else 'success'
             if r['status'] == 'success':
@@ -385,7 +394,8 @@ class VideoWorkspace:
                         preview_writer.close()
                     if preview_writer.frames_written:
                         preview_writer.output_path.replace(jobdir / 'preview.mp4')
-                        r['preview_seconds'] = preview_writer.frames_written / preview_writer.fps
+                        r['preview_seconds'] = preview_writer.duration_seconds
+                        r['duration_seconds'] = max(r['duration_seconds'], r['preview_seconds'])
                 except Exception as error:
                     if r['status'] != 'failed':
                         r.update(status='failed', error=f'标注视频保存失败：{error}')
