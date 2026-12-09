@@ -43,7 +43,9 @@ class Tracker:
         motion_boxes = motion_boxes or {}
         active = [t for t in self.tracks.values() if step - t["last_step"] <= self.max_gap]
         scores = np.zeros((len(active), len(objects)))
+        clear_motion = np.zeros(scores.shape, dtype=bool)
         overlap_weight = 1 / (1 + min(scores.shape))
+        anchor_threshold = max(.65, self.threshold)
         for i, track in enumerate(active):
             tb = motion_boxes.get(track["track_id"], track["bbox"])
             # One missed detection can interrupt optical flow. Use the last
@@ -58,6 +60,7 @@ class Tracker:
                 if label_key(track["label"]) == label_key(obj["label"]):
                     ob = obj["bbox"]
                     overlap = calculate_iou(tb, ob)
+                    clear_motion[i, j] = track["track_id"] in motion_boxes and overlap >= anchor_threshold
                     if overlap >= self.threshold:
                         scores[i, j] = 1.0 + overlap * overlap_weight
                     else:
@@ -75,10 +78,17 @@ class Tracker:
                         overlap = calculate_iou(recovery, ob)
                         if overlap >= .4 and float(np.dot(prior, current)) >= .85:
                             scores[i, j] = .35 + .1 * overlap
-        assigned = {}
-        if scores.size:
-            left, right = linear_sum_assignment(-scores)
-            assigned = {int(j): active[i] for i, j in zip(left, right) if scores[i, j] > 0}
+        # A uniquely matched flow box is stronger evidence than an old box
+        # left behind by a missing target. Reserve it before weaker matches.
+        anchored = clear_motion & (clear_motion.sum(axis=1, keepdims=True) == 1) & (clear_motion.sum(axis=0) == 1)
+        reserved_tracks, reserved_objects = np.nonzero(anchored)
+        assigned = {int(j): active[i] for i, j in zip(reserved_tracks, reserved_objects)}
+        remaining_tracks = np.delete(np.arange(len(active)), reserved_tracks)
+        remaining_objects = np.delete(np.arange(len(objects)), reserved_objects)
+        left, right = linear_sum_assignment(-scores[np.ix_(remaining_tracks, remaining_objects)])
+        for i, j in zip(remaining_tracks[left], remaining_objects[right]):
+            if scores[i, j] > 0:
+                assigned[int(j)] = active[i]
         result = []
         for j, obj in enumerate(objects):
             track = assigned.get(j)

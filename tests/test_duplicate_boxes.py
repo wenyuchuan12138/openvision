@@ -117,6 +117,17 @@ class DuplicateBoxTests(unittest.TestCase):
         second = tracker.update(boxes, 1, 1, image=changed)
         self.assertEqual([row['track_id'] for row in second], [row['track_id'] for row in first])
 
+    def test_clear_motion_keeps_id_when_a_lost_track_has_a_nearby_box(self):
+        from src.video_analysis import Tracker
+
+        tracker = Tracker(threshold=.25, smooth=False)
+        prior = tracker.update([detection([20, 0, 44, 46]), detection([65, 0, 89, 40])], 0, 0)
+        worker = prior[0]['track_id']
+        tracker.update([detection([56, 0, 80, 46])], 1, 1, motion_boxes={worker: [56, 0, 80, 46]})
+        observed = [detection([65, 0, 89, 40]), detection([32, 0, 51, 13])]
+        output = tracker.update(observed, 2, 2, motion_boxes={worker: [63, 0, 87, 46]})
+        self.assertEqual(output[0]['track_id'], worker)
+
     def test_motion_recovers_id_after_miss_only_with_similar_appearance(self):
         import numpy as np
         from src.video_analysis import Tracker
