@@ -169,6 +169,15 @@ class VideoTests(unittest.TestCase):
             finally:
                 workspace.close()
 
+    def test_clipped_preview_bridge_requires_shared_edge_and_parallel_overlap(self):
+        from src.video_workspace import _continues_at_edge
+
+        before = [2, 30, 18, 100]
+        self.assertTrue(_continues_at_edge(before, [0, 25, 64, 105], 1920, 1080))
+        self.assertFalse(_continues_at_edge(before, [6, 25, 64, 105], 1920, 1080))
+        self.assertFalse(_continues_at_edge(before, [0, 102, 64, 173], 1920, 1080))
+        self.assertTrue(_continues_at_edge([1880, 40, 1920, 100], [1908, 45, 1920, 101], 1920, 1080))
+
     def test_fractional_video_sampling_keeps_detection_and_review_in_sync(self):
         class GeneralAPI:
             def run(self, scene, path, **kwargs):

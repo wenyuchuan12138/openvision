@@ -28,6 +28,23 @@ PREVIEW_MEMORY_LIMIT = 64 * 1024**2
 PREVIEW_BUFFER_LIMIT = 256 * 1024**2
 
 
+def _continues_at_edge(before, after, width, height):
+    # A clipped box can change depth sharply as the object moves along the
+    # border. Compare its visible extent parallel to the shared border.
+    for axis, limit in enumerate((width, height)):
+        starts_at_edge = max(before[axis], after[axis]) <= 2
+        ends_at_edge = min(before[axis + 2], after[axis + 2]) >= limit - 2
+        if not (starts_at_edge or ends_at_edge):
+            continue
+        parallel = 1 - axis
+        start = max(before[parallel], after[parallel])
+        end = min(before[parallel + 2], after[parallel + 2])
+        span = max(before[parallel + 2], after[parallel + 2]) - min(before[parallel], after[parallel])
+        if span >= 12 and (end - start) / span >= .5:
+            return True
+    return False
+
+
 def frame_targets(frame):
     return frame.get('objects', frame.get('persons', []))
 
@@ -320,13 +337,17 @@ class VideoWorkspace:
                         motion_boxes=motion_boxes, save_evidence=is_evidence_step,
                     )
                     stored_bytes += delta_bytes
-                    _, scaled = preview_writer.prepare_overlay(work_bgr, latest_sv_items)
+                    overlay, scaled = preview_writer.prepare_overlay(work_bgr, latest_sv_items)
+                    height, width = overlay.shape[:2]
                     confirmed = {item['track_id']: item for item in scaled if not item['pending_confirmation']}
                     bridges = []
                     for track_id in anchors.keys() & confirmed.keys():
                         start, before = anchors[track_id]
                         after = confirmed[track_id]
-                        if timestamp - start <= 1.1 and calculate_iou(before['bbox'], after['bbox']) >= .3:
+                        if timestamp - start > 1.1:
+                            continue
+                        if (calculate_iou(before['bbox'], after['bbox']) >= .3
+                                or _continues_at_edge(before['bbox'], after['bbox'], width, height)):
                             bridges.append((start, before, timestamp, after))
                     flush_waiting(confirmed, bridges)
                     anchors = {track_id: (timestamp, item) for track_id, item in confirmed.items()}
