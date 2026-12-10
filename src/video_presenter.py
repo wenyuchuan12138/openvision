@@ -3,6 +3,11 @@ from src.video_workspace import TEXT
 
 KINDS = {'helmet': '安全帽', 'vest': '独立背心', 'workwear': '工作服'}
 OBSERVED = {'present': '已检出穿戴证据', 'absent': '明确缺失证据', 'unknown': '证据不足'}
+UNCERTAIN_REASONS = {
+    'no_local_vest_confirmation': '局部复检未找到足够的背心证据',
+    'crop_too_small': '局部区域过小',
+    'duplicate_proposal_removed': '候选框重复，无法确认归属',
+}
 ENDINGS = {'clear_evidence': '恢复明确穿戴', 'evidence_expired': '证据已过期',
            'insufficient_evidence': '证据不足', 'scene_change': '镜头变化', 'task_ended': '任务结束'}
 
@@ -25,11 +30,26 @@ def status(c):
     error = f"\n{r['error']}" if r['error'] else ''
     if r.get('scene') == 'general':
         return f"{summary} · 目标：{r.get('query', '')}{error}"
-    return f"{summary} · {len(r['events'])} 个疑似不符合事件{error}"
+    summary += f" · {len(r['events'])} 个疑似不符合事件"
+    if r['frames']:
+        latest = r['frames'][-1]['persons']
+        pending = sum(p['decision']['status'] == 'unknown' for p in latest)
+        if pending:
+            summary += f" · 最新复核帧 {pending}/{len(latest)} 人待复核"
+    return f"{summary}{error}"
 
 
 def video_object_needs_review(obj):
     return obj.get('pending_confirmation', False) or obj.get('verification', {}).get('status') == 'unknown'
+
+
+def _observed_equipment(evidence, kind):
+    if kind == 'workwear':
+        return '模型暂不支持完整款式'
+    observed = evidence.get(kind + '_status', 'unknown')
+    if observed == 'unknown':
+        return UNCERTAIN_REASONS.get(evidence.get(kind + '_reason'), OBSERVED['unknown'])
+    return OBSERVED.get(observed, OBSERVED['unknown'])
 
 
 def frame_details(c, index):
@@ -47,7 +67,7 @@ def frame_details(c, index):
     people = [[p['track_id'], TEXT[p['decision']['status']],
                '；'.join(KINDS[k]+'：'+TEXT[v] for k, v in p['decision']['checks'].items()),
                '可靠匹配' if p['association_reliable'] else '待复核',
-               '；'.join(KINDS[k]+'：'+(OBSERVED.get(p['evidence'].get(k+'_status'), '证据不足') if k != 'workwear' else '模型暂不支持完整款式') for k in r['profile']['checks'])]
+              '；'.join(KINDS[k]+'：'+_observed_equipment(p['evidence'], k) for k in r['profile']['checks'])]
               for p in frame['persons']]
     events = [[e['id'], e['track_id'], KINDS[e['check']], e['start'], e['confirmed_at'], e['last_observed'],
                ENDINGS.get(e['end_reason'], '持续观察')] for e in r['events']]
