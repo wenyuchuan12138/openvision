@@ -44,6 +44,7 @@ class Tracker:
         motion_boxes = motion_boxes or {}
         active = [t for t in self.tracks.values() if step - t["last_step"] <= max(self.max_gap, self.edge_gap)]
         scores = np.zeros((len(active), len(objects)))
+        edge_scores = np.zeros_like(scores)
         clear_motion = np.zeros(scores.shape, dtype=bool)
         overlap_weight = 1 / (1 + min(scores.shape))
         anchor_threshold = max(.65, self.threshold)
@@ -82,8 +83,15 @@ class Tracker:
                         # A clipped person may stand almost still while
                         # successive detector updates miss them. Require both
                         # position and appearance, and prefer any recent match.
-                        if gap <= self.edge_gap and overlap >= .65 and similarity is not None and similarity >= .86:
-                            scores[i, j] = .25 + .1 * overlap
+                        same_edge = any(
+                            max(tb[index], ob[index]) <= 2 if index < 2
+                            else min(tb[index], ob[index]) >= boundary - 2
+                            for index, boundary in enumerate((0, 0, width, height))
+                        )
+                        if (roi_track_id is None and gap <= self.edge_gap
+                                and similarity is not None and similarity >= .86
+                                and (overlap >= .65 or (same_edge and overlap >= .52))):
+                            edge_scores[i, j] = overlap
                         continue
                     clear_motion[i, j] = roi_track_id is None and has_flow and overlap >= anchor_threshold
                     if overlap >= self.threshold:
@@ -115,6 +123,18 @@ class Tracker:
         for i, j in zip(remaining_tracks[left], remaining_objects[right]):
             if scores[i, j] > 0:
                 assigned[int(j)] = active[i]
+        # A stale border track may only reclaim a detection left unmatched.
+        # Require a unique match in both directions among those leftovers.
+        assigned_ids = {track['track_id'] for track in assigned.values()}
+        for i, track in enumerate(active):
+            if track['track_id'] in assigned_ids:
+                edge_scores[i, :] = 0
+        for j in assigned:
+            edge_scores[:, j] = 0
+        viable = edge_scores > 0
+        unique = viable & (viable.sum(axis=1, keepdims=True) == 1) & (viable.sum(axis=0) == 1)
+        for i, j in zip(*np.nonzero(unique)):
+            assigned[int(j)] = active[i]
         result = []
         for j, obj in enumerate(objects):
             track = assigned.get(j)

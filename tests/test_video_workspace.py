@@ -193,6 +193,23 @@ class VideoTests(unittest.TestCase):
         result = tracker.update([valid_crop], 2, .4)
         self.assertEqual([item['track_id'] for item in result], [1])
 
+    def test_shared_edge_recovery_uses_only_unassigned_detections(self):
+        from src.video_analysis import Tracker
+
+        first = dict(label='person', bbox=[20, 0, 50, 60])
+        clipped = dict(label='person', bbox=[20, 0, 50, 33])
+        dark = np.zeros((100, 100, 3), dtype=np.uint8)
+        bright = np.full_like(dark, 255)
+
+        tracker = Tracker(max_gap=4, edge_gap=5, smooth=False)
+        tracker.update([first], 0, 0, image=dark)
+        self.assertEqual(tracker.update([clipped], 4, .8, image=dark)[0]['track_id'], 1)
+
+        tracker = Tracker(max_gap=4, edge_gap=5, smooth=False)
+        tracker.update([first], 0, 0, image=dark)
+        self.assertEqual(tracker.update([clipped], 3, .6, image=bright)[0]['track_id'], 2)
+        self.assertEqual(tracker.update([clipped], 4, .8, image=dark)[0]['track_id'], 2)
+
     def test_track_can_recover_after_two_missed_detections_with_matching_motion(self):
         from src.video_analysis import Tracker
 
