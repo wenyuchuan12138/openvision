@@ -147,6 +147,17 @@ class VideoTests(unittest.TestCase):
             finally:
                 workspace.close()
 
+    def test_local_person_recovery_respects_the_parsed_query(self):
+        from src.query_plan import basic_plan
+        from src.video_workspace import _unfiltered_person_query
+
+        self.assertTrue(_unfiltered_person_query('框出所有行人', None))
+        self.assertTrue(_unfiltered_person_query('detect all people', None))
+        self.assertFalse(_unfiltered_person_query('框出左边的行人', None))
+        self.assertFalse(_unfiltered_person_query('行人和汽车', None))
+        filtered = basic_plan('红色行人').to_dict()
+        self.assertFalse(_unfiltered_person_query('框出行人', filtered))
+
     def test_small_person_recovery_requires_unique_matching_crop_detection(self):
         from src.video_analysis import Tracker
 
@@ -161,7 +172,7 @@ class VideoTests(unittest.TestCase):
             workspace = VideoWorkspace(Path(root), detector=lambda crop: [neighbor, match])
             try:
                 recovered = workspace._recover_small_people(image, tracker, 1, [], {})
-                self.assertEqual(recovered, [{**match, 'bbox': [1256, 29, 1281, 101]}])
+                self.assertEqual(recovered, [{**match, 'bbox': [1256, 29, 1281, 101], '_roi_track_id': 1}])
                 self.assertEqual(workspace._recover_small_people(image, tracker, 2, [], {}), [])
                 self.assertEqual(workspace._recover_small_people(image, tracker, 1, recovered, {}), [])
                 workspace.detector = lambda crop: [match, {**match, 'bbox': [17, 1, 44, 73]}]
@@ -169,14 +180,91 @@ class VideoTests(unittest.TestCase):
             finally:
                 workspace.close()
 
-    def test_clipped_preview_bridge_requires_shared_edge_and_parallel_overlap(self):
-        from src.video_workspace import _continues_at_edge
+    def test_crop_detection_cannot_create_or_steal_a_track(self):
+        from src.video_analysis import Tracker
 
-        before = [2, 30, 18, 100]
-        self.assertTrue(_continues_at_edge(before, [0, 25, 64, 105], 1920, 1080))
-        self.assertFalse(_continues_at_edge(before, [6, 25, 64, 105], 1920, 1080))
-        self.assertFalse(_continues_at_edge(before, [0, 102, 64, 173], 1920, 1080))
-        self.assertTrue(_continues_at_edge([1880, 40, 1920, 100], [1908, 45, 1920, 101], 1920, 1080))
+        tracker = Tracker(smooth=False)
+        left = dict(label='person', bbox=[20, 0, 45, 60])
+        right = dict(label='person', bbox=[100, 0, 125, 60])
+        tracker.update([left, right], 0, 0)
+        invalid_crop = {**right, '_roi_track_id': 1}
+        self.assertEqual(tracker.update([invalid_crop], 1, .2), [])
+        valid_crop = {**left, '_roi_track_id': 1}
+        result = tracker.update([valid_crop], 2, .4)
+        self.assertEqual([item['track_id'] for item in result], [1])
+
+    def test_track_can_recover_after_two_missed_detections_with_matching_motion(self):
+        from src.video_analysis import Tracker
+
+        image = np.zeros((180, 180, 3), dtype=np.uint8)
+        tracker = Tracker(max_gap=4, smooth=False)
+        for step, left in ((0, 20), (1, 35), (4, 80)):
+            target = dict(label='person', bbox=[left, 20, left + 24, 140])
+            result = tracker.update([target], step, step / 5, image=image)
+            self.assertEqual(result[0]['track_id'], 1)
+
+    def test_track_distance_gate_scales_horizontal_and_vertical_motion_separately(self):
+        from src.video_analysis import Tracker
+
+        first = dict(label='person', bbox=[20, 10, 40, 130])
+        for x, y, expected in ((10, 35, 1), (45, 0, 2)):
+            with self.subTest(x=x, y=y):
+                tracker = Tracker(smooth=False)
+                tracker.update([first], 0, 0)
+                next_box = [20 + x, 10 + y, 40 + x, 130 + y]
+                result = tracker.update([{**first, 'bbox': next_box}], 1, .2)
+                self.assertEqual(result[0]['track_id'], expected)
+
+    def test_preview_trace_breaks_when_a_tall_box_jumps_sideways(self):
+        from src.supervision_video import SupervisionVideoAnnotator
+
+        annotator = SupervisionVideoAnnotator()
+        frame = np.zeros((180, 180, 3), dtype=np.uint8)
+        for left in (20, 24, 64):
+            annotator.annotate_bgr(frame, [
+                dict(bbox=[left, 20, left + 24, 140], track_id='1:1', status='track')
+            ])
+            expected = 2 if left == 24 else 1
+            self.assertEqual(len(annotator.trace_annotator.trace.xy), expected)
+
+    def test_crowded_preview_compacts_repeated_labels_and_preserves_review_labels(self):
+        from src.supervision_video import SupervisionVideoAnnotator
+
+        annotator = SupervisionVideoAnnotator()
+        annotator.cjk_font = None
+        frame = np.zeros((500, 850, 3), dtype=np.uint8)
+        items = [
+            dict(bbox=[i * 85, 100, i * 85 + 65, 220], track_id=f'1:{i+1}',
+                 label='person', status='track', display_label=f'#1:{i+1} person')
+            for i in range(8)
+        ]
+        vehicle = dict(bbox=[680, 100, 760, 220], track_id='1:9', label='car',
+                       status='track', display_label='#1:9 car')
+        with patch.object(annotator.id_annotator, 'annotate', wraps=annotator.id_annotator.annotate) as ids, \
+             patch.object(annotator.label_annotator, 'annotate', wraps=annotator.label_annotator.annotate) as labels:
+            annotator.annotate_bgr(frame, [*items, vehicle])
+            self.assertEqual(ids.call_args.kwargs['labels'], [f'#1:{i+1}' for i in range(8)])
+            self.assertEqual(labels.call_args.kwargs['labels'], ['#1:9 car'])
+            annotator.annotate_bgr(frame, items[:1])
+            self.assertEqual(ids.call_args.kwargs['labels'], ['#1:1'])
+            annotator.annotate_bgr(frame, items[:1], show_traces=False)
+            self.assertEqual(labels.call_args.kwargs['labels'], ['#1:1 person'])
+            annotator.reset()
+            annotator.annotate_bgr(frame, items[:1])
+            self.assertEqual(labels.call_args.kwargs['labels'], ['#1:1 person'])
+
+    def test_stale_edge_track_requires_matching_appearance_within_recovery_window(self):
+        from src.video_analysis import Tracker
+
+        before = np.zeros((100, 100, 3), dtype=np.uint8)
+        after = np.full_like(before, 255)
+        target = dict(label='person', bbox=[20, 0, 50, 60])
+        for gap, image, expected in ((5, before, 1), (5, after, 2), (6, before, 2)):
+            with self.subTest(gap=gap, identity=expected):
+                tracker = Tracker(max_gap=4, edge_gap=5, smooth=False)
+                tracker.update([target], 0, 0, image=before)
+                result = tracker.update([target], gap, gap / 5, image=image)
+                self.assertEqual(result[0]['track_id'], expected)
 
     def test_fractional_video_sampling_keeps_detection_and_review_in_sync(self):
         class GeneralAPI:
@@ -232,11 +320,14 @@ class VideoTests(unittest.TestCase):
                 self.assertEqual([(frame['time'], frame['objects'][0]['track_id'])
                                   for frame in workspace.record['frames']], [(0., '1:1'), (.64, '1:1'), (2.3, '2:1')])
                 self.assertEqual(workspace.record['scene_changes'], 0)
+                self.assertNotIn('truncated_at_seconds', workspace.record)
                 with av.open(workspace.preview_video_path()) as result:
                     self.assertEqual([round(frame.time * 1000) for frame in result.decode(video=0)], timestamps)
                 workspace.start(path, scene='general', query='person', max_seconds=1)
                 workspace.worker.join(15)
                 self.assertEqual(workspace.record['status'], 'success', workspace.record['error'])
+                from src.video_presenter import status
+                self.assertIn('达到处理上限，仅导出前 1 秒', status(workspace))
                 with av.open(workspace.preview_video_path()) as result:
                     stream = result.streams.video[0]
                     self.assertEqual(float(stream.duration * stream.time_base), 1.)

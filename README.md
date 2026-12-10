@@ -8,7 +8,7 @@
 - `src/recognition_service.py`：共享识别服务与模型复用，不依赖网页入口。
 - `src/recognition_api.py`：统一结果格式和可扩展场景注册。
 - `src/scenes.py`：统一场景名称和能力定义；`src/model_providers.py`：集中管理模型创建与复用。
-- `src/colab_runner.py`：Notebook 交互，通过共享 API 调用通用和工地场景。
+- `src/colab_runner.py`：Notebook 会话 API 与旧启动单元兼容入口，旧单元直接打开统一工作台。
 - `src/studio.py`：统一素材、任务、事件定位和报告导出；两个前端只做交互适配。
 - `src/video_presenter.py` / `src/video_reports.py`：共享展示数据、事件导航和运行指标，不依赖 Gradio 或 Notebook 控件。
 

@@ -181,7 +181,7 @@ def build_studio():
                             fps = gr.Slider(1,10,value=5,step=1,label='目标检测 / 秒')
                             efps = gr.Slider(.2,2,value=1,step=.2,label='复核留图 / 秒（工地含穿戴检查）')
                             seconds = gr.Slider(1,300,value=120,step=1,label='视频处理时长上限（秒）',
-                                                info='从开头处理，标注视频仅包含已处理的时段。')
+                                                info='视频超过上限时只处理开头。要导出整段，请将上限设为不少于原视频时长。')
                         with gr.Row():
                             save_profile = gr.Button('保存配置')
                             reset = gr.Button('恢复默认')

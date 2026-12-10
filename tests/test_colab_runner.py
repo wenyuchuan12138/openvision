@@ -23,6 +23,13 @@ class Backend:
 
 
 class ColabTests(unittest.TestCase):
+    def test_old_notebook_cell_opens_unified_workbench(self):
+        from src.colab_runner import show_notebook_ui
+
+        with patch('src.web_launch.launch_web') as launch:
+            self.assertIs(show_notebook_ui(), launch.return_value)
+        launch.assert_called_once_with()
+
     def setUp(self):
         self.session = NotebookSession(Backend())
         self.addCleanup(self.session.close)

@@ -15,6 +15,8 @@ def status(c):
     summary = f"{r['filename']} · {label} · {r['progress']:.0%}"
     preview = r.get('preview_seconds')
     duration = r.get('duration_seconds')
+    if r['status'] == 'success' and r.get('truncated_at_seconds') is not None:
+        summary += f" · 达到处理上限，仅导出前 {r['truncated_at_seconds']:g} 秒"
     if preview is not None and duration is not None:
         summary += f' · 标注成片 {preview:.1f} 秒 / 原视频 {duration:.1f} 秒'
     else:

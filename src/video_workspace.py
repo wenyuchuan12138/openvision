@@ -16,6 +16,7 @@ from PIL import Image, ImageDraw
 from src.execution_context import MODEL_LOCK, OUTPUT_ROOT
 from src.image_workspace import now
 from src.postprocess import calculate_iou, label_key
+from src.query_plan import QueryError, basic_plan, validate_plan
 from src.run_manifest import run_manifest
 from src.site_profiles import DEFAULT_PROFILE, validate_profile
 from src.video_tracking import PersonTracker, TemporalEvidence, associate
@@ -28,21 +29,13 @@ PREVIEW_MEMORY_LIMIT = 64 * 1024**2
 PREVIEW_BUFFER_LIMIT = 256 * 1024**2
 
 
-def _continues_at_edge(before, after, width, height):
-    # A clipped box can change depth sharply as the object moves along the
-    # border. Compare its visible extent parallel to the shared border.
-    for axis, limit in enumerate((width, height)):
-        starts_at_edge = max(before[axis], after[axis]) <= 2
-        ends_at_edge = min(before[axis + 2], after[axis + 2]) >= limit - 2
-        if not (starts_at_edge or ends_at_edge):
-            continue
-        parallel = 1 - axis
-        start = max(before[parallel], after[parallel])
-        end = min(before[parallel + 2], after[parallel + 2])
-        span = max(before[parallel + 2], after[parallel + 2]) - min(before[parallel], after[parallel])
-        if span >= 12 and (end - start) / span >= .5:
-            return True
-    return False
+def _unfiltered_person_query(query, parsed_plan):
+    try:
+        plan = basic_plan(query) if parsed_plan is None else validate_plan(parsed_plan)
+    except QueryError:
+        return False
+    return (plan.action == 'detect' and plan.targets in (['person'], ['people'])
+            and not (plan.attributes or plan.position or plan.relation or plan.relations))
 
 
 def frame_targets(frame):
@@ -191,7 +184,12 @@ class VideoWorkspace:
             evidence = TemporalEvidence(r['profile']['checks'], ttl=settings['evidence_ttl_seconds'])
             from src.video_analysis import Tracker
             from src.supervision_video import H264PreviewWriter, SupervisionVideoAnnotator, propagate_boxes
-            tracker = Tracker(threshold=.25, max_gap=4, smooth=False) if general else self.tracker_factory(actual_fps)
+            def new_tracker():
+                if general:
+                    return Tracker(threshold=.25, max_gap=4, smooth=False, edge_gap=math.ceil(actual_fps))
+                return self.tracker_factory(actual_fps)
+
+            tracker = new_tracker()
             sv_annotator = SupervisionVideoAnnotator(trace_length=max(10, round(preview_fps * 2.2)))
             preview_writer = H264PreviewWriter(jobdir / 'preview.incomplete.mp4', fps=preview_fps,
                                                max_side=1920 if small_objects else 960)
@@ -287,6 +285,7 @@ class VideoWorkspace:
                 timestamp = relative if math.isfinite(relative) and relative > timestamp else timestamp + 1 / fps
                 if timestamp + 1e-6 >= settings['max_seconds']:
                     preview_end = float(settings['max_seconds'])
+                    r['truncated_at_seconds'] = preview_end
                     break
                 r['decoded_seconds'] = timestamp + 1 / fps
                 progress = min(1., r['decoded_seconds'] / limit)
@@ -302,7 +301,7 @@ class VideoWorkspace:
                 if hard_cut or time_gap:
                     flush_waiting()
                     evidence.reset('scene_change' if hard_cut else 'evidence_expired')
-                    tracker = Tracker(threshold=.25, max_gap=4, smooth=False) if general else self.tracker_factory(actual_fps)
+                    tracker = new_tracker()
                     sv_annotator.reset()
                     anchors.clear()
                     latest_sv_items = []
@@ -337,17 +336,13 @@ class VideoWorkspace:
                         motion_boxes=motion_boxes, save_evidence=is_evidence_step,
                     )
                     stored_bytes += delta_bytes
-                    overlay, scaled = preview_writer.prepare_overlay(work_bgr, latest_sv_items)
-                    height, width = overlay.shape[:2]
+                    _, scaled = preview_writer.prepare_overlay(work_bgr, latest_sv_items)
                     confirmed = {item['track_id']: item for item in scaled if not item['pending_confirmation']}
                     bridges = []
                     for track_id in anchors.keys() & confirmed.keys():
                         start, before = anchors[track_id]
                         after = confirmed[track_id]
-                        if timestamp - start > 1.1:
-                            continue
-                        if (calculate_iou(before['bbox'], after['bbox']) >= .3
-                                or _continues_at_edge(before['bbox'], after['bbox'], width, height)):
+                        if timestamp - start <= 1.1 and calculate_iou(before['bbox'], after['bbox']) >= .3:
                             bridges.append((start, before, timestamp, after))
                     flush_waiting(confirmed, bridges)
                     anchors = {track_id: (timestamp, item) for track_id, item in confirmed.items()}
@@ -509,13 +504,14 @@ class VideoWorkspace:
             OUTPUT_ROOT.reset(token)
         candidates = result.details.get('objects', result.details.get('detections', []))
         candidates = [o for o in candidates if o.get('verification', {}).get('status', 'match') != 'no_match']
-        if r['settings']['small_objects'] and r['query'].strip().lower() in {'person', 'people', '人', '行人', '所有人'}:
+        if r['settings']['small_objects'] and _unfiltered_person_query(r['query'], result.details.get('plan')):
             candidates.extend(self._recover_small_people(image, tracker, step, candidates, motion_boxes or {}))
         objects = tracker.update(candidates, step, timestamp, motion_boxes=motion_boxes,
                                  image=np.asarray(image))
         sv_items = []
         for item in objects:
             track = tracker.tracks[item['track_id']]
+            track['last_local_recovery'] = item.pop('_roi_track_id', None) is not None
             item['track_id'] = f'{epoch}:{item["track_id"]}'
             # Weak proposals need consecutive detections before they appear
             # in the video. A miss must break the initial confirmation streak.
@@ -573,13 +569,14 @@ class VideoWorkspace:
             w, h = x2 - x1, y2 - y1
             if not 12 <= w <= .035 * width or not 24 <= h <= .09 * height:
                 continue
-            if min(x1, y1, width - x2, height - y2) <= 4:
+            edges = sum(distance <= 4 for distance in (x1, y1, width - x2, height - y2))
+            if edges > 1 or (edges and track.get('last_local_recovery')):
                 continue
             if any(calculate_iou(box, other) >= .55 for other in occupied):
                 continue
-            regions.append((w * h, box))
+            regions.append((w * h, track_id, box, bool(edges)))
         recovered = []
-        for _, box in sorted(regions)[:4]:
+        for _, track_id, box, clipped in sorted(regions)[:4]:
             if self.stop.is_set():
                 break
             if any(calculate_iou(box, other['bbox']) >= .45 for other in recovered):
@@ -589,7 +586,7 @@ class VideoWorkspace:
             pad_y = max(3, (y2 - y1) * .05)
             left, top = max(0, math.floor(x1 - pad_x)), max(0, math.floor(y1 - pad_y))
             crop = image.crop((left, top, min(width, math.ceil(x2 + pad_x)),
-                               min(height, math.ceil(y2 + 4 * pad_y))))
+                               min(height, math.ceil(y2 + (2 if clipped else 4) * pad_y))))
             with MODEL_LOCK:
                 detector = self.detector or get_yolo_detector().predict
                 found = detector(crop, conf=.5) if self.detector is None else detector(crop)
@@ -599,8 +596,9 @@ class VideoWorkspace:
                     continue
                 translated = [value + offset for value, offset in zip(item['bbox'], (left, top, left, top))]
                 overlap = calculate_iou(box, translated)
-                if overlap >= .55 and all(calculate_iou(translated, other) < .55 for other in occupied):
-                    matches.append({**item, 'bbox': translated})
+                if overlap >= (.65 if clipped else .55) and all(
+                        calculate_iou(translated, other) < .5 for other in occupied):
+                    matches.append({**item, 'bbox': translated, '_roi_track_id': track_id})
             if len(matches) == 1:
                 recovered.append(matches[0])
         return recovered

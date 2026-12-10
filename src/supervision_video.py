@@ -8,6 +8,7 @@ Provides:
 3. Small-object sliced video detection via `sv.InferenceSlicer` (`NON_MAX_MERGE` + `IOS`).
 4. Browser-playable H.264 (`libx264`, `yuv420p`) MP4 video writer powered by PyAV (`av`).
 """
+from collections import Counter
 from functools import lru_cache
 from fractions import Fraction
 from pathlib import Path
@@ -247,6 +248,7 @@ class SupervisionVideoAnnotator:
             color_lookup=sv.ColorLookup.CLASS,
         )
         self.previous_trace_boxes = {}
+        self.compact_categories = set()
         self.cjk_font = resolve_cjk_font_path()
         self.rich_labels = {}
         self.label_annotator = sv.LabelAnnotator(
@@ -259,9 +261,20 @@ class SupervisionVideoAnnotator:
             border_radius=4,
             smart_position=True,
         )
+        self.id_annotator = sv.LabelAnnotator(
+            color=SUPERVISION_PALETTE,
+            color_lookup=sv.ColorLookup.CLASS,
+            text_color=sv.Color.WHITE,
+            text_scale=0.42,
+            text_thickness=1,
+            text_padding=2,
+            border_radius=2,
+            smart_position=True,
+        )
 
     def reset(self):
         self.previous_trace_boxes.clear()
+        self.compact_categories.clear()
         self.trace_annotator.trace = sv.annotators.utils.Trace(
             max_size=self.trace_annotator.trace.max_size,
             anchor=sv.Position.BOTTOM_CENTER,
@@ -308,8 +321,13 @@ class SupervisionVideoAnnotator:
                 previous = self.previous_trace_boxes.get(identity)
                 if previous is None:
                     continue
-                shift = np.linalg.norm((box[:2] + box[2:] - previous[:2] - previous[2:]) / 2)
-                if shift <= max(8, .75 * np.linalg.norm(previous[2:] - previous[:2])):
+                # TraceAnnotator follows the bottom center. Scale horizontal
+                # and vertical motion separately so a tall, narrow box cannot
+                # drag its history sideways onto a neighboring person.
+                dx = ((box[0] + box[2]) - (previous[0] + previous[2])) / 2
+                dy = box[3] - previous[3]
+                width, height = np.maximum(box[2:] - box[:2], previous[2:] - previous[:2])
+                if (dx / max(8, .75 * width)) ** 2 + (dy / max(8, .55 * height)) ** 2 <= 1:
                     continuous.append(identity)
             trace = self.trace_annotator.trace
             keep = np.isin(trace.tracker_id, continuous)
@@ -330,6 +348,16 @@ class SupervisionVideoAnnotator:
         large = (sizes[:, 0] >= 52) & (sizes[:, 1] >= 44)
         canvas = self.corner_annotator.annotate(scene=canvas, detections=dets[large])
         large_indices = [i for i in np.flatnonzero(large) if items[i].get("display_label")]
+        if show_traces:
+            counts = Counter(item.get('label') for item in items if item.get('status') == 'track')
+            self.compact_categories.update(label for label, count in counts.items() if label and count >= 8)
+            compact = [i for i in large_indices if items[i].get('status') == 'track'
+                       and items[i].get('label') in self.compact_categories]
+            if compact:
+                canvas = self.id_annotator.annotate(scene=canvas, detections=dets[compact],
+                    labels=[f"#{items[i].get('track_id', trk_ids[i])}" for i in compact])
+                compact_set = set(compact)
+                large_indices = [i for i in large_indices if i not in compact_set]
         if large_indices:
             sub_dets = dets[large_indices]
             label_ann = self.label_annotator

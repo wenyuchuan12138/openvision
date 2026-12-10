@@ -1,4 +1,4 @@
-"""Notebook-native interaction: no public web server or paid endpoint required."""
+"""Notebook session API and compatibility entry for the unified workbench."""
 import io
 import json
 import tempfile
@@ -73,79 +73,7 @@ class NotebookSession:
 
 
 def show_notebook_ui():
-    import ipywidgets as widgets
-    from IPython.display import display, clear_output
-    session = NotebookSession()
-    upload = widgets.FileUpload(accept="image/*", multiple=False, description="上传图片")
-    mode = widgets.Dropdown(options=[(s.title, s.key) for s in session.api.available_scenes()], description="功能")
-    query = widgets.Textarea(value="框出所有人", description="指令", placeholder="框出红色杯子 / 只保留左边的 / 有几个")
-    button = widgets.Button(description="识别 / 追问", button_style="primary")
-    download = widgets.Button(description="下载本次结果")
-    output = widgets.Output()
+    """Open the unified workbench from an older Notebook cell."""
+    from src.web_launch import launch_web
 
-    def uploaded(change):
-        with output:
-            clear_output(wait=True)
-            try:
-                values = upload.value
-                item = next(iter(values.values())) if isinstance(values, dict) else values[0]
-                image = session.load_image(item["content"])
-                thumbnail = image.copy()
-                thumbnail.thumbnail((800, 600))
-                display(thumbnail)
-                print("图片已载入，上一张图片的对话已清空。")
-            except Exception as error:
-                print(f"图片载入失败：{error}")
-
-    def submitted(_):
-        button.disabled = upload.disabled = mode.disabled = True
-        with output:
-            clear_output(wait=True)
-            print("处理中，首次使用会下载开源模型……")
-            try:
-                result = session.ask(query.value, mode.value)
-                clear_output(wait=True)
-                display(result["picture"])
-                print(result["message"])
-            except Exception as error:
-                print(f"本次未完成：{error}\n不会自动切换到付费资源。")
-            finally:
-                button.disabled = upload.disabled = mode.disabled = False
-
-    def exported(_):
-        with output:
-            try:
-                path = session.export()
-                from google.colab import files
-                files.download(str(path))
-            except Exception as error:
-                print(f"导出未完成：{error}")
-
-    upload.observe(uploaded, names="value")
-    button.on_click(submitted)
-    download.on_click(exported)
-    from src.template_widgets import template_widgets
-    templates = template_widgets(session, upload, button)
-    from src.workbench_widgets import workbench_widgets
-    workbench = workbench_widgets(session, upload, button)
-    from src.image_workbench_widgets import image_workbench_widgets
-    image_workspace = image_workbench_widgets(api=session.api)
-    from src.video_workbench import video_workbench_widgets
-    video_workspace = video_workbench_widgets(api=session.api)
-    session.video_workbench = video_workspace.controller
-    legacy = widgets.Accordion(children=[widgets.VBox([upload, mode, query, widgets.HBox([button, download]), output, templates, workbench])])
-    legacy.set_title(0, '高级与兼容工具：旧入口、模板、规则验收和视频')
-    legacy.selected_index = None
-    session.image_workbench = image_workspace.controller
-    from src.studio_widgets import studio_widgets
-    studio = studio_widgets(api=session.api)
-    session.studio = studio.controller
-    tools = widgets.Tab(children=[image_workspace, video_workspace, legacy],
-                        layout=widgets.Layout(height='700px', overflow='auto'))
-    for index, title in enumerate(('完整图片工具', '完整视频工具', '模板与兼容入口')):
-        tools.set_title(index, title)
-    navigation = widgets.Tab(children=[studio, tools])
-    navigation.set_title(0, '识别工作台')
-    navigation.set_title(1, '专业工具')
-    display(navigation)
-    return session
+    return launch_web()

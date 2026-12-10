@@ -132,6 +132,45 @@ class StudioTests(unittest.TestCase):
             self.assertEqual(len(second),14)
             self.assertTrue(demo.config['dependencies']);c.close()
 
+    def test_completed_video_is_playable_and_downloadable_from_studio(self):
+        import av
+        import gradio as gr
+        import numpy as np
+        from src.studio_web import build_studio
+        from src.supervision_video import H264PreviewWriter
+
+        with gr.Blocks() as demo:
+            build_studio()
+        playback = next(fn for fn in demo.fns.values() if fn.fn.__name__ == 'playback_update')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'input.mp4'
+            writer = H264PreviewWriter(source, fps=10)
+            for index in range(20):
+                writer.write_bgr(np.full((80, 96, 3), index + 40, dtype=np.uint8))
+            writer.close()
+            studio = Studio(root / 'store', API())
+            try:
+                studio.upload([source])
+                waiting = playback.fn(studio, ('image', None))
+                self.assertFalse(waiting[0]['visible'])
+                studio.start('general', 'cat', DEFAULT_PROFILE, fps=1)
+                studio.video.worker.join(15)
+                record = studio.video.snapshot()
+                self.assertEqual(record['status'], 'success', record['error'])
+                ready = playback.fn(studio, waiting[-1])
+                self.assertTrue(ready[0]['visible'])
+                self.assertTrue(ready[1]['visible'])
+                self.assertEqual(ready[0]['value'], ready[1]['value'])
+                with av.open(ready[0]['value']) as container:
+                    self.assertEqual(container.streams.video[0].codec_context.name, 'h264')
+                    self.assertEqual(sum(1 for _ in container.decode(video=0)), 20)
+                self.assertEqual(playback.fn(studio, ready[-1])[0], gr.skip())
+                studio.upload([])
+                self.assertFalse(playback.fn(studio, ready[-1])[0]['visible'])
+            finally:
+                studio.close()
+
     def test_notebook_one_upload_and_result_tabs(self):
         from src.studio_widgets import studio_widgets
         with tempfile.TemporaryDirectory() as directory:

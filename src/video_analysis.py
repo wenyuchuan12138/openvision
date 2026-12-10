@@ -25,8 +25,9 @@ def _appearance(image, box):
 
 
 class Tracker:
-    def __init__(self, threshold=.3, max_gap=2, *, smooth=True):
+    def __init__(self, threshold=.3, max_gap=2, *, smooth=True, edge_gap=None):
         self.threshold, self.max_gap = threshold, max_gap
+        self.edge_gap = edge_gap or 0
         self.tracks = {}
         self.next_id = 1
         self.smoother = None
@@ -41,7 +42,7 @@ class Tracker:
         objects = nms_by_label([{**o, 'score': o.get('score', 1.)} for o in objects])
         appearances = [_appearance(image, obj['bbox']) if image is not None else None for obj in objects]
         motion_boxes = motion_boxes or {}
-        active = [t for t in self.tracks.values() if step - t["last_step"] <= self.max_gap]
+        active = [t for t in self.tracks.values() if step - t["last_step"] <= max(self.max_gap, self.edge_gap)]
         scores = np.zeros((len(active), len(objects)))
         clear_motion = np.zeros(scores.shape, dtype=bool)
         overlap_weight = 1 / (1 + min(scores.shape))
@@ -50,18 +51,24 @@ class Tracker:
             has_flow = track["track_id"] in motion_boxes
             gap = step - track["last_step"]
             tb = motion_boxes.get(track["track_id"], track["bbox"])
+            stale_edge = False
             if image is not None and gap >= 3 and not has_flow:
                 height, width = image.shape[:2]
-                if min(tb[0], tb[1], width - tb[2], height - tb[3]) <= 2:
-                    continue
+                stale_edge = min(tb[0], tb[1], width - tb[2], height - tb[3]) <= 2
+            if gap > self.max_gap and not stale_edge:
+                continue
             # One missed detection can interrupt optical flow. Use the last
             # measured motion only as a recovery candidate, never to draw a box.
             recovery = None
-            if not has_flow and gap == 2 and track.get("velocity") is not None:
-                recovery = np.asarray(tb) + 2 * np.asarray(track["velocity"])
+            if not has_flow and 2 <= gap <= 3 and track.get("velocity") is not None:
+                recovery = np.asarray(tb) + gap * np.asarray(track["velocity"])
             tcx, tcy = (tb[0] + tb[2]) * .5, (tb[1] + tb[3]) * .5
-            tspan = max(16.0, tb[2] - tb[0], tb[3] - tb[1])
+            max_dx = max(14., 1.25 * (tb[2] - tb[0]))
+            max_dy = max(14., .85 * (tb[3] - tb[1]))
             for j, obj in enumerate(objects):
+                roi_track_id = obj.get('_roi_track_id')
+                if roi_track_id is not None and roi_track_id != track['track_id']:
+                    continue
                 if label_key(track["label"]) == label_key(obj["label"]):
                     prior, current = track.get('appearance'), appearances[j]
                     similarity = float(np.dot(prior, current)) if prior is not None and current is not None else None
@@ -71,14 +78,21 @@ class Tracker:
                         continue
                     ob = obj["bbox"]
                     overlap = calculate_iou(tb, ob)
-                    clear_motion[i, j] = has_flow and overlap >= anchor_threshold
+                    if stale_edge:
+                        # A clipped person may stand almost still while
+                        # successive detector updates miss them. Require both
+                        # position and appearance, and prefer any recent match.
+                        if gap <= self.edge_gap and overlap >= .65 and similarity is not None and similarity >= .86:
+                            scores[i, j] = .25 + .1 * overlap
+                        continue
+                    clear_motion[i, j] = roi_track_id is None and has_flow and overlap >= anchor_threshold
                     if overlap >= self.threshold:
                         scores[i, j] = 1.0 + overlap * overlap_weight
                     else:
                         ocx, ocy = (ob[0] + ob[2]) * .5, (ob[1] + ob[3]) * .5
-                        dist = math.hypot(tcx - ocx, tcy - ocy)
-                        if dist <= tspan * .85:
-                            scores[i, j] = 0.5 + 0.4 * (1.0 - dist / (tspan * .85))
+                        distance = math.hypot((tcx - ocx) / max_dx, (tcy - ocy) / max_dy)
+                        if distance <= 1.:
+                            scores[i, j] = .5 + .4 * (1. - distance)
                     if similarity is not None and scores[i, j] > 0:
                         # Keep the appearance contribution on the same scale as
                         # box overlap so crowded scenes do not drown out motion.
@@ -88,6 +102,8 @@ class Tracker:
                         overlap = calculate_iou(recovery, ob)
                         if overlap >= .4 and similarity >= .85:
                             scores[i, j] = .35 + .1 * overlap
+                    if roi_track_id is not None:
+                        scores[i, j] = min(scores[i, j], .4)
         # A uniquely matched flow box is stronger evidence than an old box
         # left behind by a missing target. Reserve it before weaker matches.
         anchored = clear_motion & (clear_motion.sum(axis=1, keepdims=True) == 1) & (clear_motion.sum(axis=0) == 1)
@@ -103,6 +119,8 @@ class Tracker:
         for j, obj in enumerate(objects):
             track = assigned.get(j)
             if track is None:
+                if '_roi_track_id' in obj:
+                    continue
                 track = {"track_id": self.next_id, "label": obj["label"], "first_seen": timestamp,
                          "observations": 0, "confirmed_observations": 0, "streak": 0, "last_step": -100}
                 self.tracks[self.next_id] = track
