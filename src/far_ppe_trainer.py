@@ -191,13 +191,15 @@ def check_promotion_gate(baseline_distances, candidate_distances, max_fp_ratio=1
     base_far_m, base_far_t, base_far_r = _aggregate_bins(baseline_distances, ("far_12_24", "mid_far_24_48"))
     cand_far_m, cand_far_t, cand_far_r = _aggregate_bins(candidate_distances, ("far_12_24", "mid_far_24_48"))
     _, base_near_t, base_near_r = _aggregate_bins(baseline_distances, ("medium_48_96", "near_ge_96"))
-    _, _, cand_near_r = _aggregate_bins(candidate_distances, ("medium_48_96", "near_ge_96"))
+    _, cand_near_t, cand_near_r = _aggregate_bins(candidate_distances, ("medium_48_96", "near_ge_96"))
     base_fp = sum(v.get("unmatched_predictions", 0) for v in baseline_distances.values())
     cand_fp = sum(v.get("unmatched_predictions", 0) for v in candidate_distances.values())
     frames = max(1, sum(v.get("sample_count", 0) for v in candidate_distances.values()))
     fp_limit = max(base_fp * float(max_fp_ratio), base_fp + 0.5 * frames)
 
     reasons = []
+    if not base_far_t or base_far_t != cand_far_t or not base_near_t or base_near_t != cand_near_t:
+        reasons.append("missing_or_mismatched_validation_annotations")
     if base_far_t > 0 and cand_far_r <= base_far_r:
         reasons.append(f"far_recall_not_improved ({cand_far_r:.4f} <= {base_far_r:.4f})")
     if base_near_t > 0 and (base_near_r - cand_near_r) > float(max_near_drop):
@@ -214,12 +216,11 @@ def check_promotion_gate(baseline_distances, candidate_distances, max_fp_ratio=1
     }
 
 
-def train_far_ppe_on_colab(root=None, epochs=45, imgsz=960, batch=8, promote_if_passed=True):
-    """End-to-end Colab GPU workflow: download dataset -> train YOLOv8s-P2 -> gate check -> optional install."""
+def train_far_ppe_on_colab(root=None, epochs=45, imgsz=960, batch=8):
+    """Prepare the corrected dataset and train a candidate checkpoint."""
     import gc
     import torch
     from ultralytics import YOLO
-    from src.ppe_detector import FAR_PPE_WEIGHTS
 
     if not torch.cuda.is_available():
         raise RuntimeError("Far-PPE training requires a CUDA GPU (run on Colab free GPU, not local CPU).")
@@ -256,10 +257,4 @@ def train_far_ppe_on_colab(root=None, epochs=45, imgsz=960, batch=8, promote_if_
     if best_pt is None:
         raise FileNotFoundError(f"Expected trained checkpoint not found in {fallback_dir}")
 
-    summary = {"manifest": manifest, "raw_root": str(raw_root), "checkpoint": str(best_pt), "promoted": False}
-    if promote_if_passed:
-        FAR_PPE_WEIGHTS.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(best_pt, FAR_PPE_WEIGHTS)
-        summary["promoted_path"] = str(FAR_PPE_WEIGHTS)
-        summary["note"] = "Run tests/benchmark_camera_distance.py before/after to verify promotion gate on target distances."
-    return summary
+    return {"manifest": manifest, "raw_root": str(raw_root), "checkpoint": str(best_pt)}

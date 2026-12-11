@@ -13,7 +13,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.far_range_benchmark import (
-    CONSTRUCTION_PPE_CLASSES,
     CONSTRUCTION_PPE_URL,
     download_construction_ppe,
     evaluate_by_pixel_height,

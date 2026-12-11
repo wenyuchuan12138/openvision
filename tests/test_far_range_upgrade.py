@@ -178,6 +178,8 @@ class FarRangeUpgradeTests(unittest.TestCase):
             'far_12_24': {'matched': 2, 'total': 10}, 'mid_far_24_48': {'matched': 3, 'total': 10},
             'medium_48_96': {'matched': 8, 'total': 10}, 'near_ge_96': {'matched': 9, 'total': 10},
         }}}
+        self.assertFalse(check_promotion_gate({}, {})["passed"])
+        self.assertFalse(check_promotion_gate(base, {})["passed"])
         good = {'20m': {'sample_count': 10, 'unmatched_predictions': 5, 'height_bins': {
             'far_12_24': {'matched': 6, 'total': 10}, 'mid_far_24_48': {'matched': 7, 'total': 10},
             'medium_48_96': {'matched': 8, 'total': 10}, 'near_ge_96': {'matched': 9, 'total': 10},

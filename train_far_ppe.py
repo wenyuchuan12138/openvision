@@ -88,7 +88,7 @@ def main():
         ppe_dir = ROOT / ".runtime/far_ppe_build/raw/construction-ppe"
     else:
         train_info = train_far_ppe_on_colab(ROOT, epochs=args.epochs, imgsz=args.imgsz,
-                                            batch=args.batch, promote_if_passed=False)
+                                            batch=args.batch)
         candidate_pt = Path(train_info["checkpoint"])
         ppe_dir = Path(train_info.get("raw_root") or ROOT / ".runtime/far_ppe_build/raw/construction-ppe")
 
@@ -97,6 +97,7 @@ def main():
     baseline_eval = _run_distance_eval(DEFAULT_PPE_WEIGHTS, ppe_dir, limit=args.eval_limit, eval_imgsz=args.imgsz)
     candidate_eval = _run_distance_eval(candidate_pt, ppe_dir, limit=args.eval_limit, eval_imgsz=args.imgsz)
     gate = check_promotion_gate(baseline_eval, candidate_eval)
+    train_info["promoted"] = gate["passed"]
 
     if gate["passed"]:
         FAR_PPE_WEIGHTS.parent.mkdir(parents=True, exist_ok=True)
