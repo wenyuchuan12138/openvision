@@ -1,5 +1,6 @@
 import json
 import unittest
+from unittest.mock import patch
 import numpy as np
 from PIL import Image
 from src.safety_geometry import person_regions, filter_equipment, get_pose_head_region
@@ -14,6 +15,17 @@ def det(label, box, **extra):
 
 
 class PrecisionTests(unittest.TestCase):
+    def test_construction_person_detector_keeps_detail_for_hd_inputs(self):
+        from src.yolo_detector import YOLODetector
+
+        model = YOLODetector.__new__(YOLODetector)
+        person = det("person", [5, 10, 20, 40])
+        with patch.object(model, "predict", return_value=[person, det("truck", [3, 3, 30, 25])]) as predict:
+            self.assertEqual(model.predict_construction_people(Image.new("RGB", (1280, 720))), [person])
+            self.assertEqual(predict.call_args.kwargs["imgsz"], 960)
+            model.predict_construction_people(Image.new("RGB", (825, 570)))
+            self.assertEqual(predict.call_args.kwargs["imgsz"], 640)
+
     def test_hanging_hat_inside_person_bbox_is_not_worn(self):
         person = det("person", [100, 100, 300, 700])
         pose = {"bbox": person["bbox"], "keypoints": [[170, 145], [190, 145]], "keypoint_scores": [.9, .9]}
@@ -68,6 +80,46 @@ class PrecisionTests(unittest.TestCase):
         self.assertEqual(report["worn_vest_count"], 0)
         self.assertEqual(report["unknown_vest_person_count"], 1)
         self.assertGreater(len(audit["rejected"]), 0)
+
+    def test_full_specialist_keeps_more_detail_for_distant_people_in_large_images(self):
+        class Specialist:
+            def __init__(self):
+                self.calls = []
+
+            def predict(self, image, conf, **kwargs):
+                self.calls.append(kwargs)
+                return []
+
+        for image_size, person_height, expected in (
+                ((1920, 1080), 80, {"imgsz": 1280}),
+                ((1920, 1080), 180, {}),
+                ((825, 570), 80, {})):
+            with self.subTest(image_size=image_size, person_height=person_height):
+                specialist = Specialist()
+                refine_with_local_ppe(Image.new("RGB", image_size),
+                                      [det("person", [100, 100, 145, 100 + person_height])],
+                                      [], specialist)
+                self.assertEqual(specialist.calls[0], {})
+                self.assertEqual([options for options in specialist.calls if options],
+                                 [expected] if expected else [])
+
+    def test_grounding_crop_can_confirm_a_vest_only_with_unambiguous_ownership(self):
+        class NoPPE:
+            def predict(self, image, conf):
+                return []
+
+        class GroundingCrop:
+            def predict(self, image, prompt, threshold, text_threshold, small_objects):
+                return [det("reflective vest", [30, 30, 65, 65])], image
+
+        image = Image.new("RGB", (200, 200))
+        crouched = det("person", [50, 50, 130, 150])
+        neighbor = det("person", [55, 45, 135, 150])
+        for people, expected in (([crouched], 1), ([crouched, neighbor], 0)):
+            with self.subTest(people=len(people)):
+                refined, evidence, _ = refine_with_local_ppe(
+                    image, people, [], NoPPE(), vest_detector=GroundingCrop)
+                self.assertEqual(analyze(refined, [], evidence)["worn_vest_count"], expected)
 
     def test_local_equipment_cannot_move_to_neighbor(self):
         raw = [det("person", [100, 100, 200, 400]), det("person", [110, 100, 210, 400]),

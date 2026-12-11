@@ -148,10 +148,11 @@ class FarRangeUpgradeTests(unittest.TestCase):
 
     def test_far_ppe_dataset_remap_and_promotion_gate(self):
         remapped = remap_yolo_label_lines([
-            '6 0.5 0.5 0.2 0.6',   # Person -> 0
+            '5 0.5 0.5 0.2 0.6',   # Person -> 0
             '0 0.5 0.2 0.08 0.08',  # helmet -> 1
             '2 0.5 0.45 0.16 0.22',  # vest -> 2
-            '7 0.3 0.2 0.08 0.08',  # no_helmet -> 3 (head)
+            '6 0.3 0.2 0.08 0.08',  # no_helmet -> 3 (head)
+            '7 0.3 0.2 0.08 0.08',  # no_goggle -> ignored
             '4 0.5 0.2 0.05 0.05',  # goggles -> ignored
         ])
         self.assertEqual([line.split()[0] for line in remapped], ['0', '1', '2', '3'])
@@ -162,9 +163,12 @@ class FarRangeUpgradeTests(unittest.TestCase):
                 (raw / 'images' / split).mkdir(parents=True)
                 (raw / 'labels' / split).mkdir(parents=True)
                 Image.new('RGB', (800, 600), (140, 140, 140)).save(raw / 'images' / split / 's1.jpg')
-                (raw / 'labels' / split / 's1.txt').write_text('6 0.5 0.5 0.2 0.6\n0 0.5 0.22 0.08 0.10\n', encoding='utf-8')
+                (raw / 'labels' / split / 's1.txt').write_text('5 0.5 0.5 0.2 0.6\n0 0.5 0.22 0.08 0.10\n', encoding='utf-8')
+            (raw / 'data.yaml').write_text(
+                'names: {0: helmet, 2: vest, 5: Person, 6: no_helmet, 7: no_goggle}', encoding='utf-8')
             yaml_path, manifest = prepare_far_ppe_dataset(raw, Path(tmp) / 'out', augment_distant_train=True, distant_every=1)
             self.assertTrue(yaml_path.is_file())
+            self.assertEqual(manifest['source_class_map'], {0: 1, 2: 2, 5: 0, 6: 3})
             self.assertEqual(manifest['counts']['train'], 1)
             self.assertEqual(manifest['counts']['distant_train_tiles'], 1)
             # Val and test never receive synthetic distant copies

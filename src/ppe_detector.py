@@ -5,7 +5,7 @@ from ultralytics import YOLO
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PPE_WEIGHTS = ROOT / ".venv/models/sh17-yolo8s.pt"
-FAR_PPE_WEIGHTS = ROOT / ".runtime/models/far-ppe-yolov8s-p2.pt"
+FAR_PPE_WEIGHTS = ROOT / ".runtime/models/far-ppe-yolov8s-p2-corrected-labels.pt"
 
 PPE_LABEL_MAP = {
     "person": "person",

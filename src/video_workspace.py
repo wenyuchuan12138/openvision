@@ -143,7 +143,7 @@ class VideoWorkspace:
             from src.supervision_video import sliced_person_detections
             return sliced_person_detections(image, yolo, conf=.12)
         # Retain low confidence boxes for association, never for compliance.
-        return yolo.predict(image, conf=.1)
+        return yolo.predict_construction_people(image, conf=.1)
 
     def preview_video_path(self):
         r = self.record

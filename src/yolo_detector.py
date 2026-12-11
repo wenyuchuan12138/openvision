@@ -23,6 +23,16 @@ class YOLODetector:
 
         self.model = YOLO(model_path)
 
+    def predict_construction_people(self, image, conf=.3):
+        """Keep more source detail when detecting workers in a large frame."""
+        from src.execution_context import SMALL_OBJECTS
+
+        size = 960 if min(image.size) >= 720 else 640
+        if SMALL_OBJECTS.get():
+            size = 1280
+        return [item for item in self.predict(image, conf=conf, imgsz=size)
+                if item["label"] == "person"]
+
     # 输入图片，输出label、score、bbox、source
     def predict(
             self,

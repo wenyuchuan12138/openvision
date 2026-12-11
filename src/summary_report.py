@@ -12,6 +12,11 @@ def build_summary_report(report, mode, prompt, spatial_report):
             lines.append(f"{name}：已佩戴 {spatial_report['worn_'+kind+'_count']} 人；"
                          f"明确未佩戴 {spatial_report['missing_'+kind+'_person_count']} 人；"
                          f"无法判断 {spatial_report['unknown_'+kind+'_person_count']} 人")
+        total = 2 * spatial_report["total_persons"]
+        unknown = sum(spatial_report[f"unknown_{kind}_person_count"] for kind in ("helmet", "vest"))
+        if total:
+            lines.append(f"穿戴判定覆盖率：{(total-unknown)/total:.0%}（{total-unknown}/{total} 项有判定）")
+        lines.append("本图识别准确率：未评估（需要人工标注并核对漏检和误检）。")
         for person in spatial_report["person_results"]:
             lines.append(f"人员 {person['person_id']}：安全帽 {STATUS_TEXT[person['helmet_status']]}；"
                          f"背心 {STATUS_TEXT[person['vest_status']]}")

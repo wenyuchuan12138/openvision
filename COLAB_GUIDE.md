@@ -91,6 +91,6 @@ completed 只表示该条执行完成；未检出不会自动转成不合格。�
 
 ## 可选的远距工地模型
 
-需要训练远距 PPE 模型时，可在 Notebook 的可选训练单元格启用 `RUN_FAR_PPE_TRAINING`。结果通过内置评测后才会写入 `.runtime/models/far-ppe-yolov8s-p2.pt`。
+需要训练远距 PPE 模型时，可在 Notebook 的可选训练单元格启用 `RUN_FAR_PPE_TRAINING`。结果通过内置评测后才会写入 `.runtime/models/far-ppe-yolov8s-p2-corrected-labels.pt`。
 
 摄像头的远距工地检查可使用「远距离（1600）」与关注区域。画面分辨率不足时，穿戴情况会标为待复核。

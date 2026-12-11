@@ -95,9 +95,7 @@ def run_detection(
             use_construction_postprocess = True
         )
 
-        yolo_results = get_yolo_detector().predict(image_path=image_path, conf=threshold)
-        # 标准 YOLO 权重用于补充人员，其他通用类别不进入工地报告。
-        yolo_results = [item for item in yolo_results if item["label"] == "person"]
+        yolo_results = get_yolo_detector().predict_construction_people(pil_image, conf=threshold)
         detections = fuse_detections(
             grounding_results = detections,
             yolo_results = yolo_results
@@ -306,7 +304,8 @@ def openvision_predict(
             raw_detections = detections
             if use_ppe_verification:
                 detections, verification, audit = refine_with_local_ppe(
-                    pil_image, detections, pose_results, get_ppe_detector(), threshold=threshold
+                    pil_image, detections, pose_results, get_ppe_detector(), threshold=threshold,
+                    vest_detector=get_detector, text_threshold=text_threshold
                 )
             else:
                 detections, rejected = filter_equipment(detections, pose_results)

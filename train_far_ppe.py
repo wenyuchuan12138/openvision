@@ -32,7 +32,7 @@ def _resolve_ppe_test_dir(hint_dir):
         ROOT / "data/construction_ppe",
         ROOT / ".runtime/far_ppe_build/raw/construction-ppe",
         ROOT / ".runtime/far_ppe_build/raw",
-        ROOT / ".runtime/far_ppe_build/dataset",
+        ROOT / ".runtime/far_ppe_build/dataset_corrected_labels",
     ]
     for c in candidates:
         if any((c / f"labels/{s}").is_dir() and any((c / f"labels/{s}").glob("*.txt")) for s in ("test", "val")):

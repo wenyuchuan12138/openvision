@@ -179,7 +179,6 @@ def evaluate_by_pixel_height(samples, iou_threshold=0.5):
 
 
 CONSTRUCTION_PPE_URL = 'https://github.com/ultralytics/assets/releases/download/v0.0.0/construction-ppe.zip'
-CONSTRUCTION_PPE_CLASSES = {0: 'helmet', 2: 'safety vest', 6: 'person', 7: 'head'}
 REMAPPED_FAR_PPE_CLASSES = {0: 'person', 1: 'helmet', 2: 'safety vest', 3: 'head'}
 
 
@@ -211,8 +210,18 @@ def load_yolo_split(dataset_dir, split='test', class_map=None, limit=30):
 
     dataset_dir = Path(dataset_dir)
     if class_map is None:
-        class_map = (REMAPPED_FAR_PPE_CLASSES
-                     if (dataset_dir / 'far_ppe.yaml').is_file() else CONSTRUCTION_PPE_CLASSES)
+        if (dataset_dir / 'far_ppe.yaml').is_file():
+            import json
+
+            manifest = dataset_dir / 'dataset_manifest.json'
+            if not manifest.is_file() or not json.loads(manifest.read_text(encoding='utf-8')).get('source_class_map'):
+                raise ValueError('PPE labels lack source mapping provenance; regenerate the dataset from original labels.')
+            class_map = REMAPPED_FAR_PPE_CLASSES
+        else:
+            from src.far_ppe_trainer import TARGET_NAMES, construction_source_class_map
+
+            class_map = {source: TARGET_NAMES[target]
+                         for source, target in construction_source_class_map(dataset_dir).items()}
     img_dir = dataset_dir / 'images' / split
     lbl_dir = dataset_dir / 'labels' / split
     if split == 'test' and (not lbl_dir.is_dir() or not any(lbl_dir.glob('*.txt'))):

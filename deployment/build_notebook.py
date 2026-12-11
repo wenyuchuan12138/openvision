@@ -88,7 +88,7 @@ else:
 '''), markdown('''
 ## （可选）远距离工地 PPE 小目标模型训练与 5–20 米测评
 
-需要针对 **10–20 米远距离工地人员/安全帽/背心** 增强时运行下方单元格：自动拉取公开 `construction-ppe` 数据集，微调带 `P2/4` 超小目标检测头的 `yolov8s-p2` 模型，并在 5m / 10m / 15m / 20m 距离仿真测评通过准入门槛（远距召回提升、近距不退化、误报不超标）后自动安装到 `.runtime/models/far-ppe-yolov8s-p2.pt` 供下方摄像头直接调用。若无需重新训练，可跳过此步直接使用默认权重。
+需要针对 **10–20 米远距离工地人员/安全帽/背心** 增强时运行下方单元格：自动拉取公开 `construction-ppe` 数据集，微调带 `P2/4` 超小目标检测头的 `yolov8s-p2` 模型，并在 5m / 10m / 15m / 20m 距离仿真测评通过准入门槛（远距召回提升、近距不退化、误报不超标）后自动安装到 `.runtime/models/far-ppe-yolov8s-p2-corrected-labels.pt` 供下方摄像头直接调用。若无需重新训练，可跳过此步直接使用默认权重。
 '''), code('''
 # 可选：在 Colab 免费 GPU 上训练并验证远距工地 PPE 专精模型
 RUN_FAR_PPE_TRAINING = False #@param {type:"boolean"}

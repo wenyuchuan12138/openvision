@@ -43,7 +43,8 @@ def build_distant_context_windows(persons, image_size, window_size=352, max_wind
     return windows
 
 
-def refine_with_local_ppe(image, detections, poses, ppe_detector, threshold=.3, far_range=None):
+def refine_with_local_ppe(image, detections, poses, ppe_detector, threshold=.3, far_range=None,
+                          *, vest_detector=None, text_threshold=.25):
     if far_range is None:
         from src.execution_context import SMALL_OBJECTS
         far_range = bool(SMALL_OBJECTS.get())
@@ -54,6 +55,20 @@ def refine_with_local_ppe(image, detections, poses, ppe_detector, threshold=.3, 
     full_vests = [d for d in full_specialist if d["label"] == "safety vest"]
     full_assignment = assign_equipment(persons, full_vests,
         lambda i, p, e: equipment_cost(p, e, regions[i]["body"], "vest"))
+    # A small vest can disappear when resized to 640px. Use the finer pass
+    # only for distant people still missing evidence from the ordinary pass.
+    if not far_range and max(image.size) >= 1280 and min(image.size) >= 720:
+        unresolved = {i for i, person in enumerate(persons) if i not in full_assignment
+                      and person["bbox"][3] - person["bbox"][1] <= 100}
+        if unresolved:
+            assigned_vests = [full_vests[j] for j in full_assignment.values()]
+            fine_vests = [d for d in ppe_detector.predict(image, conf=threshold, imgsz=1280)
+                          if d["label"] == "safety vest"
+                          and all(calculate_iou(d["bbox"], other["bbox"]) < .5 for other in assigned_vests)]
+            fine_assignment = assign_equipment(persons, fine_vests,
+                lambda i, p, e: equipment_cost(p, e, regions[i]["body"], "vest") if i in unresolved else 1000.)
+            full_assignment.update({i: len(full_vests) + j for i, j in fine_assignment.items()})
+            full_vests.extend(fine_vests)
 
     context_windows = build_distant_context_windows(persons, image.size) if far_range else []
     window_proposals_by_person = {i: [] for i in range(len(persons))}
@@ -74,6 +89,7 @@ def refine_with_local_ppe(image, detections, poses, ppe_detector, threshold=.3, 
     # Preserve baseline person order/IDs and DINO helmet candidates.
     result = [dict(d) for d in geometry if d["label"] != "safety vest"]
     verification, audits = {}, []
+    vest_rechecks = 0
     for i, (person, region) in enumerate(zip(persons, regions), 1):
         p = person["bbox"]
         x1 = max(0, math.floor(min(p[0], region["body"][0]) - .05*(p[2]-p[0])))
@@ -117,6 +133,35 @@ def refine_with_local_ppe(image, detections, poses, ppe_detector, threshold=.3, 
             if equipment_cost(p, d["bbox"], roi, kind) >= 2:
                 continue
             accepted.append({**d, "source": d.get("source", "SH17 local"), "person_id": i})
+
+        width, height = p[2] - p[0], p[3] - p[1]
+        if (vest_detector is not None and vest_rechecks < 3 and height >= 40 and width >= .72 * height
+                and not any(d["label"] == "safety vest" for d in accepted)):
+            vest_rechecks += 1
+            left = max(0, round(p[0] - .12 * width))
+            top = max(0, round(p[1] - .1 * height))
+            right = min(image.width, round(p[2] + .12 * width))
+            bottom = min(image.height, round(p[3] + .1 * height))
+            crop = image.crop((left, top, right, bottom))
+            candidates, _ = vest_detector().predict(
+                crop, "high visibility vest. reflective vest. safety vest.",
+                threshold, text_threshold, small_objects=False)
+            for candidate in candidates:
+                if "vest" not in candidate["label"].lower().split():
+                    continue
+                x, y, r, b = candidate["bbox"]
+                box = [max(0, x) + left, max(0, y) + top,
+                       min(crop.width, r) + left, min(crop.height, b) + top]
+                box_area = area(box)
+                if box_area <= 0 or intersection(p, box) < .7 * box_area:
+                    continue
+                if equipment_cost(p, box, region["body"], "vest") >= 2:
+                    continue
+                if any(other is not person and intersection(other["bbox"], box) >= .7 * box_area
+                       for other in persons):
+                    continue
+                accepted.append({**candidate, "bbox": box, "label": "safety vest",
+                                 "source": "Grounding DINO local", "person_id": i})
 
         accepted = nms_by_label(accepted)
         vest_candidates = [d for d in accepted if d["label"] == "safety vest"]

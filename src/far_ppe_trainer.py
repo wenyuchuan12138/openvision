@@ -9,12 +9,28 @@ from PIL import Image
 CONSTRUCTION_PPE_URL = "https://github.com/ultralytics/assets/releases/download/v0.0.0/construction-ppe.zip"
 # Source construction-ppe class IDs -> unified 4-class IDs compatible with PPEDetector
 SOURCE_TO_TARGET_CLASS = {
-    6: 0,  # Person -> person
+    5: 0,  # Person -> person
     0: 1,  # helmet -> helmet
     2: 2,  # vest -> safety vest
-    7: 3,  # no_helmet -> head (explicit bare-head negative evidence)
+    6: 3,  # no_helmet -> head (explicit bare-head negative evidence)
 }
 TARGET_NAMES = {0: "person", 1: "helmet", 2: "safety vest", 3: "head"}
+
+
+def construction_source_class_map(source_dir):
+    metadata = Path(source_dir) / "data.yaml"
+    if not metadata.is_file():
+        return SOURCE_TO_TARGET_CLASS
+    import yaml
+
+    names = yaml.safe_load(metadata.read_text(encoding="utf-8"))["names"]
+    names = enumerate(names) if isinstance(names, list) else names.items()
+    target_ids = {"person": 0, "helmet": 1, "vest": 2, "no_helmet": 3}
+    class_map = {int(index): target_ids[key] for index, name in names
+                 if (key := str(name).strip().lower()) in target_ids}
+    if set(class_map.values()) != set(TARGET_NAMES):
+        raise ValueError("construction-ppe metadata is missing a required PPE class")
+    return class_map
 
 
 def download_public_ppe_zip(archive_path, url=CONSTRUCTION_PPE_URL):
@@ -89,6 +105,7 @@ def prepare_far_ppe_dataset(source_dir, output_dir, augment_distant_train=True, 
     """Convert raw construction-ppe directory into a clean 4-class dataset with train-only far tiles."""
     source_dir = Path(source_dir)
     output_dir = Path(output_dir)
+    class_map = construction_source_class_map(source_dir)
     counts = {"train": 0, "val": 0, "test": 0, "distant_train_tiles": 0}
     for split in ("train", "val", "test"):
         src_img_dir = source_dir / "images" / split
@@ -103,7 +120,7 @@ def prepare_far_ppe_dataset(source_dir, output_dir, augment_distant_train=True, 
             lbl_path = src_lbl_dir / f"{img_path.stem}.txt"
             if not lbl_path.is_file():
                 continue
-            remapped = remap_yolo_label_lines(lbl_path.read_text(encoding="utf-8").splitlines())
+            remapped = remap_yolo_label_lines(lbl_path.read_text(encoding="utf-8").splitlines(), class_map)
             if not remapped:
                 continue
             target_img = dst_img_dir / img_path.name
@@ -132,6 +149,7 @@ def prepare_far_ppe_dataset(source_dir, output_dir, augment_distant_train=True, 
         "source_url": CONSTRUCTION_PPE_URL,
         "license_note": "Ultralytics construction-ppe dataset (research/evaluation use; do not commit raw images).",
         "classes": TARGET_NAMES,
+        "source_class_map": class_map,
         "counts": counts,
     }
     (output_dir / "dataset_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
@@ -153,7 +171,7 @@ def build_far_ppe_train_args(data_yaml, project_dir, epochs=45, imgsz=960, batch
         "close_mosaic": min(10, max(1, int(epochs) // 4)),
         "cos_lr": True,
         "project": str(project_dir),
-        "name": "yolov8s_p2_far_ppe",
+        "name": "yolov8s_p2_far_ppe_corrected_labels",
         "exist_ok": True,
     }
 
@@ -219,7 +237,7 @@ def train_far_ppe_on_colab(root=None, epochs=45, imgsz=960, batch=8, promote_if_
     archive = download_public_ppe_zip(work / "construction-ppe.zip")
     extracted = extract_safe_zip(archive, work / "raw")
     raw_root = extracted / "construction-ppe" if (extracted / "construction-ppe").is_dir() else extracted
-    yaml_path, manifest = prepare_far_ppe_dataset(raw_root, work / "dataset")
+    yaml_path, manifest = prepare_far_ppe_dataset(raw_root, work / "dataset_corrected_labels")
 
     model = YOLO("yolov8s-p2.yaml").load("yolov8s.pt")
     train_args = build_far_ppe_train_args(

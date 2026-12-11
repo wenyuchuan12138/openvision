@@ -36,6 +36,18 @@ def status(c):
         pending = sum(p['decision']['status'] == 'unknown' for p in latest)
         if pending:
             summary += f" · 最新复核帧 {pending}/{len(latest)} 人待复核"
+        decisions = [status for p in latest for status in p['decision']['checks'].values()]
+        if decisions:
+            decided = sum(status in ('satisfied', 'not_satisfied') for status in decisions)
+            summary += f" · 连续判定覆盖率 {decided/len(decisions):.0%}（{decided}/{len(decisions)} 项）"
+            pending_confirmation = sum(
+                value == 'unknown' and p.get('association_reliable', False)
+                and kind != 'workwear' and p.get('evidence', {}).get(kind + '_status') in ('present', 'absent')
+                for p in latest for kind, value in p['decision']['checks'].items()
+            )
+            if pending_confirmation:
+                summary += f" · {pending_confirmation} 项已有单帧证据，等待连续确认"
+        summary += ' · 视频识别准确率未评估（需人工标注）'
     return f"{summary}{error}"
 
 
