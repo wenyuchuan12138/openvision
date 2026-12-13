@@ -116,8 +116,19 @@ def equipment_cost(person_box, equipment_box, region, kind):
     coverage = intersection(equipment_box, region)/area(equipment_box)
     if not is_center_inside_box((cx, cy), region) or coverage < .5:
         return 1000.
-    if kind == "vest" and ((equipment_box[3]-equipment_box[1]) > 1.35*h or calculate_iou(person_box, equipment_box) > .7):
-        return 1000.
+    if kind == "vest":
+        x1, y1, x2, y2 = person_box
+        if calculate_iou(person_box, equipment_box) > .7:
+            return 1000.
+        if equipment_box[3] - equipment_box[1] > 1.35*h:
+            # Foreshortened torsos can make the pose band shorter than the visible vest.
+            person_height = y2-y1
+            unique_shape = (x2-x1 >= .72*person_height
+                            and area(equipment_box) <= .65*area(person_box)
+                            and intersection(person_box, equipment_box) >= .9*area(equipment_box)
+                            and cy <= y1 + .55*person_height)
+            if not unique_shape:
+                return 1000.
     return math.hypot((cx-rx)/w, (cy-ry)/h) + .3*(1-coverage)
 
 

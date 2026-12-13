@@ -29,6 +29,78 @@ def _jpeg_data_url(size):
 
 
 class FarRangeUpgradeTests(unittest.TestCase):
+    def test_bent_worker_vest_geometry_accepts_foreshortened_torso(self):
+        from src.safety_geometry import equipment_cost
+
+        person = [100, 260, 420, 600]
+        torso = [108, 297, 380, 428]
+        vest = [116, 282, 353, 533]
+        self.assertLess(equipment_cost(person, vest, torso, "vest"), 2)
+        self.assertGreaterEqual(equipment_cost(person, [60, 282, 353, 533], torso, "vest"), 2)
+        self.assertGreaterEqual(equipment_cost(person, [103, 263, 399, 569], torso, "vest"), 2)
+
+    def test_vest_absence_only_uses_reliable_torso_without_positive_evidence(self):
+        from src.vest_absence import add_vest_absence_evidence
+
+        image = Image.new("RGB", (400, 300))
+        person = {"bbox": [100, 40, 180, 220]}
+        region = {"body": [110, 90, 170, 155], "body_reliable": True}
+        audits = [{"person_id": i, "regions": {**region, "body_reliable": i != 3}}
+                  for i in (1, 2, 3)]
+        verification = {
+            1: {"vest": {"status": "unknown", "reason": "no_local_vest_confirmation"}},
+            2: {"vest": {"status": "present", "reason": "specialist_detection"}},
+            3: {"vest": {"status": "unknown", "reason": "no_local_vest_confirmation"}},
+        }
+
+        def score(crops):
+            self.assertEqual([crop.size for crop in crops], [(60, 65)])
+            return [.9]
+
+        add_vest_absence_evidence(image, [person] * 3, audits, verification, score)
+        self.assertEqual([verification[i]["vest"]["status"] for i in (1, 2, 3)],
+                         ["absent", "present", "unknown"])
+        self.assertTrue(verification[1]["vest"]["explicit_negative"])
+
+    def test_full_frame_helmet_fallback_preserves_local_bare_head_evidence(self):
+        image = Image.new("RGB", (400, 300))
+        persons = [{"label": "person", "bbox": [100, 100, 150, 220], "score": .9}]
+
+        class PPE:
+            def __init__(self, bare_head):
+                self.bare_head = bare_head
+
+            def predict(self, crop, conf):
+                if crop is image:
+                    return [{"label": "helmet", "bbox": [110, 102, 140, 123], "score": .8}]
+                if self.bare_head:
+                    return [{"label": "head", "bbox": [13, 17, 43, 38], "score": .8}]
+                return []
+
+        for bare_head, expected in ((False, "present"), (True, "absent")):
+            detections, verification, _ = refine_with_local_ppe(
+                image, persons, [], PPE(bare_head), far_range=True)
+            report = analyze(detections, [], verification)
+            self.assertEqual(report["person_results"][0]["helmet_status"], expected)
+
+    def test_pose_recheck_projects_keypoints_and_rejects_ambiguous_owner(self):
+        from src.pose_detector import refine_distant_poses
+
+        image = Image.new("RGB", (800, 600))
+        worker = {"bbox": [380, 250, 420, 350]}
+        points = [[0, 0] for _ in range(17)]
+        for index, point in {5: [244, 223], 6: [268, 223],
+                             11: [246, 261], 12: [266, 261]}.items():
+            points[index] = point
+        tile_pose = {"bbox": [236, 206, 276, 306], "label": "person", "score": .9,
+                     "keypoints": points, "keypoint_scores": [.9] * 17}
+        rescued = refine_distant_poses(image, [worker], [], lambda _: [tile_pose])
+        self.assertEqual(rescued[0]["bbox"], worker["bbox"])
+        self.assertEqual(rescued[0]["keypoints"][5], [388, 267])
+        self.assertEqual(rescued[0]["keypoints"][0], [0, 0])
+        self.assertEqual(refine_distant_poses(image, [worker, dict(worker)], [],
+                                              lambda _: [tile_pose]), [])
+
     def test_far_transfer_and_roi_payload_limits(self):
         import gradio as gr
         import html
@@ -187,6 +259,18 @@ class FarRangeUpgradeTests(unittest.TestCase):
         bad_fp = {'20m': {'sample_count': 10, 'unmatched_predictions': 15, 'height_bins': good['20m']['height_bins']}}
         self.assertTrue(check_promotion_gate(base, good)['passed'])
         self.assertFalse(check_promotion_gate(base, bad_fp)['passed'])
+        base['20m']['by_label'] = {'helmet': {'matched': 6, 'total': 10}}
+        good['20m']['by_label'] = {'helmet': {'matched': 5, 'total': 10}}
+        report = check_promotion_gate(base, good)
+        self.assertFalse(report['passed'])
+        self.assertIn('label_recall_regressed (helmet', report['reasons'][-1])
+        good['20m']['by_label'] = base['20m']['by_label']
+        for result in (base, good):
+            result['20m']['by_label_height'] = {'helmet': {'far_12_24': {'matched': 2, 'total': 5}}}
+        report = check_promotion_gate(base, good)
+        self.assertIn('small_helmet_recall_not_improved (2 <= 2)', report['reasons'])
+        good['20m']['by_label_height']['helmet']['far_12_24']['matched'] = 3
+        self.assertTrue(check_promotion_gate(base, good)['passed'])
 
     def test_single_person_box_merging_and_hover_preview_without_text_clutter(self):
         from src.interactive_preview import interactive_boxes_html

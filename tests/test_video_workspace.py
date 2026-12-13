@@ -46,6 +46,17 @@ class FakeTracker:
 
 
 class VideoTests(unittest.TestCase):
+    def test_tracker_preserves_id_when_detection_widens_quickly(self):
+        tracker = PersonTracker(5)
+        narrow = {"label": "person", "bbox": [100, 40, 150, 240], "score": .9}
+        first = tracker.update([narrow])[0]
+        for _ in range(4):
+            tracker.update([narrow])
+        wider = {**narrow, "bbox": [78, 40, 172, 240]}
+        current = tracker.update([wider])[0]
+        self.assertEqual(current["local_id"], first["local_id"])
+        self.assertEqual(current["bbox"], wider["bbox"])
+
     def test_optical_flow_recovers_after_one_untrackable_frame(self):
         from src.supervision_video import H264PreviewWriter
 

@@ -129,6 +129,7 @@ def evaluate_by_pixel_height(samples, iou_threshold=0.5):
     """Aggregate recall per pixel-height bin and unmatched prediction counts."""
     bins = {name: {'matched': 0, 'total': 0, 'recall': None} for name, _, _ in HEIGHT_BINS}
     by_label = {}
+    by_label_height = {}
     unmatched_predictions = 0
     total_predictions = 0
     latencies = []
@@ -146,10 +147,13 @@ def evaluate_by_pixel_height(samples, iou_threshold=0.5):
             bins[bname]['total'] += 1
             label = ref['label']
             by_label.setdefault(label, {'matched': 0, 'total': 0})
+            label_bin = by_label_height.setdefault(label, {}).setdefault(bname, {'matched': 0, 'total': 0})
             by_label[label]['total'] += 1
+            label_bin['total'] += 1
             if idx in used_refs:
                 bins[bname]['matched'] += 1
                 by_label[label]['matched'] += 1
+                label_bin['matched'] += 1
     for stats in bins.values():
         if stats['total'] > 0:
             stats['recall'] = round(stats['matched'] / stats['total'], 4)
@@ -175,6 +179,7 @@ def evaluate_by_pixel_height(samples, iou_threshold=0.5):
         'latency_ms': {'p50': percentile(0.50), 'p95': percentile(0.95)},
         'height_bins': bins,
         'by_label': by_label,
+        'by_label_height': by_label_height,
     }
 
 

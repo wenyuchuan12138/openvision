@@ -75,6 +75,19 @@ class UpgradeTests(unittest.TestCase):
         report = benchmark(self.api, [path], self.directory)
         self.assertEqual(report["aggregate"]["current"]["f1"], 1)
         self.assertEqual(report["aggregate"]["baseline"]["f1"], 1)
+        self.assertEqual(report["aggregate_by_scene"]["general"]["scored_samples"], 1)
+        self.assertEqual(report["aggregate_by_scene"]["general"]["by_label"]["cat"]["current"]["tp"], 1)
+
+    def test_benchmark_reports_missed_and_extra_labels_separately(self):
+        path = self.directory / "review.zip"
+        expected = {**self.box, "label": "helmet"}
+        save_review(path, self.image, "", "construction", self.details, json.dumps([expected]))
+        report = benchmark(self.api, [path], self.directory)
+        labels = report["aggregate_by_scene"]["construction"]["by_label"]
+        self.assertEqual(labels["helmet"]["current"]["fn"], 1)
+        self.assertIsNone(labels["helmet"]["current"]["precision"])
+        self.assertEqual(labels["cat"]["current"]["fp"], 1)
+        self.assertIsNone(labels["cat"]["current"]["recall"])
 
     def test_review_rejects_out_of_bounds_and_tampering(self):
         path = self.directory / "review.zip"

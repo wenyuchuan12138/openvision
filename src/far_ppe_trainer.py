@@ -1,6 +1,8 @@
 """Colab GPU training & promotion gate for far-range construction PPE (YOLOv8s-P2)."""
+import hashlib
 import json
 import shutil
+import tempfile
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -101,12 +103,20 @@ def _make_distant_training_tile(img_path, label_lines, out_img_path, out_lbl_pat
     return True
 
 
-def prepare_far_ppe_dataset(source_dir, output_dir, augment_distant_train=True, distant_every=2):
+def prepare_far_ppe_dataset(source_dir, output_dir, augment_distant_train=True, distant_every=2,
+                            reserve_holdout=False):
     """Convert raw construction-ppe directory into a clean 4-class dataset with train-only far tiles."""
     source_dir = Path(source_dir)
     output_dir = Path(output_dir)
     class_map = construction_source_class_map(source_dir)
     counts = {"train": 0, "val": 0, "test": 0, "distant_train_tiles": 0}
+    reserved = set()
+    if reserve_holdout and not any((source_dir / "labels/test").glob("*.txt")):
+        names = [p.stem for p in (source_dir / "images/val").glob("*.*")]
+        names.sort(key=lambda stem: (hashlib.sha256(stem.encode()).digest(), stem))
+        reserved = set(names[:len(names) // 4])
+        (output_dir / "images/test").mkdir(parents=True, exist_ok=True)
+        (output_dir / "labels/test").mkdir(parents=True, exist_ok=True)
     for split in ("train", "val", "test"):
         src_img_dir = source_dir / "images" / split
         src_lbl_dir = source_dir / "labels" / split
@@ -123,11 +133,17 @@ def prepare_far_ppe_dataset(source_dir, output_dir, augment_distant_train=True, 
             remapped = remap_yolo_label_lines(lbl_path.read_text(encoding="utf-8").splitlines(), class_map)
             if not remapped:
                 continue
-            target_img = dst_img_dir / img_path.name
+            target_split = "test" if split == "val" and img_path.stem in reserved else split
+            if target_split == "test":
+                target_img = output_dir / "images/test" / img_path.name
+                target_label = output_dir / "labels/test" / lbl_path.name
+            else:
+                target_img = dst_img_dir / img_path.name
+                target_label = dst_lbl_dir / lbl_path.name
             if target_img != img_path:
                 shutil.copy2(img_path, target_img)
-            (dst_lbl_dir / f"{img_path.stem}.txt").write_text("\n".join(remapped) + "\n", encoding="utf-8")
-            counts[split] += 1
+            target_label.write_text("\n".join(remapped) + "\n", encoding="utf-8")
+            counts[target_split] += 1
             if split == "train" and augment_distant_train and idx % max(1, int(distant_every)) == 0:
                 far_img = dst_img_dir / f"{img_path.stem}_far20m.jpg"
                 far_lbl = dst_lbl_dir / f"{img_path.stem}_far20m.txt"
@@ -150,9 +166,21 @@ def prepare_far_ppe_dataset(source_dir, output_dir, augment_distant_train=True, 
         "license_note": "Ultralytics construction-ppe dataset (research/evaluation use; do not commit raw images).",
         "classes": TARGET_NAMES,
         "source_class_map": class_map,
+        "reserved_validation_stems": sorted(reserved),
         "counts": counts,
     }
     (output_dir / "dataset_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    return yaml_path, manifest
+
+
+def prepare_far_ppe_training_data(source_dir, work):
+    """Use a fresh output so a previous split cannot leak into this run."""
+    work = Path(work)
+    work.mkdir(parents=True, exist_ok=True)
+    destination = tempfile.mkdtemp(prefix="dataset_", dir=work)
+    yaml_path, manifest = prepare_far_ppe_dataset(source_dir, destination, reserve_holdout=True)
+    if not all(manifest["counts"][split] for split in ("train", "val", "test")):
+        raise ValueError("Training, validation and promotion holdout must each contain labeled images")
     return yaml_path, manifest
 
 
@@ -206,12 +234,47 @@ def check_promotion_gate(baseline_distances, candidate_distances, max_fp_ratio=1
         reasons.append(f"near_recall_regressed ({cand_near_r:.4f} < {base_near_r:.4f} - {max_near_drop})")
     if cand_fp > fp_limit:
         reasons.append(f"unmatched_predictions_exceeded ({cand_fp} > {fp_limit:.1f})")
+    by_label = {}
+    for label in ("person", "helmet", "safety vest"):
+        base_rows = [r.get("by_label", {}).get(label, {}) for r in baseline_distances.values()]
+        cand_rows = [r.get("by_label", {}).get(label, {}) for r in candidate_distances.values()]
+        base_total = sum(row.get("total", 0) for row in base_rows)
+        cand_total = sum(row.get("total", 0) for row in cand_rows)
+        if not base_total and not cand_total:
+            continue
+        if base_total != cand_total:
+            reasons.append(f"label_annotation_mismatch ({label})")
+            continue
+        base_recall = sum(row.get("matched", 0) for row in base_rows) / base_total
+        cand_recall = sum(row.get("matched", 0) for row in cand_rows) / cand_total
+        by_label[label] = {"baseline": round(base_recall, 4), "candidate": round(cand_recall, 4),
+                           "total": base_total}
+        if base_recall - cand_recall > max_near_drop + 1e-9:
+            reasons.append(f"label_recall_regressed ({label}: {cand_recall:.4f} < {base_recall:.4f} - {max_near_drop})")
+    small_helmet = {}
+    if any("by_label_height" in row for results in (baseline_distances, candidate_distances)
+           for row in results.values()):
+        small_bins = ("far_12_24", "mid_far_24_48")
+        def helmet_bins(results):
+            return {key: {"height_bins": row.get("by_label_height", {}).get("helmet", {})}
+                    for key, row in results.items()}
+        base_m, base_t, base_r = _aggregate_bins(helmet_bins(baseline_distances), small_bins)
+        cand_m, cand_t, cand_r = _aggregate_bins(helmet_bins(candidate_distances), small_bins)
+        small_helmet = {"baseline_matched": base_m, "candidate_matched": cand_m,
+                        "baseline_total": base_t, "candidate_total": cand_t,
+                        "baseline": round(base_r, 4), "candidate": round(cand_r, 4)}
+        if not base_t or base_t != cand_t:
+            reasons.append("missing_or_mismatched_small_helmet_annotations")
+        elif cand_m <= base_m:
+            reasons.append(f"small_helmet_recall_not_improved ({cand_m} <= {base_m})")
     return {
         "passed": len(reasons) == 0,
         "reasons": reasons,
         "far_recall": {"baseline": round(base_far_r, 4), "candidate": round(cand_far_r, 4),
                        "baseline_matched": base_far_m, "candidate_matched": cand_far_m, "total": cand_far_t},
         "near_recall": {"baseline": round(base_near_r, 4), "candidate": round(cand_near_r, 4)},
+        "recall_by_label": by_label,
+        "small_helmet_recall": small_helmet,
         "unmatched_predictions": {"baseline": base_fp, "candidate": cand_fp, "limit": round(fp_limit, 2)},
     }
 
@@ -238,13 +301,15 @@ def train_far_ppe_on_colab(root=None, epochs=45, imgsz=960, batch=8):
     archive = download_public_ppe_zip(work / "construction-ppe.zip")
     extracted = extract_safe_zip(archive, work / "raw")
     raw_root = extracted / "construction-ppe" if (extracted / "construction-ppe").is_dir() else extracted
-    yaml_path, manifest = prepare_far_ppe_dataset(raw_root, work / "dataset_corrected_labels")
+    yaml_path, manifest = prepare_far_ppe_training_data(raw_root, work)
 
     model = YOLO("yolov8s-p2.yaml").load("yolov8s.pt")
     train_args = build_far_ppe_train_args(
         yaml_path, project_dir=root / "outputs/far_ppe_training",
         epochs=epochs, imgsz=imgsz, batch=batch, device=0, workers=2,
     )
+    train_args["name"] = f'{train_args["name"]}_{yaml_path.parent.name}'
+    train_args["exist_ok"] = False
     model.train(**train_args)
     trainer_best = getattr(getattr(model, "trainer", None), "best", None)
     fallback_dir = Path(train_args["project"]) / train_args["name"] / "weights"
@@ -257,4 +322,5 @@ def train_far_ppe_on_colab(root=None, epochs=45, imgsz=960, batch=8):
     if best_pt is None:
         raise FileNotFoundError(f"Expected trained checkpoint not found in {fallback_dir}")
 
-    return {"manifest": manifest, "raw_root": str(raw_root), "checkpoint": str(best_pt)}
+    return {"manifest": manifest, "raw_root": str(raw_root), "evaluation_root": str(yaml_path.parent),
+            "checkpoint": str(best_pt)}

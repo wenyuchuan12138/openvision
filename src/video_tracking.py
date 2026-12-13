@@ -41,12 +41,28 @@ class PersonTracker:
                 self.counter = BaseTrack._count
             finally:
                 BaseTrack._count = previous
-        raw_tracks = [{'bbox': list(map(float, r[:4])), 'local_id': int(r[4]), 'score': float(r[5])}
-                      for r in tracks]
+        raw_tracks = []
+        for row in tracks:
+            box = list(map(float, row[:4]))
+            detection = persons[int(row[7])]
+            observed = detection['bbox']
+            # An expanding silhouette can outrun the filter's aspect ratio.
+            # Keep the matched identity and use the current observation in that case.
+            width = box[2] - box[0]
+            observed_width = observed[2] - observed[0]
+            observed_height = observed[3] - observed[1]
+            expands = (observed_width >= 1.4 * width > 0
+                       and observed_width - width >= .2 * observed_height)
+            direct_box = expands and detection['score'] >= .5 and calculate_iou(box, observed) >= .45
+            raw_tracks.append({'bbox': list(observed) if direct_box else box,
+                               'local_id': int(row[4]), 'score': float(row[5]),
+                               'direct_box': direct_box})
         smoothed = self.smoother.smooth_tracks(raw_tracks)
         return [
-            {**current, 'bbox': display['bbox'] if calculate_iou(current['bbox'], display['bbox']) >= .7
-             else current['bbox'], 'detection_bbox': current['bbox']}
+            {'local_id': current['local_id'], 'score': current['score'],
+             'bbox': display['bbox'] if not current['direct_box']
+             and calculate_iou(current['bbox'], display['bbox']) >= .7 else current['bbox'],
+             'detection_bbox': current['bbox']}
             for current, display in zip(raw_tracks, smoothed)
         ]
 

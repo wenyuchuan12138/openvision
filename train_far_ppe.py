@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from src.far_ppe_trainer import check_promotion_gate, train_far_ppe_on_colab
+from src.far_ppe_trainer import check_promotion_gate, prepare_far_ppe_training_data, train_far_ppe_on_colab
 from src.ppe_detector import DEFAULT_PPE_WEIGHTS, FAR_PPE_WEIGHTS
 
 
@@ -71,11 +71,25 @@ def main():
     parser.add_argument("--epochs", type=int, default=45)
     parser.add_argument("--imgsz", type=int, default=960)
     parser.add_argument("--batch", type=int, default=8)
-    parser.add_argument("--eval-limit", type=int, default=20)
+    parser.add_argument("--eval-limit", type=int, default=50)
     parser.add_argument("--checkpoint", type=Path, default=None,
                         help="Skip training and evaluate/promote an existing best.pt directly.")
+    parser.add_argument("--prepare-only", type=Path, metavar="RAW_DATASET",
+                        help="Validate and prepare the local dataset without a GPU.")
     parser.add_argument("--output", type=Path, default=ROOT / "outputs/far_ppe_training/gate_report.json")
     args = parser.parse_args()
+    if args.prepare_only is not None:
+        if args.checkpoint is not None:
+            parser.error("--prepare-only and --checkpoint are mutually exclusive")
+        source = args.prepare_only.resolve()
+        for split in ("train", "val"):
+            if not (source / "images" / split).is_dir() or not (source / "labels" / split).is_dir():
+                parser.error(f"{source} is missing the {split} images or labels")
+        yaml_path, manifest = prepare_far_ppe_training_data(source, ROOT / ".runtime/far_ppe_build")
+        print(json.dumps({"dataset": str(yaml_path), **manifest}, indent=2))
+        return
+    if args.checkpoint is not None and not args.checkpoint.is_file():
+        parser.error(f"checkpoint does not exist: {args.checkpoint}")
 
     os.environ.setdefault("YOLO_CONFIG_DIR", str(ROOT / ".runtime/yolo"))
     if not DEFAULT_PPE_WEIGHTS.is_file():
@@ -90,7 +104,7 @@ def main():
         train_info = train_far_ppe_on_colab(ROOT, epochs=args.epochs, imgsz=args.imgsz,
                                             batch=args.batch)
         candidate_pt = Path(train_info["checkpoint"])
-        ppe_dir = Path(train_info.get("raw_root") or ROOT / ".runtime/far_ppe_build/raw/construction-ppe")
+        ppe_dir = Path(train_info["evaluation_root"])
 
     _free_cuda()
     print("Running 5m-20m baseline & candidate distance evaluation...", flush=True)
@@ -108,6 +122,8 @@ def main():
 
     report = {
         "training": train_info,
+        "evaluation": {"dataset": str(_resolve_ppe_test_dir(ppe_dir)),
+                       "limit": args.eval_limit, "imgsz": args.imgsz, "threshold": .25},
         "gate": gate,
         "baseline_sh17": baseline_eval,
         "candidate_yolov8s_p2": candidate_eval,

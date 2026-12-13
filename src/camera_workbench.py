@@ -206,34 +206,34 @@ def build_camera_workbench():
         const canvas=document.getElementById('ov-live-result');if(canvas)canvas.style.display='block';
         return args;
     }"""
-    with gr.Tab('摄像头识别'):
-        gr.Markdown('先开启摄像头，再开始识别。需要重点识别远方微小物体时，**直接在左或右画面按住鼠标拖动框选区域**——框选后将**仅针对该裁剪区域做超分放大与细粒度识别**（自动清除框外目标框与信息），并在右侧大幅放大显示裁剪画面。')
+    with gr.Tab('摄像头识别', id='camera'):
         state = gr.State(CameraSession(), time_to_live=3600, delete_callback=lambda c: c.close())
-        with gr.Row():
-            mode = gr.Radio(['通用识别', '工地检查'], value='通用识别', label='识别用途', scale=1, min_width=240)
-            query = gr.Textbox(label='识别目标', value='所有物体', placeholder='所有物体，或指定目标，例如人、汽车、保温杯、手机', scale=3)
-        with gr.Row(elem_id='camera-actions'):
-            open_button = gr.Button('开启摄像头', min_width=130)
-            start = gr.Button('开始 / 更新目标', variant='primary', min_width=160)
-            pause = gr.Button('暂停识别', min_width=130)
-            close = gr.Button('关闭摄像头', variant='stop', min_width=130)
+        with gr.Column(elem_id='camera-controls'):
+            with gr.Row():
+                mode = gr.Radio(['通用识别', '工地检查'], value='通用识别', label='识别用途', scale=1, min_width=210)
+                query = gr.Textbox(label='识别目标', value='所有物体', placeholder='例如：手机、保温杯、汽车', scale=3)
+            with gr.Row(elem_id='camera-actions'):
+                open_button = gr.Button('开启摄像头', min_width=0)
+                start = gr.Button('开始 / 更新目标', variant='primary', min_width=0)
+                pause = gr.Button('暂停识别', min_width=0)
+                close = gr.Button('关闭摄像头', variant='stop', min_width=0)
         with gr.Row(elem_id='camera-views'):
             gr.HTML(
                 '<section id="ov-camera-v4" data-boost="sr_sahi" style="margin:0;padding:0">'
-                '<div style="box-sizing:border-box;height:48px;margin:0 0 8px 0;padding:0;display:flex;flex-direction:column;justify-content:center">'
+                '<div class="camera-caption"><div><h3>摄像头预览</h3>'
                 '<p class="camera-status" role="status" style="margin:0!important;padding:0!important;line-height:1.4;font-size:13px;color:#33465a">摄像头未开启</p>'
-                '</div>'
+                '</div></div>'
                 '<div id="ov-preview-stage" style="position:relative;width:100%;height:380px;margin:0;padding:0">'
                 '<video autoplay playsinline muted style="box-sizing:border-box;display:block;width:100%;height:380px;margin:0;object-fit:contain;background:#14202c;border-radius:12px"></video>'
                 '<canvas id="ov-zone-overlay" style="position:absolute;inset:0;width:100%;height:380px;border-radius:12px;cursor:crosshair"></canvas>'
                 '</div>'
-                '<div id="ov-zone-hint" style="box-sizing:border-box;min-height:26px;margin:8px 0 0 0;font-size:12.5px;color:#64748b">按住鼠标拖动可框出远方重点区域（放大小像素目标；双击左图可清除）</div>'
+                '<div id="ov-zone-hint" class="camera-help">拖动框选区域以增强小目标识别，双击左图清除选区。</div>'
                 '</section>'
             )
             gr.HTML(
                 '<section style="margin:0;padding:0">'
-                '<div style="box-sizing:border-box;height:48px;margin:0 0 8px 0;padding:0;display:flex;align-items:center;justify-content:space-between;gap:8px">'
-                '<div style="min-width:0;display:flex;flex-direction:column;justify-content:center">'
+                '<div class="camera-caption">'
+                '<div><h3>识别画面</h3>'
                 '<p id="ov-result-rate" style="margin:0!important;padding:0!important;line-height:1.4;font-size:13px;color:#33465a">检测更新：等待画面</p>'
                 '<p id="ov-track-status" style="margin:0!important;padding:0!important;line-height:1.4;font-size:13px;color:#33465a">实时跟踪：等待摄像头</p>'
                 '</div>'
@@ -247,7 +247,7 @@ def build_camera_workbench():
                 '</section>'
             )
         result = gr.HTML(label='当前识别画面', elem_id='ov-camera-packet')
-        status = gr.Textbox(label='识别状态与检查报告', value='请先开启摄像头，再点击开始识别。', interactive=False, lines=2, max_lines=12)
+        status = gr.Textbox(elem_id='camera-status-report', label='识别状态与检查报告', value='请先开启摄像头，再点击开始识别。', interactive=False, lines=2, max_lines=12)
         result.change(fn=None, inputs=result, outputs=[], queue=False, js="""(html) => {
             const label=document.getElementById('ov-result-rate');
             if(!label) return [];

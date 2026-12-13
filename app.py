@@ -43,7 +43,7 @@ def click_detection(detections, evt: gr.SelectData):
     return text
 
     
-demo = build_ui(general_submit, construction_submit, click_detection)
+demo = build_ui()
 
 if __name__ == "__main__":
     demo.launch(share=False)

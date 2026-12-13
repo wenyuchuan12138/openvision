@@ -1,8 +1,10 @@
 """Person-conditioned PPE re-detection with native-resolution context windows for far targets."""
 import math
+import os
 from src.safety_geometry import person_regions, equipment_cost, filter_equipment, calculate_iou, intersection, area
 from src.postprocess import nms_by_label
 from src.spatial_analyzer import assign_equipment
+from src.vest_absence import add_vest_absence_evidence
 
 
 def build_distant_context_windows(persons, image_size, window_size=352, max_windows=6, max_person_height=140):
@@ -55,6 +57,10 @@ def refine_with_local_ppe(image, detections, poses, ppe_detector, threshold=.3, 
     full_vests = [d for d in full_specialist if d["label"] == "safety vest"]
     full_assignment = assign_equipment(persons, full_vests,
         lambda i, p, e: equipment_cost(p, e, regions[i]["body"], "vest"))
+    full_helmets = [d for d in full_specialist if far_range and d["label"] == "helmet"
+                    and d["score"] >= max(threshold, .45)]
+    helmet_assignment = assign_equipment(persons, full_helmets,
+        lambda i, p, e: equipment_cost(p, e, regions[i]["head"], "helmet"))
     # A small vest can disappear when resized to 640px. Use the finer pass
     # only for distant people still missing evidence from the ordinary pass.
     if not far_range and max(image.size) >= 1280 and min(image.size) >= 720:
@@ -134,6 +140,10 @@ def refine_with_local_ppe(image, detections, poses, ppe_detector, threshold=.3, 
                 continue
             accepted.append({**d, "source": d.get("source", "SH17 local"), "person_id": i})
 
+        if i-1 in helmet_assignment and not bare_heads and not any(d["label"] == "helmet" for d in accepted):
+            d = full_helmets[helmet_assignment[i-1]]
+            accepted.append({**d, "source": f"{d.get('source', 'SH17')} full", "person_id": i})
+
         width, height = p[2] - p[0], p[3] - p[1]
         if (vest_detector is not None and vest_rechecks < 3 and height >= 40 and width >= .72 * height
                 and not any(d["label"] == "safety vest" for d in accepted)):
@@ -212,6 +222,8 @@ def refine_with_local_ppe(image, detections, poses, ppe_detector, threshold=.3, 
             verification[owner]["vest"] = evidence
             audit["verification"] = evidence
             audit["selected"] = [d for d in audit["selected"] if d["label"] != "safety vest"]
+    if os.environ.get("OPENVISION_VEST_ABSENCE_WEIGHTS"):
+        add_vest_absence_evidence(image, persons, audits, verification)
     return result, verification, {
         "rejected": rejected,
         "local_checks": audits,

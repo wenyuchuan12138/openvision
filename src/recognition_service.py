@@ -1,6 +1,6 @@
 
 import os
-from src.execution_context import serialized, OUTPUT_ROOT
+from src.execution_context import serialized, OUTPUT_ROOT, SMALL_OBJECTS
 os.environ.setdefault("YOLO_AUTOINSTALL", "false")
 import json
 from pathlib import Path
@@ -25,6 +25,7 @@ from src.mask_safety_analyzer import analyze_safety_by_mask
 from src.fusion import fuse_detections
 
 from src.local_verifier import refine_with_local_ppe
+from src.pose_detector import refine_distant_poses
 from src.safety_geometry import filter_equipment
 from src.spatial_analyzer import STATUS_TEXT
 
@@ -300,7 +301,14 @@ def openvision_predict(
 
         if detection_mode == "工地安全检测":
 
-            pose_results = get_pose_detector().predict(image_path = image_path)
+            pose_detector = get_pose_detector()
+            pose_results = pose_detector.predict(image_path=image_path)
+            if SMALL_OBJECTS.get():
+                persons = [d for d in detections if d["label"] == "person"]
+                pose_results = refine_distant_poses(
+                    pil_image, persons, pose_results,
+                    lambda crop: pose_detector.predict(crop, imgsz=960),
+                )
             raw_detections = detections
             if use_ppe_verification:
                 detections, verification, audit = refine_with_local_ppe(

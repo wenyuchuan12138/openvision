@@ -4,6 +4,7 @@ import io
 import json
 import math
 import zipfile
+from collections import defaultdict
 from datetime import datetime, timezone
 
 from PIL import Image, ImageOps
@@ -59,6 +60,16 @@ def summarize(tp, fp, fn):
             "f1": 2 * tp / (2 * tp + fp + fn) if 2 * tp + fp + fn else None}
 
 
+def metrics_by_label(predictions, expected, threshold):
+    groups = defaultdict(list), defaultdict(list)
+    for rows, grouped in zip((predictions, expected), groups):
+        for row in rows:
+            grouped[row["label"].strip().lower()].append(row)
+    predicted, truth = groups
+    return {label: metrics(predicted[label], truth[label], threshold)
+            for label in sorted(predicted.keys() | truth.keys())}
+
+
 def save_review(path, image_path, query, scene, details, expected_text, note="", provenance="user_confirmed"):
     if len(expected_text) > 200000:
         raise ValueError("标注过大。")
@@ -111,18 +122,37 @@ def benchmark(api, paths, directory, threshold=.5):
         image_path.write_bytes(content)
         try:
             result = api.run(record["scene"], str(image_path), record["query"], state={})
-            current = metrics(predicted_objects(result.details), record["expected"], threshold)
+            predictions = predicted_objects(result.details)
+            current = metrics(predictions, record["expected"], threshold)
             baseline = metrics(record["baseline"], record["expected"], threshold)
             rows.append({"sample": index + 1, "image_sha256": record["image_sha256"], "query": record["query"],
+                         "scene": record["scene"],
                          "annotation_provenance": record.get("annotation_provenance", "unspecified"),
                          "baseline_manifest": record.get("baseline_manifest"),
                          "current": current, "baseline": baseline, "unknown_count": result.details.get("unknown_count"),
+                         "by_label": {"current": metrics_by_label(predictions, record["expected"], threshold),
+                                      "baseline": metrics_by_label(record["baseline"], record["expected"], threshold)},
                          "result": result.report()})
         except Exception as error:
             rows.append({"sample": index + 1, "error": str(error)})
     aggregate = {}
+    aggregate_by_scene = {}
     for kind in ("baseline", "current"):
         aggregate[kind] = summarize(*(sum(row[kind][key] for row in rows if kind in row) for key in ("tp", "fp", "fn")))
+    for row in rows:
+        if "error" in row:
+            continue
+        scene = aggregate_by_scene.setdefault(row["scene"], {"scored_samples": 0, "by_label": {}})
+        scene["scored_samples"] += 1
+        for kind, labels in row["by_label"].items():
+            for label, values in labels.items():
+                totals = scene["by_label"].setdefault(label, {}).setdefault(kind, summarize(0, 0, 0))
+                scene["by_label"][label][kind] = summarize(*(totals[k] + values[k] for k in ("tp", "fp", "fn")))
+    for scene in aggregate_by_scene.values():
+        for label in scene["by_label"].values():
+            for kind in ("baseline", "current"):
+                label.setdefault(kind, summarize(0, 0, 0))
     return {"schema_version": 1, "manifest": run_manifest(), "iou_threshold": threshold, "samples": rows, "aggregate": aggregate,
+            "aggregate_by_scene": aggregate_by_scene,
             "failed_samples": sum("error" in row for row in rows),
             "note": "框级指标仅比较人工标注范围；两版均排除执行失败样本，类别按文本匹配。不是穿戴归属或整体安全准确率。"}
