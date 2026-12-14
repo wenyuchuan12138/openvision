@@ -7,6 +7,8 @@ from src.site_profiles import DEFAULT_PROFILE
 from src.image_workbench_web import CHECKS, STYLES
 from src.video_workspace import TEXT
 from src.video_reports import EVENT_HEADERS
+from src.video_search import search_video
+from src.review_samples import load_sample, collect_sample, export_samples
 
 STUDIO_CSS = Path(__file__).with_name("workspace.css").read_text(encoding="utf-8")
 
@@ -75,6 +77,16 @@ def build_studio():
                             seek_video = gr.Button('在标注视频中查看此时点', size='sm', visible=False)
                         note = gr.Textbox(label='复核说明', placeholder='记录修改依据，原始模型结果始终保留')
                         review = gr.Button('记录复核版本')
+                        with gr.Accordion('纠错样本库', open=False):
+                            gr.Markdown('载入当前原图后，按像素修改类别和坐标。工地样本请补全 person、helmet、safety vest、head（裸头）。会话结束前请下载。')
+                            load_labels = gr.Button('载入当前图片或关键帧')
+                            sample_key = gr.State(None)
+                            original = gr.Image(interactive=False, label='标注原图')
+                            annotations = gr.Dataframe(headers=['类别','左','上','右','下'], type='array', interactive=True)
+                            sample_status = gr.Textbox(label='收录状态', interactive=False)
+                            confirm = gr.Button('确认完整标注并收录')
+                            export_labels = gr.Button('导出本次会话的 YOLO 样本')
+                            dataset = gr.File(label='训练样本下载', interactive=False)
                         with gr.Accordion('完整记录', open=False):
                             detail = gr.JSON()
                     with gr.Tab('参数与配置', id='settings'):
@@ -111,6 +123,11 @@ def build_studio():
                         archive = gr.File(label='恢复图片 / 视频项目 ZIP',file_types=['.zip'])
                         restore = gr.Button('导入备份')
                     with gr.Tab('视频事件与运行报告', id='events', visible=False) as video_events:
+                        search = gr.Textbox(label='检索视频关键帧', placeholder='第10秒到30秒没戴安全帽的人 / 视频中有几辆汽车')
+                        find = gr.Button('查询视频')
+                        answer = gr.Textbox(label='查询结果', interactive=False)
+                        hits = gr.Dropdown([], label='匹配时点', interactive=True)
+                        locate = gr.Button('定位关键帧并复核')
                         gr.Markdown('选择事件可定位到确认时的人员关键帧。人工复核只适用于该帧，不会改写整段事件。')
                         event_table = gr.Dataframe(headers=EVENT_HEADERS, interactive=False, label='疑似事件', max_height=240)
                         with gr.Row(elem_id='studio-event-actions'):
@@ -223,6 +240,37 @@ def build_studio():
             updates[5] = gr.update(choices=ctrl.result(mode)[5],value=target)
             return choice,gr.update(selected='review'),*updates
         event_open.click(locate_event,[c,event_pick,view],[selected,panels]+display_outputs)
+
+        def search_frames(ctrl, question):
+            try:
+                summary, options = search_video(ctrl.video.snapshot(), question)
+            except ValueError as error:
+                summary, options = str(error), []
+            return summary, gr.update(choices=options, value=options[0][1] if options else None)
+
+        def locate_hit(ctrl, value, mode):
+            record = ctrl.video.snapshot()
+            if not value or not record or not value.startswith(record['id'] + '|'):
+                raise gr.Error('请重新查询并选择当前视频的匹配时点。')
+            _, index, target = value.split('|', 2)
+            ctrl.select(index)
+            ctrl.selected_track = target
+            return index, gr.update(selected='review'), *show(ctrl, index, mode)
+
+        gr.on([search.submit, find.click], search_frames, [c, search], [answer, hits])
+        locate.click(locate_hit, [c, hits, view], [selected, panels] + display_outputs)
+
+        def checked(fn):
+            def run_checked(*args):
+                try:
+                    return fn(*args)
+                except ValueError as error:
+                    raise gr.Error(str(error)) from None
+            return run_checked
+
+        load_labels.click(checked(load_sample), c, [original, annotations, sample_key, sample_status])
+        confirm.click(checked(collect_sample), [c, sample_key, annotations], sample_status)
+        export_labels.click(checked(export_samples), c, dataset)
         def seek_keyframe(ctrl):
             if ctrl.kind != 'video' or ctrl.active or ctrl.selected is None or not ctrl.video.preview_video_path():
                 raise gr.Error('请先选中一张关键帧，并等待标注视频完成。')

@@ -1,0 +1,53 @@
+"""Search sampled evidence without inferring across gaps or camera cuts."""
+import re
+
+from src.query_plan import ALIASES
+from src.video_reports import KINDS
+
+
+def search_video(record, question):
+    frames = (record or {}).get("frames", [])
+    if not frames:
+        raise ValueError("当前视频还没有可检索的关键帧。")
+    text = re.sub(r"[，。？?！!]", "", question.strip().lower())
+    start, end = 0, float("inf")
+    interval = re.search(r"第?(\d+(?:\.\d+)?)\s*秒?\s*(?:到|至|-)\s*第?(\d+(?:\.\d+)?)\s*秒", text)
+    if interval:
+        start, end = map(float, interval.groups())
+        if start > end:
+            raise ValueError("开始时间应早于结束时间。")
+        text = text[:interval.start()] + text[interval.end():]
+    text = re.sub(r"^(?:请|帮我|找出|查找|统计|视频中|视频里|一共|出现了|有|多少|几|所有(?!物体)|辆|个|名|只|的)+", "", text.strip())
+    text = re.sub(r"(?:什么时候出现|在哪里|有多少人|有多少个|有几辆|有多少辆|有几个|数量)$", "", text.strip()).strip()
+    missing = re.fullmatch(r"(?:没有|未|没)(?:佩戴|穿戴|穿|戴)(安全帽|反光背心|背心|工作服)(?:的)?(?:人员|人|工人)?", text)
+    check = None
+    if missing:
+        check = {"安全帽": "helmet", "背心": "vest", "反光背心": "vest", "工作服": "workwear"}[missing[1]]
+        if not any(check in p.get("decision", {}).get("checks", {}) for f in frames for p in f.get("persons", [])):
+            raise ValueError("关键帧缺少该项穿戴检查，请在工地模式启用对应检查。")
+    target = ALIASES.get(text, text)
+    labels = {obj["label"].lower() for frame in frames for obj in frame.get("objects", [])}
+    if not check and text not in ALIASES and target not in labels and target not in ALIASES.values() and text != "所有物体":
+        raise ValueError("请使用已识别的类别或穿戴条件，可加时间范围。当前无法判断该描述。")
+    hits = []
+    sampled = 0
+    for index, frame in enumerate(frames):
+        if not start <= frame["time"] <= end:
+            continue
+        sampled += 1
+        for obj in frame.get("objects", frame.get("persons", [])):
+            label = obj.get("label", "person").lower()
+            if check:
+                if obj.get("decision", {}).get("checks", {}).get(check) != "not_satisfied":
+                    continue
+                label = "疑似缺少" + KINDS[check]
+            elif text != "所有物体" and ALIASES.get(label, label) != target:
+                continue
+            hits.append((index, frame["time"], str(obj["track_id"]), label))
+    if not sampled:
+        raise ValueError("所选时间范围没有保存的关键帧。")
+    count = len({hit[2] for hit in hits})
+    summary = f"检索了 {sampled} 个关键帧，匹配 {len({h[0] for h in hits})} 帧、{count} 条轨迹。轨迹可能断开或换号，仅统计已保存的模型结果。"
+    choices = [(f"{time:.2f} 秒 · {label} · 轨迹 {track}", f"{record['id']}|{index}|{track}")
+               for index, time, track, label in hits]
+    return summary, choices
