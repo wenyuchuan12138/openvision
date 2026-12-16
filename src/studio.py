@@ -140,6 +140,14 @@ class Studio:
         self.selected = chosen
         return self.selected
 
+    def select_track(self, track):
+        if self.kind != 'video' or self.selected is None or self.active:
+            raise ValueError('请等待视频完成后选择关键帧。')
+        frame = self.video.record['frames'][int(self.selected)]
+        if not any(item['track_id'] == track for item in frame.get('objects', frame.get('persons', []))):
+            raise ValueError('当前关键帧没有该轨迹，请重新选择。')
+        self.selected_track = track
+
     def move(self, offset):
         self.selected_track = None
         choices = [v for _, v in self.choices()]

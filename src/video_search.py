@@ -25,6 +25,12 @@ def search_video(record, question, *, video=None, selected_track=None):
     if not frames:
         raise ValueError("当前视频还没有可检索的关键帧。")
     text = re.sub(r"[，。？?！!]", "", question.strip().lower())
+    reference = re.search(r"刚才(?:选中|选|看到|说)?的?(?:那|这)(?:一)?(?:个|位|辆)(?:人|工人|师傅|车|目标)?|刚才的目标|选中的目标", text)
+    if reference:
+        if not selected_track:
+            raise ValueError("请先在匹配时点或复核区选择具体轨迹，再继续追问。")
+        text = text[:reference.start()] + selected_track + text[reference.end():]
+        question = text
     start, end = 0, float("inf")
     interval = INTERVAL.search(text)
     if interval and interval.start() and text[interval.start()-1] in "百千万分":
@@ -34,7 +40,7 @@ def search_video(record, question, *, video=None, selected_track=None):
         if start > end:
             raise ValueError("开始时间应早于结束时间。")
         text = text[:interval.start()] + text[interval.end():]
-    text = re.sub(r"^(?:请|帮我|追踪|跟踪|搜索|寻找|找出|查找|统计|视频中|视频里|一共|出现了|有|多少|几|所有(?!物体)|辆|个|名|只|的)+", "", text.strip())
+    text = re.sub(r"^(?:请|帮我|继续|跟着|盯住|追踪|跟踪|搜索|寻找|找出|查找|统计|视频中|视频里|一共|出现了|有|多少|几|所有(?!物体)|辆|个|名|只|的)+", "", text.strip())
     text = re.sub(r"(?:什么时候出现|在哪里|有多少人|有多少个|有几辆|有多少辆|有几个|数量)$", "", text.strip()).strip()
     missing = re.fullmatch(r"(?:没有|未|没)(?:佩戴|穿戴|穿|戴)(安全帽|反光背心|背心|工作服)(?:的)?(?:人员|人|工人)?", text)
     track = re.fullmatch(r"(?:轨迹|编号)?\s*[t#]?\s*(\d+)\s*[:：]\s*(\d+)", text)

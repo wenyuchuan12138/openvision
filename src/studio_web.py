@@ -200,6 +200,14 @@ def build_studio():
         timer.tick(playback_update, [c, playback_state], video_outputs, queue=False)
         timer.tick(poll,[c,stamp,view],[progress,selected,stamp,files,run]+display_outputs,queue=False)
         selected.input(show,[c,selected,view],display_outputs)
+        def choose_track(ctrl, target, mode):
+            try:
+                ctrl.select_track(target)
+            except ValueError as error:
+                raise gr.Error(str(error)) from None
+            return ctrl.web_stage(mode)
+
+        track.input(choose_track, [c, track, view], picture)
         view.input(lambda ctrl,mode:(ctrl.web_stage(mode), ctrl.result(mode)[1]),[c,view],[picture,summary])
         previous.click(lambda ctrl:ctrl.move(-1),c,selected).then(show,[c,selected,view],display_outputs)
         next_button.click(lambda ctrl:ctrl.move(1),c,selected).then(show,[c,selected,view],display_outputs)

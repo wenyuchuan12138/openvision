@@ -21,6 +21,25 @@ def record():
 
 
 class VideoReportTests(unittest.TestCase):
+    def test_follow_up_respects_explicit_review_selection(self):
+        from src.video_search import search_video
+        with tempfile.TemporaryDirectory() as directory:
+            ctrl = Studio(directory)
+            self.addCleanup(ctrl.close)
+            ctrl.kind = 'video'
+            ctrl.video.record = record()
+            ctrl.select('0')
+            question = '帮我继续跟着刚才那个人'
+            with self.assertRaisesRegex(ValueError, '请先'):
+                search_video(ctrl.video.record, question)
+            ctrl.select_track('1:2')
+            _, hits = search_video(ctrl.video.record, question, selected_track=ctrl.selected_track)
+            self.assertEqual([value for _, value in hits], ['test|0|1:2', 'test|1|1:2'])
+            ctrl.select('1')
+            self.assertIsNone(ctrl.selected_track)
+            with self.assertRaises(ValueError):
+                ctrl.select_track('1:1')
+
     def test_construction_search_response(self):
         import asyncio
         import gradio as gr
