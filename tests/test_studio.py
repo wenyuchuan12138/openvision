@@ -179,6 +179,30 @@ class StudioTests(unittest.TestCase):
                 timeline = studio.video.directory / record['id'] / 'tracks.jsonl'
                 rows = [json.loads(line) for line in timeline.read_text().splitlines()]
                 self.assertEqual(len(rows), 20)
+                from copy import deepcopy
+                from types import SimpleNamespace
+                two = deepcopy(record)
+                two['frames'] = [
+                    dict(time=0, objects=[dict(track_id='1:1')]),
+                    dict(time=.6, objects=[dict(track_id='1:2')]),
+                    dict(time=1.2, objects=[]),
+                    dict(time=1.6, objects=[dict(track_id='1:1'), dict(track_id='1:2')])]
+                video = SimpleNamespace(record=two, active=False, directory=studio.video.directory)
+                timeline.write_text(''.join(json.dumps([t, {'1:1':[.05,.3,.3,.9], '1:2':[.7,.3,.95,.9]}])
+                                            + '\n' for t, _ in rows))
+                keys = tuple(f"{two['id']}|{tail}" for tail in ('0|1:1|0.6','1|1:2|1.2','3|1:1','3|1:2'))
+                with av.open(render_track(video, keys)) as combined:
+                    pixels = [f.to_ndarray(format='rgb24') for f in combined.decode(video=0)]
+                self.assertEqual(len(pixels), 20)
+                for i, expected in [(2,(True,False)), (8,(False,True)), (14,(False,False)), (18,(True,True))]:
+                    self.assertEqual(tuple(part.max()>150 for part in np.hsplit(pixels[i][36:70],2)), expected)
+                timeline.write_text(''.join(json.dumps([t, {'1:1': [.05,.3,.3,.9] if t < 1.8 else [.7,.3,.95,.9]}])
+                                            + '\n' for t, _ in rows))
+                for suffix, expected in [('|inf|左', False), ('', True)]:
+                    with av.open(render_track(video, keys[-2]+suffix)) as left:
+                        crossed = [f.to_ndarray(format='rgb24') for f in left.decode(video=0)]
+                        self.assertGreater(crossed[0][36:70,:48].max(), 150)
+                        self.assertEqual(crossed[-1][36:70,48:].max()>150, expected)
                 for i, row in enumerate(rows):
                     row[1] = {studio.selected_track: [.1, .3, .7, .8]} if i < 5 else (
                         {} if i < 10 else {'2:1': [.1, .3, .7, .8]})

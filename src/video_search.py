@@ -71,9 +71,9 @@ def search_video(record, question, *, video=None, selected_track=None):
         source = None
         if record.get("source_sha256"):
             source = next((video.directory / record["id"]).glob("source.*"), None)
-        hits, sampled, explanation, end, continuous = conversational_hits(
+        hits, sampled, explanation, end, continuous, side = conversational_hits(
             record, question, model, original, selected_track, (start, end) if interval else None, source)
-        return format_hits(record, hits, sampled, explanation, end, continuous)
+        return format_hits(record, hits, sampled, explanation, end, continuous, side)
     hits = []
     sampled = 0
     for index, frame in enumerate(frames):
@@ -95,7 +95,7 @@ def search_video(record, question, *, video=None, selected_track=None):
     return format_hits(record, hits, sampled, end=end, continuous=bool(check))
 
 
-def format_hits(record, hits, sampled, explanation="", end=None, continuous=False):
+def format_hits(record, hits, sampled, explanation="", end=None, continuous=False, side=None):
     if not sampled:
         raise ValueError("所选时间范围没有保存的关键帧。")
     count = len({hit[2] for hit in hits})
@@ -120,26 +120,39 @@ def format_hits(record, hits, sampled, explanation="", end=None, continuous=Fals
             stop = cutoff if following == index + 1 else min(limit, float(frames[index + 1]["time"]))
         runs[track] = index, stop
         suffix = "" if stop == float("inf") else f"|{stop}"
+        if continuous and side:
+            suffix = f"|{stop}|{side}"
         choices.append((f"{time:.2f} 秒 · {label} · 轨迹 {track}", f"{record['id']}|{index}|{track}{suffix}"))
     choices.reverse()
     return summary, choices
 
 
 def render_track(video, hit):
-    """Render one recorded ID from the selected observation, preserving gaps and PTS."""
+    """Render a selected track or all query matches, preserving gaps and PTS."""
     import json
     from uuid import uuid4
     import cv2
     from src.supervision_video import H264PreviewWriter
 
     record = video.record
-    if not hit or not record or video.active or not hit.startswith(record['id'] + '|'):
+    if not hit or not record or video.active:
         raise ValueError('请先查询并选择当前视频中的目标。')
-    _, index, track, *limits = hit.split('|')
-    end = float(limits[0]) if limits else None
-    frame = record['frames'][int(index)]
-    if not any(str(obj['track_id']) == track for obj in frame.get('objects', frame.get('persons', []))):
-        raise ValueError('所选轨迹已失效，请重新查询。')
+    schedule = {}
+    end = 0
+    for key in ([hit] if isinstance(hit, str) else hit):
+        if not key.startswith(record['id'] + '|'):
+            raise ValueError('请重新查询当前视频。')
+        _, index, track, *limits = key.split('|')
+        frame = record['frames'][int(index)]
+        if not any(str(obj['track_id']) == track for obj in frame.get('objects', frame.get('persons', []))):
+            raise ValueError('所选轨迹已失效，请重新查询。')
+        stop = float(limits[0]) if limits else float('inf')
+        side = limits[1] if len(limits) > 1 else None
+        schedule.setdefault(frame['time'], {})[track] = (stop, side)
+        end = max(end, stop)
+    changes = sorted(schedule.items(), reverse=True)
+    start = changes[-1][0]
+    active = {}
     folder = video.directory / record['id']
     source = next(folder.glob('source.*'), None)
     timeline = folder / 'tracks.jsonl'
@@ -149,14 +162,13 @@ def render_track(video, hit):
     output = folder / (uuid4().hex + '.mp4')
     writer = H264PreviewWriter(output, fps=capture.get(cv2.CAP_PROP_FPS) or 25,
                                max_side=1920 if record['settings']['small_objects'] else 960)
-    start = frame['time']
     found = False
     try:
         try:
             with timeline.open(encoding='utf8') as stream:
                 for line in stream:
                     timestamp, boxes = json.loads(line)
-                    if end is not None and timestamp >= end and timestamp > start:
+                    if timestamp >= end and timestamp > start:
                         break
                     if not capture.grab():
                         raise ValueError('原视频读取中断，请重新上传。')
@@ -165,7 +177,15 @@ def render_track(video, hit):
                     ok, pixels = capture.retrieve()
                     if not ok:
                         raise ValueError('原视频解码失败。')
-                    if track in boxes:
+                    while changes and changes[-1][0] <= timestamp:
+                        _, additions = changes.pop()
+                        active.update(additions)
+                    active = {key: rule for key, rule in active.items() if timestamp < rule[0] or timestamp == start}
+                    for track, (_, side) in active.items():
+                        if track not in boxes:
+                            continue
+                        if side and (boxes[track][0] + boxes[track][2] < 1) != (side == "左"):
+                            continue
                         found = True
                         height, width = pixels.shape[:2]
                         x, y, right, bottom = [round(v * scale) for v, scale in
@@ -177,7 +197,7 @@ def render_track(video, hit):
         finally:
             capture.release()
             duration = None
-            if end is not None and end > start and writer.duration_seconds > end - start:
+            if end > start and writer.duration_seconds > end - start:
                 duration = end - start
             writer.close(end_time=duration)
         if not found or video.record is not record:

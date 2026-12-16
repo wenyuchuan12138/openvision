@@ -20,6 +20,7 @@ class Studio:
         self.paths = []
         self.selected = None
         self.selected_track = None
+        self.video_matches = ()
         self.worker = None
         self.profile = copy.deepcopy(DEFAULT_PROFILE)
         self.error = ''

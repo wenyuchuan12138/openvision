@@ -379,4 +379,4 @@ def conversational_hits(record, question, model, frame_path, selected_track, int
         explanation += " · " + plan["visual"].attributes[0]
     if uncertain:
         explanation += f" · {uncertain} 个候选无法确认"
-    return hits, sampled, explanation, plan["end"], not plan["follow"]
+    return hits, sampled, explanation, plan["end"], not plan["follow"], plan["side"]

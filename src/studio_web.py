@@ -67,8 +67,10 @@ def build_studio():
                                 find = gr.Button('查询并定位', variant='primary', min_width=110)
                             answer = gr.Markdown('识别完成后，输入目标或轨迹编号，按回车定位。')
                             hits = gr.Dropdown([], label='匹配时点 · 选择后跳转', interactive=True, visible=False)
-                            focus = gr.Button('从所选时点回放该轨迹', visible=False)
-                            focused = gr.Video(label='单目标回放', interactive=False, visible=False)
+                            with gr.Row():
+                                replay_matches = gr.Button('回放全部匹配目标', visible=False, variant='primary')
+                                focus = gr.Button('从所选时点回放该轨迹', visible=False)
+                            focused = gr.Video(label='检索回放', interactive=False, visible=False)
                             rerun = gr.Button('用新目标重新识别原视频', visible=False)
                         playback = gr.Video(label='标注视频', visible=False, interactive=False, buttons=[])
                         video_download = gr.DownloadButton('下载标注视频（MP4）', visible=False)
@@ -179,7 +181,7 @@ def build_studio():
         playback_state = gr.State(('image', None))
 
         video_outputs = [playback, video_download, frame_panel, video_settings, video_events,
-                         seek_video, image_follow, save_all, search_panel, search, answer, hits, rerun, focus, focused, playback_state]
+                         seek_video, image_follow, save_all, search_panel, search, answer, hits, rerun, focus, replay_matches, focused, playback_state]
 
         def playback_update(ctrl, previous_state):
             is_video = ctrl.kind == 'video'
@@ -195,7 +197,7 @@ def build_studio():
                     gr.update(visible=bool(path)), gr.update(visible=not is_video), gr.update(visible=not is_video),
                     gr.update(visible=is_video), '', '识别完成后，输入目标或轨迹编号，按回车定位。',
                     gr.update(choices=[], value=None, visible=False), gr.update(visible=False),
-                    gr.update(visible=False), gr.update(value=None, visible=False), state)
+                    gr.update(visible=False), gr.update(visible=False), gr.update(value=None, visible=False), state)
 
         timer.tick(playback_update, [c, playback_state], video_outputs, queue=False)
         timer.tick(poll,[c,stamp,view],[progress,selected,stamp,files,run]+display_outputs,queue=False)
@@ -275,6 +277,7 @@ def build_studio():
                 except ValueError as error:
                     summary = str(error)
             first = options[0][1] if options else None
+            ctrl.video_matches = tuple(key for _, key in options)
             result = locate_hit(ctrl, first, mode) if first else [gr.skip()] * len(location)
             retry_target = bool(ctrl.paths and ctrl.video.record and not ctrl.active and question.strip()
                                 and not options and not any(token in question for token in ('秒', '轨迹', ':', '：', '未戴', '没戴', '未穿', '没穿', '没有')))
@@ -289,17 +292,25 @@ def build_studio():
                          {__type__: 'update', choices: [], value: null, visible: false},
                          {__type__: 'update', visible: false}]""")
 
-        def focus_track(ctrl, hit):
+        def focus_track(ctrl, hit, all_matches=False):
+            matches = ctrl.video_matches
+            if not hit or hit not in matches:
+                raise gr.Error('请重新查询后再回放。')
             try:
-                return gr.update(value=render_track(ctrl.video, hit), visible=True)
+                path = render_track(ctrl.video, matches if all_matches else hit)
+                if ctrl.video_matches is not matches:
+                    return gr.skip()
+                return gr.update(value=path, visible=True, label='全部匹配目标' if all_matches else '单目标回放')
             except ValueError as error:
                 raise gr.Error(str(error)) from None
 
         def refresh_focus(ctrl, hit):
-            return gr.update(visible=bool(hit and ctrl.paths)), gr.update(value=None, visible=False)
+            available = bool(hit and ctrl.paths)
+            return gr.update(visible=available), gr.update(visible=available and len(ctrl.video_matches)>1), gr.update(value=None, visible=False)
 
-        hits.change(refresh_focus, [c, hits], [focus, focused], queue=False)
+        hits.change(refresh_focus, [c, hits], [focus, replay_matches, focused], queue=False)
         focus.click(focus_track, [c, hits], focused)
+        replay_matches.click(lambda ctrl, hit: focus_track(ctrl, hit, True), [c, hits], focused)
 
         def repeat_video(ctrl, text, *args):
             if ctrl.kind != 'video' or not ctrl.paths or not text.strip():
