@@ -1,4 +1,5 @@
 """Compile conversational requests into validated filters over recorded tracks."""
+import json
 import math
 import re
 
@@ -160,6 +161,62 @@ def moving_tracks(frames, direction, start, end, offsets=None):
     return matches
 
 
+def screen_turns(frames, timeline, width, direction, start, end):
+    """Map observed playback turns back to searchable frames without inventing boxes."""
+    from bisect import bisect_left, bisect_right
+
+    times = [frame["time"] for frame in frames]
+    matches = set()
+    active = {}
+
+    def finish(track):
+        observations = active.pop(track)
+        if len(observations) < 5:
+            return
+        # Several cadences avoid losing a short reversal between one-second samples.
+        for period in (.25, 1/3, .5, 1.0):
+            sampled = []
+            due = observations[0]["time"]
+            for row in observations:
+                if row["time"] >= due - .001:
+                    sampled.append(row)
+                    due += period
+            hits = moving_tracks(sampled, direction, start, end)
+            for i, _ in hits:
+                left = sampled[i]["time"]
+                right = sampled[i+1]["time"] if (i+1, track) in hits else left
+                matches.update((j, track) for j in range(bisect_left(times, left-.001),
+                                                         bisect_right(times, right+.001)))
+
+    with timeline.open(encoding="utf8") as stream:
+        previous = None
+        for line in stream:
+            time, boxes = json.loads(line)
+            if time < start:
+                continue
+            if end is not None and time > end:
+                break
+            gap = previous is not None and not 0 < time - previous <= .5
+            for track, rows in list(active.items()):
+                last = rows[-1]
+                interrupted = last["time"] != previous
+                if gap or (interrupted and time - last["time"] > .25):
+                    finish(track)
+                elif interrupted and track in boxes:
+                    before = last["box"]
+                    after = boxes[track]
+                    if any(abs(before[k] - after[k]) > .3 * (before[k%2+2] - before[k%2])
+                           for k in range(4)):
+                        finish(track)
+            for track, box in boxes.items():
+                obj = dict(track_id=track, bbox=[box[0]*width, 0, box[2]*width, 1])
+                active.setdefault(track, []).append(dict(time=time, objects=[obj], box=box))
+            previous = time
+    for track in list(active):
+        finish(track)
+    return matches
+
+
 def compile_request(model, question, record, selected_track):
     # Bind IDs outside the model so they cannot be interpreted as clock times.
     identifier = r"(\d+)\s*[:：]\s*(\d+)"
@@ -244,7 +301,11 @@ def conversational_hits(record, question, model, frame_path, selected_track, int
         screen_motion = re.search(r"(?:相对|在)画面|画面[里中]|(?:往|向|朝)画面", question)
         if not screen_motion and any(f.get("original") for f in frames):
             offsets = background_offsets(frames, frame_path, plan["start"], plan["end"], source_video)
+        timeline = source_video.with_name("tracks.jsonl") if source_video else None
         moving = moving_tracks(frames, plan["motion"], plan["start"], plan["end"], offsets)
+        if screen_motion and len(plan["motion"]) == 2 and timeline and timeline.is_file():
+            with Image.open(frame_path(0)) as image:
+                moving.update(screen_turns(frames, timeline, image.width, plan["motion"], plan["start"], plan["end"]))
     hits = []
     locked = None
     sampled = 0

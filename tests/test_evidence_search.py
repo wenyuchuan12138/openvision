@@ -60,6 +60,25 @@ class EvidenceTests(unittest.TestCase):
                 ctrl.close()
 
 class ConversationalSearchTests(unittest.TestCase):
+    def test_screen_turn_between_sparse_observations(self):
+        import json
+        from src.video_language import screen_turns
+        frames = [dict(time=i) for i in range(3)]
+        with tempfile.TemporaryDirectory() as folder:
+            timeline = Path(folder) / "tracks.jsonl"
+            def query(missing=(), switch=False):
+                rows = []
+                for i in range(41):
+                    left = .5 - abs(16-i)*.01
+                    track = "1:2" if switch and i >= 16 else "1:1"
+                    boxes = {} if i in missing else {track:[left, .2, left+.2, .7]}
+                    rows.append(json.dumps([i/20, boxes]))
+                timeline.write_text("\n".join(rows), encoding="utf8")
+                return screen_turns(frames, timeline, 1000, "右左", 0, 2)
+            self.assertIn((1, "1:1"), query([16, 17]))
+            self.assertFalse(query(range(13, 21)))
+            self.assertFalse(query(switch=True))
+
     def test_fast_pan_recovers_translation_from_source(self):
         import cv2
         import numpy as np
