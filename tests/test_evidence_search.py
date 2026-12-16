@@ -25,7 +25,16 @@ class EvidenceTests(unittest.TestCase):
         frames = [dict(time=i, persons=[dict(track_id="1:1", decision=dict(checks={"helmet": value}))])
                   for i, value in enumerate(["unknown", "not_satisfied", "satisfied"])]
         _, choices = search_video(dict(id="v", frames=frames), "找出没有戴安全帽的人")
-        self.assertEqual([key for _, key in choices], ["v|1|1:1"])
+        self.assertEqual([key for _, key in choices], ["v|1|1:1|2.0"])
+
+    def test_filter_stops_each_track_independently(self):
+        frames = [dict(time=i, persons=[
+            dict(track_id=track, decision=dict(checks={"helmet": "not_satisfied"}))
+            for track in tracks]) for i, tracks in enumerate([
+                ["1:1", "1:2"], ["1:1"], [], ["1:1"]])]
+        _, choices = search_video(dict(id="v", frames=frames), "没戴安全帽的人")
+        self.assertEqual([key for _, key in choices],
+                         ["v|0|1:1|2.0", "v|0|1:2|1.0", "v|1|1:1|2.0", "v|3|1:1"])
 
     def test_sample(self):
         with tempfile.TemporaryDirectory() as root:

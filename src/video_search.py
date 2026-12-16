@@ -68,9 +68,9 @@ def search_video(record, question, *, video=None, selected_track=None):
                 raise ValueError("视频已切换，请重新查询。")
             return video.frame_path(index, original=True)
 
-        hits, sampled, explanation, end = conversational_hits(
+        hits, sampled, explanation, end, continuous = conversational_hits(
             record, question, model, original, selected_track, (start, end) if interval else None)
-        return format_hits(record, hits, sampled, explanation, end)
+        return format_hits(record, hits, sampled, explanation, end, continuous)
     hits = []
     sampled = 0
     for index, frame in enumerate(frames):
@@ -89,10 +89,10 @@ def search_video(record, question, *, video=None, selected_track=None):
             elif text != "所有物体" and ALIASES.get(label, label) != target:
                 continue
             hits.append((index, frame["time"], str(obj["track_id"]), label))
-    return format_hits(record, hits, sampled, end=end)
+    return format_hits(record, hits, sampled, end=end, continuous=bool(check))
 
 
-def format_hits(record, hits, sampled, explanation="", end=None):
+def format_hits(record, hits, sampled, explanation="", end=None, continuous=False):
     if not sampled:
         raise ValueError("所选时间范围没有保存的关键帧。")
     count = len({hit[2] for hit in hits})
@@ -101,12 +101,24 @@ def format_hits(record, hits, sampled, explanation="", end=None):
         summary += f" 首次匹配 {hits[0][1]:.2f} 秒，最后匹配 {hits[-1][1]:.2f} 秒。"
     if explanation:
         summary += " " + explanation
-    suffix = ""
-    if end is not None and end != float("inf"):
-        suffix = f"|{float(end)}"
-        summary += f" 回放截止 {end:g} 秒。"
-    choices = [(f"{time:.2f} 秒 · {label} · 轨迹 {track}", f"{record['id']}|{index}|{track}{suffix}")
-               for index, time, track, label in hits]
+    limit = float(end) if end is not None else float("inf")
+    if limit != float("inf"):
+        summary += f" 回放最晚截止 {limit:g} 秒。"
+    if continuous and hits:
+        summary += " 每段回放到首个不再匹配或无法确认的关键帧前为止。"
+    # Walk backwards so every hit inherits the end of its own uninterrupted run.
+    runs = {}
+    choices = []
+    frames = record["frames"]
+    for index, time, track, label in reversed(hits):
+        stop = limit
+        if continuous and index + 1 < len(frames):
+            following, cutoff = runs.get(track, (None, None))
+            stop = cutoff if following == index + 1 else min(limit, float(frames[index + 1]["time"]))
+        runs[track] = index, stop
+        suffix = "" if stop == float("inf") else f"|{stop}"
+        choices.append((f"{time:.2f} 秒 · {label} · 轨迹 {track}", f"{record['id']}|{index}|{track}{suffix}"))
+    choices.reverse()
     return summary, choices
 
 
