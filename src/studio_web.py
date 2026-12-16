@@ -118,7 +118,7 @@ def build_studio():
                             confirm = gr.Button('确认完整标注并收录')
                             export_labels = gr.Button('导出本次会话的 YOLO 样本')
                             dataset = gr.File(label='训练样本下载', interactive=False)
-                        with gr.Accordion('完整记录', open=False):
+                        with gr.Accordion('当前图片或关键帧记录', open=False):
                             detail = gr.JSON()
                     with gr.Tab('历史与备份', id='history'):
                         gr.Markdown('### 已保存的项目\n视频项目备份包含标注成片和复核记录。Colab 重启前请下载项目备份。')
@@ -141,6 +141,8 @@ def build_studio():
         def show(ctrl, choice, mode):
             ctrl.select(choice)
             _, text, rows, b, p, tracks, raw = ctrl.result(mode)
+            if ctrl.kind == 'video' and raw:
+                raw = raw['frames'][int(ctrl.selected)]
             stage_html = ctrl.web_stage(mode)
             target = ctrl.selected_track if ctrl.selected_track in tracks else tracks[0] if tracks else None
             return stage_html,text,rows,b,p,gr.update(choices=tracks,value=target),raw,gr.update(visible=ctrl.kind=='image'),gr.update(visible=ctrl.kind=='video')
@@ -187,7 +189,7 @@ def build_studio():
             return (gr.update(value=path, visible=bool(path)),
                     gr.update(value=path, visible=bool(path)),
                     gr.update(label='复核关键帧' if is_video else '图片查看', open=not path),
-                    gr.update(visible=is_video), gr.update(visible=is_video),
+                    gr.update(visible=is_video), gr.update(visible=is_video and not ctrl.active, open=False),
                     gr.update(visible=bool(path)), gr.update(visible=not is_video), gr.update(visible=not is_video),
                     gr.update(visible=is_video), '', '识别完成后，输入目标或轨迹编号，按回车定位。',
                     gr.update(choices=[], value=None, visible=False), gr.update(visible=False), state)
@@ -195,7 +197,7 @@ def build_studio():
         timer.tick(playback_update, [c, playback_state], video_outputs, queue=False)
         timer.tick(poll,[c,stamp,view],[progress,selected,stamp,files,run]+display_outputs,queue=False)
         selected.input(show,[c,selected,view],display_outputs)
-        view.change(lambda ctrl,mode:(ctrl.web_stage(mode), ctrl.result(mode)[1]),[c,view],[picture,summary])
+        view.input(lambda ctrl,mode:(ctrl.web_stage(mode), ctrl.result(mode)[1]),[c,view],[picture,summary])
         previous.click(lambda ctrl:ctrl.move(-1),c,selected).then(show,[c,selected,view],display_outputs)
         next_button.click(lambda ctrl:ctrl.move(1),c,selected).then(show,[c,selected,view],display_outputs)
         review.click(lambda ctrl,b,p,t,v,n:gr.Info(ctrl.review(b,p,t,v,n)),[c,boxes,persons,track,verdict,note]).then(show,[c,selected,view],display_outputs)
@@ -225,7 +227,7 @@ def build_studio():
             rows, choices, report = ctrl.event_panel(rich=True)
             value = current if current in [key for _,key in choices] else None
             return rows,gr.update(choices=choices,value=value),report
-        timer.tick(events,[c,event_pick],[event_table,event_pick,runtime],queue=False)
+        video_events.expand(events,[c,event_pick],[event_table,event_pick,runtime],queue=False)
         def locate_event(ctrl, identity, mode):
             choice, target = ctrl.open_event(identity)
             updates = list(show(ctrl, choice, mode))
@@ -262,10 +264,13 @@ def build_studio():
             return (summary, gr.update(choices=options, value=first, visible=bool(options)),
                     gr.update(visible=retry_target), *result)
 
-        gr.on([search.submit, find.click], search_frames, [c, search, view], [answer, hits, rerun] + location)
-        hits.input(locate_hit, [c, hits, view], location)
-        search.input(lambda: ('按回车查询当前视频。', gr.update(choices=[], value=None, visible=False),
-                              gr.update(visible=False)), outputs=[answer, hits, rerun], queue=False)
+        gr.on([search.submit, find.click], search_frames, [c, search, view],
+              [answer, hits, rerun] + location, queue=False)
+        hits.input(locate_hit, [c, hits, view], location, queue=False)
+        search.input(None, outputs=[answer, hits, rerun], queue=False,
+                     js="""() => ['按回车查询当前视频。',
+                         {__type__: 'update', choices: [], value: null, visible: false},
+                         {__type__: 'update', visible: false}]""")
 
         def repeat_video(ctrl, text, *args):
             if ctrl.kind != 'video' or not ctrl.paths or not text.strip():

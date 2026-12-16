@@ -20,8 +20,8 @@ def search_video(record, question):
     text = re.sub(r"^(?:请|帮我|追踪|跟踪|搜索|寻找|找出|查找|统计|视频中|视频里|一共|出现了|有|多少|几|所有(?!物体)|辆|个|名|只|的)+", "", text.strip())
     text = re.sub(r"(?:什么时候出现|在哪里|有多少人|有多少个|有几辆|有多少辆|有几个|数量)$", "", text.strip()).strip()
     missing = re.fullmatch(r"(?:没有|未|没)(?:佩戴|穿戴|穿|戴)(安全帽|反光背心|背心|工作服)(?:的)?(?:人员|人|工人)?", text)
-    track = re.fullmatch(r"(?:轨迹|编号)?\s*[t#]?(\d+[:：]\d+)", text)
-    track_id = track[1].replace("：", ":") if track else None
+    track = re.fullmatch(r"(?:轨迹|编号)?\s*[t#]?\s*(\d+)\s*[:：]\s*(\d+)", text)
+    track_id = f"{track[1]}:{track[2]}" if track else None
     check = None
     if missing:
         check = {"安全帽": "helmet", "背心": "vest", "反光背心": "vest", "工作服": "workwear"}[missing[1]]

@@ -21,6 +21,33 @@ def record():
 
 
 class VideoReportTests(unittest.TestCase):
+    def test_construction_search_response(self):
+        import asyncio
+        import gradio as gr
+        from gradio.state_holder import SessionState
+        from src.studio_web import build_studio
+
+        with gr.Blocks() as demo:
+            build_studio()
+        fn = next(f for f in demo.fns.values() if f.fn.__name__ == 'search_frames')
+        self.assertFalse(fn.queue)
+        with tempfile.TemporaryDirectory() as directory:
+            ctrl = Studio(directory)
+            self.addCleanup(ctrl.close)
+            ctrl.kind = 'video'
+            ctrl.video.record = record()
+            session = SessionState(demo)
+            session[fn.inputs[0]._id] = ctrl
+            image = Path(directory) / 'frame.png'
+            Image.new('RGB', (32, 32)).save(image)
+            with patch.object(ctrl.video, 'frame_path', return_value=str(image)):
+                response = asyncio.run(demo.process_api(
+                    fn, [None, '追踪1： 1', 'result'], state=session))
+            data = response['data']
+            self.assertEqual(data[1]['value'], 'test|0|1:1')
+            self.assertEqual(data[3], '0')
+            self.assertNotIn('frames', data[-3].model_dump_json())
+
     def test_general_report_counts_object_observations(self):
         from src.video_reports import report_html
         r = record()
