@@ -237,6 +237,7 @@ def screen_turns(frames, timeline, width, direction, start, end):
 
 
 def compile_request(model, question, record, selected_track):
+    original_question = question
     # Bind IDs outside the model so they cannot be interpreted as clock times.
     identifier = r"(\d+)\s*[:：]\s*(\d+)"
     explicit = re.findall(identifier, question)
@@ -308,7 +309,8 @@ def compile_request(model, question, record, selected_track):
             raise QueryError("无法确认视频时间范围。")
     if plan["end"] is not None and plan["end"] < plan["start"]:
         raise QueryError("结束时间早于开始时间。")
-    plan["follow"] = follow_intent(question, plan["follow"])
+    segment_only = motion and re.search(r"只(?:跟踪|追踪|跟拍|跟|看|显示|保留|框).*?(?:那段|这段|片段|时段|的时候|期间)", original_question)
+    plan["follow"] = False if segment_only else follow_intent(original_question, plan["follow"])
     # Only bind absolute screen positions. "车左边" is a relation, not a half-screen.
     side = re.search(r"(?:^|画面|屏幕|盯住|跟拍|跟住|跟着|追踪|跟踪|找出|只看)([左右])(?:边|侧|半边)", question)
     plan["side"] = None
@@ -408,6 +410,7 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
         reference = "相对背景" if offsets is not None else "相对画面"
         directions = "再".join(f"向{d}移动" for d in plan["motion"])
         explanation += f" · {reference}{directions}（每个方向至少连续三帧）"
+        explanation += "，锁定后改变方向仍跟踪" if plan["follow"] else "，仅显示匹配时段"
         if offsets is not None:
             skipped = [f"{frames[i-1]['time']:.1f}–{f['time']:.1f}" for i, f in enumerate(frames)
                        if i and i not in offsets and frames[i-1]["time"] >= plan["start"]

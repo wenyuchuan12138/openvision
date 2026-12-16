@@ -8,7 +8,24 @@ from PIL import Image, ImageOps
 from src.video_search import search_video
 
 
-def check_motion():
+def check_case(video, question, expected, selected_track=None):
+    try:
+        summary, hits = search_video(video.record, question, video=video, selected_track=selected_track)
+    except ValueError as error:
+        print("未通过", question, error, flush=True)
+        return False
+    actual = [key for _, key in hits]
+    passed = actual == expected
+    print("通过" if passed else "未通过", question, summary, actual, flush=True)
+    if not passed:
+        print("预期", expected, flush=True)
+    return passed
+
+
+def check_motion(failed=None):
+    standalone = failed is None
+    if standalone:
+        failed = []
     frames = [dict(time=i, persons=[
         dict(track_id="1:1", bbox=[x, 0, x+20, 40]),
         dict(track_id="1:2", bbox=[90-x, 0, 110-x, 40])])
@@ -19,14 +36,15 @@ def check_motion():
                             ("跟住先往左走然后掉头往右走的工人", "1:2"),
                             ("找出先往右走再往左走的工人", "1:1"),
                             ("帮我找出起初朝右，后来折回来的工人", "1:1")]:
-        summary, hits = search_video(record, question, video=video)
-        print(question, summary, hits, flush=True)
-        if [key for _, key in hits] != [f"motion|{i}|{track}" for i in range(5)]:
-            raise AssertionError(question)
+        if not check_case(video, question, [f"motion|{i}|{track}" for i in range(5)]):
+            failed.append(question)
+    if standalone and failed:
+        raise AssertionError(failed)
 
 
 def main():
-    check_motion()
+    failed = []
+    check_motion(failed)
     source = Path("data/evaluation_general/zidane.jpg")
     # Fixed boxes isolate language and visual verification from detector errors.
     frames = []
@@ -43,21 +61,13 @@ def main():
         record = dict(id="probe", scene="general", frames=frames)
         video = SimpleNamespace(record=record, active=False,
                                 frame_path=lambda index, original: Path(directory) / f"{index}.png")
-        failed = []
         for question, expected in [
             ("帮我盯住左边那个穿黑西装的人", ["probe|0|1:1", "probe|1|1:1"]),
             ("跟住所有穿黑西装的人", ["probe|0|1:1", "probe|0|1:2", "probe|1|1:1", "probe|1|1:2"]),
             ("每一帧只看画面左边那个人", ["probe|0|1:1|1.0|左", "probe|1|1:2|inf|左"]),
             ("找一下穿红色外套的人", []),
         ]:
-            try:
-                summary, hits = search_video(record, question, video=video, selected_track="1:2")
-                actual = [key for _, key in hits]
-                print(question, summary, actual, flush=True)
-                if actual != expected:
-                    failed.append(question)
-            except ValueError as error:
-                print(question, error, flush=True)
+            if not check_case(video, question, expected, selected_track="1:2"):
                 failed.append(question)
         if failed:
             raise AssertionError(failed)

@@ -158,6 +158,16 @@ class ConversationalSearchTests(unittest.TestCase):
         for direction in '左右':
             self.assertFalse(moving_tracks(frames, direction, 0, None))
 
+    def test_motion_segment_stops_at_turn_even_when_model_requests_follow(self):
+        from unittest.mock import patch
+        for frame, x in zip(self.video.record["frames"], [0, 10, 20, 10]):
+            frame["persons"][0]["bbox"] = [x, 0, x+10, 10]
+        self.plan.update(start=0, end=None, checks={}, visual=None, follow=True, track=None)
+        with patch("src.model_providers.get_vlm", return_value=self.model):
+            summary, hits = search_video(self.video.record, "只跟踪工人往右走的那段", video=self.video)
+        self.assertIn("仅显示匹配时段", summary)
+        self.assertEqual(len(hits), 3)
+
     def test_motion_filter_preserves_clothing_and_follow(self):
         from unittest.mock import patch
         for i, frame in enumerate(self.video.record['frames']):
