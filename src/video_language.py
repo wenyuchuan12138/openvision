@@ -23,6 +23,14 @@ follow 仅当要求找到对象后跟随同一轨迹时为 true，持续筛选�
 
 
 def compile_request(model, question, record, selected_track):
+    # Bind IDs outside the model so they cannot be interpreted as clock times.
+    identifier = r"(\d+)\s*[:：]\s*(\d+)"
+    explicit = re.findall(identifier, question)
+    if len(explicit) > 1:
+        raise QueryError("轨迹编号存在歧义，请只指定一条完整轨迹。")
+    if explicit:
+        selected_track = ":".join(explicit[0])
+        question = re.sub(identifier, "选中的目标", question)
     labels = sorted({ALIASES.get(label, label) for f in record["frames"]
                      for obj in f.get("objects", f.get("persons", []))
                      for label in [obj.get("label", "person").lower()]})
@@ -37,12 +45,11 @@ def compile_request(model, question, record, selected_track):
     target, track, checks = plan["target"], plan["track"], plan["checks"]
     if target is not None and target not in labels:
         raise QueryError("当前视频没有该类别的记录，请用目标名称重新识别原视频。")
-    explicit = re.findall(r"(\d+)\s*[:：]\s*(\d+)", question)
-    if track == "selected" and not explicit:
+    if track == "selected" or (explicit and track is None):
         if not selected_track:
             raise QueryError("请先选中一条轨迹再追问。")
         plan["track"] = selected_track
-    elif (explicit or track is not None) and [track] != [f"{a}:{b}" for a, b in explicit]:
+    elif track is not None:
         raise QueryError("轨迹编号存在歧义，请只指定一条完整轨迹。")
     if not isinstance(checks, dict) or set(checks) - {"helmet", "vest", "workwear"} or any(
             value not in ("satisfied", "not_satisfied", "unknown") for value in checks.values()):
