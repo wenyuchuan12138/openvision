@@ -56,7 +56,7 @@ def compile_request(model, question, record, selected_track):
         raise QueryError("无法解析穿戴条件。")
     if checks and (target not in (None, "person") or record.get("scene") == "general"):
         raise QueryError("请在工地检查中识别人员穿戴。")
-    if type(plan["follow"]) is not bool or not (target or track or checks):
+    if type(plan["follow"]) is not bool or not (target or plan["track"] or checks):
         raise QueryError("请明确要查找的目标或轨迹号。")
     for key in ("start", "end"):
         value = plan[key]
@@ -66,6 +66,18 @@ def compile_request(model, question, record, selected_track):
             raise QueryError("无法确认视频时间范围。")
     if plan["end"] is not None and plan["end"] < plan["start"]:
         raise QueryError("结束时间早于开始时间。")
+    if re.search(r"每一?帧|逐帧|只在.*时", question):
+        plan["follow"] = False
+    elif re.search(r"盯住|跟拍|跟住|跟着|追踪|跟踪", question) and not re.search(r"别|不要|不用|停止", question):
+        plan["follow"] = True
+    # Only bind absolute screen positions. "车左边" is a relation, not a half-screen.
+    side = re.search(r"(?:^|画面|屏幕|盯住|跟拍|跟住|跟着|追踪|跟踪|找出|只看)([左右])(?:边|侧|半边)", question)
+    plan["side"] = None
+    if side and not re.search(r"最[左右]|从[左右]|[左右].*[左右]|不在|排除|不要", question):
+        plan["side"] = side[1]
+        if isinstance(plan["visual"], str):
+            rest = re.sub(r"^(?:位于|在)?(?:画面|屏幕)?"+side[1]+r"(?:边|侧|半边)的?", "", plan["visual"])
+            plan["visual"] = None if rest in ("", "人", "人物", "人员") else rest
     if plan["visual"] is not None:
         plan["visual"] = validate_plan({"attributes": [plan["visual"]]})
     return plan
@@ -103,7 +115,12 @@ def conversational_hits(record, question, model, frame_path, selected_track, int
             candidates.append(dict(obj, label=label, object_id=len(candidates)+1))
         if not candidates:
             continue
-        if plan["visual"]:
+        if plan["side"] and not locked:
+            with Image.open(frame_path(index)) as source:
+                width = source.width
+            candidates = [obj for obj in candidates
+                          if (obj["bbox"][0] + obj["bbox"][2] < width) == (plan["side"] == "左")]
+        if plan["visual"] and not locked and candidates:
             with Image.open(frame_path(index)) as source:
                 image = source.convert("RGB")
             confirmed = []
@@ -124,6 +141,8 @@ def conversational_hits(record, question, model, frame_path, selected_track, int
             locked = str(candidates[0]["track_id"])
         hits.extend((index, time, str(obj["track_id"]), obj["label"]) for obj in candidates)
     explanation = "按首次匹配锁定同一轨迹" if plan["follow"] else "逐帧筛选"
+    if plan["side"]:
+        explanation += f" · 框中心在画面{plan['side']}半区"
     if plan["visual"]:
         explanation += " · " + plan["visual"].attributes[0]
     if uncertain:

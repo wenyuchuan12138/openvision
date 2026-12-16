@@ -80,10 +80,10 @@ class ConversationalSearchTests(unittest.TestCase):
         Image.new('RGB', (32, 32)).save(image)
         self.video.frame_path.return_value = str(image)
 
-    def search(self):
+    def search(self, action="盯住"):
         from unittest.mock import patch
         with patch('src.model_providers.get_vlm', return_value=self.model):
-            return search_video(self.video.record, '一到两秒帮我盯住没戴帽子穿蓝衣服那位',
+            return search_video(self.video.record, f'一到两秒帮我{action}没戴帽子穿蓝衣服那位',
                                 video=self.video)
 
     def test_lock_and_filter_differ(self):
@@ -91,7 +91,7 @@ class ConversationalSearchTests(unittest.TestCase):
         self.assertEqual([key for _, key in choices], ['v|1|1:1|2.0', 'v|2|1:1|2.0'])
         self.model.verify.assert_called_once()
         self.plan['follow'] = False
-        self.assertEqual(len(self.search()[1]), 1)
+        self.assertEqual(len(self.search("逐帧筛选")[1]), 1)
         self.model.verify.return_value = {1: {'status': 'unknown'}}
         self.assertFalse(self.search()[1])
 
@@ -104,3 +104,19 @@ class ConversationalSearchTests(unittest.TestCase):
         self.plan['end'] = -1
         with self.assertRaisesRegex(ValueError, '时间'):
             self.search()
+
+    def test_side_filter_and_identity_after_crossing(self):
+        from unittest.mock import patch
+        for i, frame in enumerate(self.video.record['frames']):
+            left, right = [1, 1, 10, 10], [20, 1, 30, 10]
+            frame['persons'] = [dict(track_id='1:1', bbox=left if i == 1 else right),
+                                dict(track_id='1:2', bbox=right if i == 1 else left)]
+        self.plan.update(checks={}, visual='左边穿黑西装', follow=False)
+        with patch('src.model_providers.get_vlm', return_value=self.model):
+            def query(text):
+                return [key for _, key in search_video(self.video.record, text, video=self.video)[1]]
+            self.assertEqual(query('盯住左边穿黑西装的人'), ['v|1|1:1|2.0', 'v|2|1:1|2.0'])
+            self.assertEqual(self.model.verify.call_args.args[-1].attributes, ['穿黑西装'])
+            self.plan.update(visual='画面左边', follow=True)
+            self.assertEqual(query('每一帧只看画面左边的人'), ['v|1|1:1|2.0', 'v|2|1:2|2.0'])
+            self.model.verify.assert_called_once()
