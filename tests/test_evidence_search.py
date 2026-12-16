@@ -137,7 +137,25 @@ class ConversationalSearchTests(unittest.TestCase):
             self.assertEqual(hits[0][1], "v|0|1:1")
             self.assertEqual(self.model.generate.call_args.args[1]["question"], "跟住师傅")
             with self.assertRaisesRegex(ValueError, "方向"):
-                search_video(self.video.record, "先往右走再往左走的人", video=self.video)
+                search_video(self.video.record, "往右走或者往左走的人", video=self.video)
+
+    def test_turn_requires_one_continuous_track_and_order(self):
+        from unittest.mock import patch
+        from src.video_language import moving_tracks
+        frames = [dict(time=i, persons=[dict(track_id="1:1", bbox=[x, 0, x+20, 40])])
+                  for i, x in enumerate([30, 20, 10, 10, 20, 30, 40])]
+        self.video.record["frames"] = frames
+        self.plan.update(start=0, end=None, checks={}, visual=None, follow=False)
+        with patch("src.model_providers.get_vlm", return_value=self.model):
+            summary, hits = search_video(self.video.record, "找出先往左走，然后掉头往右走的工人", video=self.video)
+            self.assertEqual(len(hits), 7)
+            self.assertIn("向左移动再向右移动", summary)
+            self.assertEqual(self.model.generate.call_args.args[1]["question"], "找出工人")
+        self.assertFalse(moving_tracks(frames, "右左", 0, None))
+        self.assertFalse(moving_tracks(frames, "左右", 0, 4))
+        self.assertFalse(moving_tracks(frames, "左右", 0, None, {i:(1,0,0) for i in (1,2,4,5,6)}))
+        frames[3]["persons"][0]["track_id"] = "2:1"
+        self.assertFalse(moving_tracks(frames, "左右", 0, None))
 
     def setUp(self):
         from unittest.mock import Mock

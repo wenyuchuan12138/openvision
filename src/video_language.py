@@ -23,6 +23,9 @@ follow 仅当要求找到对象后跟随同一轨迹时为 true，持续筛选�
 
 
 MOTION = re.compile(r"(?:从[左右](?:边|侧)?(?:往|向|到)|往|朝着?|向)(?:画面)?([左右])(?:边|侧)?(?:移动|行驶|走动|走|开|驶|挪)(?:过去|去|着)?")
+TURN = re.compile(r"先?" + MOTION.pattern +
+                  r"(?:了)?[，,\s]*(?:然后|接着|之后|后来|随后|再|又|掉头|折返|转身)(?:再|又)?(?:掉头|折返|转身)?" +
+                  MOTION.pattern + r"的?(?:[那这][个位])?")
 
 
 def _intermediate_frames(source, start, end, shape):
@@ -121,7 +124,8 @@ def moving_tracks(frames, direction, start, end, offsets=None):
     """Require two consecutive displacements, never bridge missing observations."""
     matches = set()
     previous = {}
-    sign = 1 if direction == "右" else -1
+    sign = 1 if direction[0] == "右" else -1
+    turning = len(direction) == 2
     for index, frame in enumerate(frames):
         time = frame["time"]
         if time < start or (end is not None and time > end):
@@ -135,12 +139,23 @@ def moving_tracks(frames, direction, start, end, offsets=None):
             center = (x + right) / 2
             last = previous.get(track)
             step = 0
+            first = None
             if last and 0 < time - last[0] <= 2 and (offsets is None or index in offsets):
                 a, b, dx = offsets[index] if offsets is not None else (1, 0, 0)
                 step = sign * (center - (a * last[1] + b * last[2] + dx))
-                if min(step, last[3]) >= 1 and step + last[3] >= max(4, .12 * (right - x)):
-                    matches.update((i, track) for i in range(index - 2, index + 1))
-            current[track] = time, center, (top + bottom) / 2, step
+                threshold = max(4, .12 * (right - x))
+                first = last[4]
+                if min(step, last[3]) >= 1 and step + last[3] >= threshold:
+                    if not turning:
+                        matches.update((i, track) for i in range(index - 2, index + 1))
+                    elif first is None or first < 0:
+                        first = index - 2
+                elif turning and first is not None and max(step, last[3]) <= -1 and -(step + last[3]) >= threshold:
+                    matches.update((i, track) for i in range(first if first >= 0 else index - 2, index + 1))
+                    first = -1  # A confirmed turn can extend while the reverse leg continues.
+                elif first == -1 and step >= 0:
+                    first = None
+            current[track] = time, center, (top + bottom) / 2, step, first
         previous = current
     return matches
 
@@ -156,9 +171,14 @@ def compile_request(model, question, record, selected_track):
         question = re.sub(identifier, "选中的目标", question)
     motion = MOTION.findall(question)
     if motion:
-        if len(motion) != 1 or re.search(r"不(?:是|要)?(?:往|向|朝)|没(?:有)?(?:往|向|朝)|排除|先.+再|除外", question):
-            raise QueryError("请一次指定一个明确的移动方向。")
-        question = re.sub(r"(?:正在|正)?" + MOTION.pattern + r"的?(?:[那这][个位])?", "", question)
+        if re.search(r"不(?:是|要)?(?:往|向|朝)|没(?:有)?(?:往|向|朝)|排除|除外|不要|别找", question):
+            raise QueryError("请明确指定要匹配的移动方向。")
+        if len(motion) == 2 and motion[0] != motion[1] and TURN.search(question):
+            question = TURN.sub("", question)
+        elif len(motion) == 1 and not re.search(r"先.+再|掉头|折返", question):
+            question = re.sub(r"(?:正在|正)?" + MOTION.pattern + r"的?(?:[那这][个位])?", "", question)
+        else:
+            raise QueryError("请明确移动方向及顺序，例如先往左走再往右走。")
     labels = sorted({ALIASES.get(label, label) for f in record["frames"]
                      for obj in f.get("objects", f.get("persons", []))
                      for label in [obj.get("label", "person").lower()]})
@@ -210,7 +230,7 @@ def compile_request(model, question, record, selected_track):
             plan["visual"] = None if re.fullmatch(r"(?:[那这][个位])?(?:人|人物|人员|目标)?", rest) else rest
     if plan["visual"] is not None:
         plan["visual"] = validate_plan({"attributes": [plan["visual"]]})
-    plan["motion"] = motion[0] if motion else None
+    plan["motion"] = "".join(motion)
     return plan
 
 
@@ -221,7 +241,8 @@ def conversational_hits(record, question, model, frame_path, selected_track, int
     moving = offsets = None
     if plan["motion"]:
         frames = record["frames"]
-        if not re.search(r"(?:相对|在)画面|(?:往|向|朝)画面", question) and any(f.get("original") for f in frames):
+        screen_motion = re.search(r"(?:相对|在)画面|画面[里中]|(?:往|向|朝)画面", question)
+        if not screen_motion and any(f.get("original") for f in frames):
             offsets = background_offsets(frames, frame_path, plan["start"], plan["end"], source_video)
         moving = moving_tracks(frames, plan["motion"], plan["start"], plan["end"], offsets)
     hits = []
@@ -282,7 +303,8 @@ def conversational_hits(record, question, model, frame_path, selected_track, int
     explanation = "按首次匹配锁定同一轨迹" if plan["follow"] else "逐帧筛选"
     if moving is not None:
         reference = "相对背景" if offsets is not None else "相对画面"
-        explanation += f" · 连续三帧{reference}向{plan['motion']}移动"
+        directions = "再".join(f"向{d}移动" for d in plan["motion"])
+        explanation += f" · {reference}{directions}（每个方向至少连续三帧）"
         if offsets is not None:
             skipped = [f"{frames[i-1]['time']:.1f}–{f['time']:.1f}" for i, f in enumerate(frames)
                        if i and i not in offsets and frames[i-1]["time"] >= plan["start"]

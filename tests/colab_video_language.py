@@ -15,7 +15,9 @@ def check_motion():
         for i, x in enumerate([10, 25, 40, 25, 10])]
     record = dict(id="motion", frames=frames)
     video = SimpleNamespace(record=record, active=False)
-    for question, track in [("帮我跟住往右走的那个师傅", "1:1"), ("盯住向左移动的工人", "1:2")]:
+    for question, track in [("帮我跟住往右走的那个师傅", "1:1"), ("盯住向左移动的工人", "1:2"),
+                            ("跟住先往左走然后掉头往右走的工人", "1:2"),
+                            ("找出先往右走再往左走的工人", "1:1")]:
         summary, hits = search_video(record, question, video=video)
         print(question, summary, hits, flush=True)
         if [key for _, key in hits] != [f"motion|{i}|{track}" for i in range(5)]:
