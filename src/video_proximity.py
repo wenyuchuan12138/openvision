@@ -1,0 +1,90 @@
+"""Match changes in image-space separation without switching reference tracks."""
+import math
+import re
+
+from src.query_plan import ALIASES, QueryError
+
+
+APPROACH = r"靠近|接近|走近|凑近|走到.{1,10}(?:旁边|附近|跟前)|朝.{1,10}走去"
+DEPART = r"远离|走远|走开|离去|离开|拉开距离"
+PROMPT = """
+另加字段 proximity={"reference":"excavator","sequence":"近远"}。
+target 是要框选的主体，reference 是候选类别中作为参照物的英文名称。
+sequence 只用 近、远、近远、远近，表示画面中两者距离的变化顺序。
+例如“盯住走近卡车又走开的蓝衣师傅” target=person，reference=truck，sequence=近远，visual=蓝衣。
+距离变化不要重复写入 visual。仅静态位置关系或离开画面时 proximity=null，保留原限制。
+涉及实际米数、参照物的特定外观、多个参照物或无法判断时返回 unsupported。
+"""
+
+
+def validate_proximity(plan, question, labels):
+    relation = plan["proximity"]
+    steps = ["近" if re.fullmatch(APPROACH, word) else "远"
+             for word in re.findall(f"{APPROACH}|{DEPART}", question)]
+    if relation is None:
+        if len(steps) > 1 or re.search(r"走近|凑近|逐渐|慢慢|越来越|走远|拉开距离", question):
+            raise QueryError("未确认距离变化，请明确目标和参照物。")
+        return
+    if (not isinstance(relation, dict) or set(relation) != {"reference", "sequence"}
+            or relation["sequence"] not in ("近", "远", "近远", "远近")
+            or relation["sequence"] != "".join(steps)
+            or re.search(r"(?:没(?:有)?|不|未)(?:靠近|接近|离开|远离|走近)|不要|排除|或|米以内|米外|[\d一二三四五六七八九十]米", question)):
+        raise QueryError("请明确一个参照物和距离变化顺序，仅支持画面相对距离。")
+    if not plan["target"] or relation["reference"] not in labels:
+        raise QueryError("缺少参照物轨迹，请用通用识别同时检测主体和参照物。")
+
+
+def _gap(box, reference):
+    x, y, right, bottom = box
+    a, b, c, d = reference
+    # Normalize by subject size so uniform camera zoom alone cannot create an event.
+    return math.hypot(max(a-right, x-c, 0), max(b-bottom, y-d, 0)) / max(1, right-x, bottom-y)
+
+
+def proximity_hits(frames, plan):
+    relation = plan["proximity"]
+    sequence = relation["sequence"]
+    previous, hits = {}, set()
+    for index, frame in enumerate(frames):
+        now = frame["time"]
+        if now < plan["start"] or (plan["end"] is not None and now > plan["end"]):
+            continue
+        groups = {}
+        for obj in frame.get("objects", frame.get("persons", [])):
+            if obj.get("pending_confirmation") or not obj.get("bbox"):
+                continue
+            label = obj.get("label", "person").lower()
+            groups.setdefault(ALIASES.get(label, label), {})[str(obj["track_id"])] = obj["bbox"]
+        current = {}
+        for track, box in groups.get(plan["target"], {}).items():
+            if plan["track"] and track != plan["track"]:
+                continue
+            for ref, other in groups.get(relation["reference"], {}).items():
+                if track == ref:
+                    continue
+                gap = _gap(box, other)
+                last = previous.get((track, ref))
+                direction, origin, initial_gap, first = None, index, gap, None
+                if last and 0 < now - last[0] <= 2:
+                    _, old_gap, previous_direction, origin, initial_gap, first = last
+                    delta = gap - old_gap
+                    direction = "近" if delta <= -.04 else "远" if delta >= .04 else None
+                    if direction != previous_direction:
+                        origin, initial_gap = index-1, old_gap
+                        if first == -1:
+                            first = None
+                    # Include the full leg once two steps and the near endpoint are observed.
+                    if direction and index-origin >= 2 and min(initial_gap, gap) <= .6:
+                        if first == -1:
+                            hits.add((index, track))
+                        elif direction == sequence:
+                            hits.update((i, track) for i in range(origin, index+1))
+                            first = -1
+                        elif direction == sequence[0]:
+                            first = origin
+                        elif first is not None and len(sequence) == 2:
+                            hits.update((i, track) for i in range(first, index+1))
+                            first = -1
+                current[track, ref] = now, gap, direction, origin, initial_gap, first
+        previous = current
+    return hits

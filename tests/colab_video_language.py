@@ -45,6 +45,17 @@ def check_motion(failed=None):
 def main():
     failed = []
     check_motion(failed)
+    frames = [dict(time=i, objects=[
+        dict(track_id="1:1", label="person", bbox=[x, 0, x+10, 40]),
+        dict(track_id="1:2", label="excavator", bbox=[80, 0, 120, 60])])
+        for i, x in enumerate([10, 30, 60, 60, 40, 10, 10])]
+    video = SimpleNamespace(record=dict(id="pair", scene="general", frames=frames), active=False)
+    for question, expected in [
+        ("找出靠近挖掘机后又离开的工人", [f"pair|{i}|1:1|6.0" for i in range(6)]),
+        ("跟住走近挖掘机又走开的师傅", [f"pair|{i}|1:1" for i in range(7)]),
+    ]:
+        if not check_case(video, question, expected):
+            failed.append(question)
     frames = []
     for i in range(5):
         people = []

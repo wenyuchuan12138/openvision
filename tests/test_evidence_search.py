@@ -78,6 +78,46 @@ class EvidenceTests(unittest.TestCase):
                 ctrl.close()
 
 class ConversationalSearchTests(unittest.TestCase):
+    def test_proximity_requires_same_reference_and_subject(self):
+        from unittest.mock import patch
+        frames = [dict(time=i, objects=[
+            dict(track_id="1:1", label="person", bbox=[x, 0, x+10, 40]),
+            dict(track_id="1:2", label="excavator", bbox=[80, 0, 120, 60])])
+            for i, x in enumerate([10, 30, 60, 60, 40, 10, 10])]
+        self.video.record.update(scene="general", frames=frames)
+        self.plan.update(start=0, end=None, checks={}, visual=None, follow=False,
+                         proximity=dict(reference="excavator", sequence="近远"))
+        def query(question="找出靠近挖掘机后又离开的工人"):
+            with patch("src.model_providers.get_vlm", return_value=self.model):
+                return search_video(self.video.record, question, video=self.video)
+        summary, hits = query()
+        self.assertIn("靠近再远离", summary)
+        self.assertEqual([key for _, key in hits], [f"v|{i}|1:1|6.0" for i in range(6)])
+        self.assertEqual(len(query("跟住走近挖掘机又走开的师傅")[1]), 7)
+        for obj in frames[3]["objects"]:
+            old = obj["track_id"]
+            obj["track_id"] = "1:3"
+            self.assertFalse(query()[1])
+            obj["track_id"] = old
+            obj["pending_confirmation"] = True
+            self.assertFalse(query()[1])
+            obj["pending_confirmation"] = False
+        self.plan["start"] = 1
+        self.assertFalse(query()[1])
+        self.plan["start"] = 0
+        self.plan["proximity"]["sequence"] = "远近"
+        with self.assertRaisesRegex(ValueError, "顺序"):
+            query()
+        self.plan["proximity"]["sequence"] = "近远"
+        for frame, scale in zip(frames, [3, 2, 1, 1, 2, 3, 3]):
+            for obj, box in zip(frame["objects"], ([10, 0, 20, 40], [40, 0, 60, 40])):
+                obj["bbox"] = [v*scale for v in box]
+        self.assertFalse(query()[1])
+        for frame in frames:
+            frame["objects"].pop()
+        with self.assertRaisesRegex(ValueError, "参照物轨迹"):
+            query()
+
     def test_equipment_transition_is_not_static_absence(self):
         from unittest.mock import patch
         frames = self.video.record["frames"]
