@@ -117,6 +117,6 @@ class ConversationalSearchTests(unittest.TestCase):
                 return [key for _, key in search_video(self.video.record, text, video=self.video)[1]]
             self.assertEqual(query('盯住左边穿黑西装的人'), ['v|1|1:1|2.0', 'v|2|1:1|2.0'])
             self.assertEqual(self.model.verify.call_args.args[-1].attributes, ['穿黑西装'])
-            self.plan.update(visual='画面左边', follow=True)
+            self.plan.update(visual='画面左边那个人', follow=True)
             self.assertEqual(query('每一帧只看画面左边的人'), ['v|1|1:1|2.0', 'v|2|1:2|2.0'])
             self.model.verify.assert_called_once()

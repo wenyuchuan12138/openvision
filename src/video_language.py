@@ -76,8 +76,8 @@ def compile_request(model, question, record, selected_track):
     if side and not re.search(r"最[左右]|从[左右]|[左右].*[左右]|不在|排除|不要", question):
         plan["side"] = side[1]
         if isinstance(plan["visual"], str):
-            rest = re.sub(r"^(?:位于|在)?(?:画面|屏幕)?"+side[1]+r"(?:边|侧|半边)的?", "", plan["visual"])
-            plan["visual"] = None if rest in ("", "人", "人物", "人员") else rest
+            rest = re.sub(rf"^(?:位于|在)?(?:画面|屏幕)?{side[1]}(?:边|侧|半边)的?", "", plan["visual"])
+            plan["visual"] = None if re.fullmatch(r"(?:[那这][个位])?(?:人|人物|人员|目标)?", rest) else rest
     if plan["visual"] is not None:
         plan["visual"] = validate_plan({"attributes": [plan["visual"]]})
     return plan
@@ -115,12 +115,12 @@ def conversational_hits(record, question, model, frame_path, selected_track, int
             candidates.append(dict(obj, label=label, object_id=len(candidates)+1))
         if not candidates:
             continue
-        if plan["side"] and not locked:
+        if plan["side"]:
             with Image.open(frame_path(index)) as source:
                 width = source.width
             candidates = [obj for obj in candidates
                           if (obj["bbox"][0] + obj["bbox"][2] < width) == (plan["side"] == "左")]
-        if plan["visual"] and not locked and candidates:
+        if plan["visual"] and candidates:
             with Image.open(frame_path(index)) as source:
                 image = source.convert("RGB")
             confirmed = []
