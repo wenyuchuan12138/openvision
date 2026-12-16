@@ -17,7 +17,8 @@ def check_motion():
     video = SimpleNamespace(record=record, active=False)
     for question, track in [("帮我跟住往右走的那个师傅", "1:1"), ("盯住向左移动的工人", "1:2"),
                             ("跟住先往左走然后掉头往右走的工人", "1:2"),
-                            ("找出先往右走再往左走的工人", "1:1")]:
+                            ("找出先往右走再往左走的工人", "1:1"),
+                            ("帮我找出起初朝右，后来折回来的工人", "1:1")]:
         summary, hits = search_video(record, question, video=video)
         print(question, summary, hits, flush=True)
         if [key for _, key in hits] != [f"motion|{i}|{track}" for i in range(5)]:
@@ -45,6 +46,7 @@ def main():
         failed = []
         for question, expected in [
             ("帮我盯住左边那个穿黑西装的人", ["probe|0|1:1", "probe|1|1:1"]),
+            ("跟住所有穿黑西装的人", ["probe|0|1:1", "probe|0|1:2", "probe|1|1:1", "probe|1|1:2"]),
             ("每一帧只看画面左边那个人", ["probe|0|1:1|1.0|左", "probe|1|1:2|inf|左"]),
             ("找一下穿红色外套的人", []),
         ]:

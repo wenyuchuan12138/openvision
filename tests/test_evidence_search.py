@@ -194,6 +194,23 @@ class ConversationalSearchTests(unittest.TestCase):
         frames[3]["persons"][0]["track_id"] = "2:1"
         self.assertFalse(moving_tracks(frames, "左右", 0, None))
 
+    def test_model_motion_compiles_into_evidence_not_single_frame_visual(self):
+        from unittest.mock import patch
+        self.plan.update(start=0, end=None, checks={}, visual=None, follow=False, motion="右左")
+        self.video.record["frames"] = [dict(time=i, persons=[
+            dict(track_id="1:1", bbox=[x, 0, x+20, 40]),
+            dict(track_id="1:2", bbox=[90-x, 0, 110-x, 40])])
+            for i, x in enumerate([10, 25, 40, 25, 10])]
+        question = "帮我找出起初朝右，后来折回来的工人"
+        with patch("src.model_providers.get_vlm", return_value=self.model):
+            _, hits = search_video(self.video.record, question, video=self.video)
+            self.assertEqual([key for _, key in hits], [f"v|{i}|1:1" for i in range(5)])
+            self.model.verify.assert_not_called()
+            for bad in ("左右", "右", None, ["右", "左"], "右左右"):
+                self.plan["motion"] = bad
+                with self.assertRaisesRegex(ValueError, "方向"):
+                    search_video(self.video.record, question, video=self.video)
+
     def setUp(self):
         from unittest.mock import Mock
         self.model = Mock()

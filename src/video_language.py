@@ -22,6 +22,13 @@ visual 为需要在原图逐框核对的所有外观、位置、关系等条件�
 follow 仅当要求找到对象后跟随同一轨迹时为 true，持续筛选条件时为 false。
 “所有”或“每个”表示同类的多个实例，不限制编号。多类别、歧义、或逻辑、跨镜头身份、不可表达的行为返回 {"unsupported":true}。不得省略限制。"""
 
+MOTION_PROMPT = """
+本次还必须在 JSON 中加入 motion 字段。它只描述目标在水平方向的位移，不能写入 visual。
+允许值为 "左"、"右"、"左右"（先左后右）、"右左"（先右后左），无位移要求为 null。
+例如“起初朝右，后来折回来的蓝衣工人” motion="右左"，visual="蓝衣"。
+左右位置、人的朝向、转头、手势不代表位移。不能确定方向、要求速度或多次转向时返回 unsupported。
+"""
+
 
 def follow_intent(question, default=False):
     if re.search(r"每一?帧|逐帧|只在.*时|只看|只显示|只框", question):
@@ -239,15 +246,20 @@ def compile_request(model, question, record, selected_track):
         selected_track = ":".join(explicit[0])
         question = re.sub(identifier, "选中的目标", question)
     motion = MOTION.findall(question)
+    reversal = re.search(r"折回|折返|掉头|调头|往回|反方向|原路返回", question)
+    infer_motion = bool(reversal or re.search(r"朝着?[左右]|往[左右]|向[左右]|[左右](?:移|行|拐)|从[左右].*?[到往向][左右]", question))
     if motion:
         if re.search(r"不(?:是|要)?(?:往|向|朝)|没(?:有)?(?:往|向|朝)|排除|除外|不要|别找", question):
             raise QueryError("请明确指定要匹配的移动方向。")
         if len(motion) == 2 and motion[0] != motion[1] and TURN.search(question):
             question = TURN.sub("", question)
-        elif len(motion) == 1 and not re.search(r"先.+再|掉头|折返", question):
+        elif len(motion) == 1 and not reversal and not re.search(r"先.+再", question):
             question = re.sub(r"(?:正在|正)?" + MOTION.pattern + r"的?(?:[那这][个位])?", "", question)
+        elif len(motion) == 1 and reversal:
+            motion = []
         else:
             raise QueryError("请明确移动方向及顺序，例如先往左走再往右走。")
+    infer_motion = infer_motion and not motion
     labels = sorted({ALIASES.get(label, label) for f in record["frames"]
                      for obj in f.get("objects", f.get("persons", []))
                      for label in [obj.get("label", "person").lower()]})
@@ -255,10 +267,21 @@ def compile_request(model, question, record, selected_track):
     if re.search(r"最后|末尾|结尾|倒数|后半", question):
         payload["last_second"] = record["frames"][-1]["time"]
     with MODEL_LOCK:
-        plan = model.generate(PROMPT, payload)
+        plan = model.generate(PROMPT + (MOTION_PROMPT if infer_motion else ""), payload)
     fields = {"target", "track", "start", "end", "checks", "visual", "follow"}
+    if infer_motion:
+        fields.add("motion")
     if not isinstance(plan, dict) or set(plan) != fields:
         raise QueryError("无法完整理解条件，请明确一个目标、时段或轨迹号。")
+    if infer_motion:
+        motion = plan["motion"]
+        if motion not in ("左", "右", "左右", "右左"):
+            raise QueryError("无法确认移动方向，请明确向左、向右或转向顺序。")
+        if reversal and len(motion) != 2:
+            raise QueryError("未能确认折返前后的两个方向。")
+        first = re.search(r"(?:朝着?|向|往)([左右])", question)
+        if first and first[1] != motion[0]:
+            raise QueryError("模型理解的起始方向与原句不一致，请重新描述。")
     target, track, checks = plan["target"], plan["track"], plan["checks"]
     if motion and track == "selected" and not re.search(r"选中|刚才|之前|上一个|他|她|它", question):
         plan["track"] = track = None
