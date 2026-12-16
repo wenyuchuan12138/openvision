@@ -48,3 +48,49 @@ class EvidenceTests(unittest.TestCase):
                     collect_sample(ctrl, key, [["cat", -1, 0, 5, 5]])
             finally:
                 ctrl.close()
+
+class ConversationalSearchTests(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import Mock
+        self.model = Mock()
+        self.plan = dict(target='person', track=None, start=1, end=2,
+                         checks={'helmet': 'not_satisfied'}, visual='穿蓝色衣服', follow=True)
+        self.model.generate.side_effect = lambda *_: self.plan.copy()
+        self.model.verify.return_value = {1: {'status': 'match'}}
+        self.video = Mock(active=False)
+        frames = []
+        for time in range(4):
+            people = [dict(track_id='1:1', bbox=[1, 1, 10, 10],
+                           decision={'checks': {'helmet': 'not_satisfied' if time == 1 else 'unknown'}})]
+            frames.append(dict(time=time, persons=people))
+        self.video.record = dict(id='v', frames=frames)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        image = Path(folder.name) / 'original.png'
+        Image.new('RGB', (32, 32)).save(image)
+        self.video.frame_path.return_value = str(image)
+
+    def search(self):
+        from unittest.mock import patch
+        with patch('src.model_providers.get_vlm', return_value=self.model):
+            return search_video(self.video.record, '一到两秒帮我盯住没戴帽子穿蓝衣服那位',
+                                video=self.video)
+
+    def test_lock_and_filter_differ(self):
+        _, choices = self.search()
+        self.assertEqual([key for _, key in choices], ['v|1|1:1', 'v|2|1:1'])
+        self.model.verify.assert_called_once()
+        self.plan['follow'] = False
+        self.assertEqual(len(self.search()[1]), 1)
+        self.model.verify.return_value = {1: {'status': 'unknown'}}
+        self.assertFalse(self.search()[1])
+
+    def test_reject_ambiguity_and_invalid_plans(self):
+        frame = self.video.record['frames'][1]
+        frame['persons'].append(dict(frame['persons'][0], track_id='1:2'))
+        self.model.verify.return_value = {1: {'status': 'match'}, 2: {'status': 'match'}}
+        with self.assertRaisesRegex(ValueError, '唯一'):
+            self.search()
+        self.plan['end'] = -1
+        with self.assertRaisesRegex(ValueError, '时间'):
+            self.search()

@@ -63,7 +63,7 @@ def build_studio():
                         with gr.Column(visible=False, elem_id='video-search') as search_panel:
                             with gr.Row():
                                 search = gr.Textbox(label='视频检索与追踪', interactive=True, scale=4, min_width=160,
-                                    placeholder='找出没戴安全帽的人、10到30秒的汽车、追踪 1:2')
+                                    placeholder='帮我盯住左边穿蓝衣服的师傅，或追踪 1:2')
                                 find = gr.Button('查询并定位', variant='primary', min_width=110)
                             answer = gr.Markdown('识别完成后，输入目标或轨迹编号，按回车定位。')
                             hits = gr.Dropdown([], label='匹配时点 · 选择后跳转', interactive=True, visible=False)
@@ -254,7 +254,13 @@ def build_studio():
                 summary = '请先完成视频识别。'
             else:
                 try:
-                    summary, options = search_video(ctrl.video.snapshot(), question)
+                    record = ctrl.video.snapshot()
+                    summary, options = search_video(record, question, video=ctrl.video,
+                                                    selected_track=ctrl.selected_track)
+                    if (ctrl.video.record or {}).get('id') != record['id']:
+                        raise gr.Error('视频已切换，请重新查询。')
+                except (RuntimeError, OSError) as error:
+                    raise gr.Error('视觉复核未完成，请缩短查询时段或检查模型运行状态。') from error
                 except ValueError as error:
                     summary = str(error)
             first = options[0][1] if options else None
@@ -265,7 +271,7 @@ def build_studio():
                     gr.update(visible=retry_target), *result)
 
         gr.on([search.submit, find.click], search_frames, [c, search, view],
-              [answer, hits, rerun] + location, queue=False)
+              [answer, hits, rerun] + location, queue=True, trigger_mode="once")
         hits.input(locate_hit, [c, hits, view], location, queue=False)
         search.input(None, outputs=[answer, hits, rerun], queue=False,
                      js="""() => ['按回车查询当前视频。',

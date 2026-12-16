@@ -30,7 +30,7 @@ class VideoReportTests(unittest.TestCase):
         with gr.Blocks() as demo:
             build_studio()
         fn = next(f for f in demo.fns.values() if f.fn.__name__ == 'search_frames')
-        self.assertFalse(fn.queue)
+        self.assertTrue(fn.queue)  # Visual verification may span many frames.
         with tempfile.TemporaryDirectory() as directory:
             ctrl = Studio(directory)
             self.addCleanup(ctrl.close)

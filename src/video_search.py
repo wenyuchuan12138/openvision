@@ -5,7 +5,7 @@ from src.query_plan import ALIASES
 from src.video_reports import KINDS
 
 
-def search_video(record, question):
+def search_video(record, question, *, video=None, selected_track=None):
     frames = (record or {}).get("frames", [])
     if not frames:
         raise ValueError("当前视频还没有可检索的关键帧。")
@@ -30,7 +30,24 @@ def search_video(record, question):
     target = ALIASES.get(text, text)
     labels = {obj["label"].lower() for frame in frames for obj in frame.get("objects", [])}
     if not track_id and not check and text not in ALIASES and target not in labels and target not in ALIASES.values() and text != "所有物体":
-        raise ValueError("请使用已识别的类别或穿戴条件，可加时间范围。当前无法判断该描述。")
+        if video is None:
+            raise ValueError("请使用已识别的类别或穿戴条件，可加时间范围。")
+        from src.model_providers import get_vlm
+        from src.execution_context import MODEL_LOCK
+        from src.video_language import conversational_hits
+
+        with MODEL_LOCK:
+            model = get_vlm()
+        if model is None:
+            raise ValueError("口语和外观检索需要在 Colab 第 3 步启用视觉模型。")
+        def original(index):
+            if video.active or (video.record or {}).get("id") != record["id"]:
+                raise ValueError("视频已切换，请重新查询。")
+            return video.frame_path(index, original=True)
+
+        hits, sampled, explanation = conversational_hits(
+            record, question, model, original, selected_track, (start, end) if interval else None)
+        return format_hits(record, hits, sampled, explanation)
     hits = []
     sampled = 0
     for index, frame in enumerate(frames):
@@ -49,12 +66,18 @@ def search_video(record, question):
             elif text != "所有物体" and ALIASES.get(label, label) != target:
                 continue
             hits.append((index, frame["time"], str(obj["track_id"]), label))
+    return format_hits(record, hits, sampled)
+
+
+def format_hits(record, hits, sampled, explanation=""):
     if not sampled:
         raise ValueError("所选时间范围没有保存的关键帧。")
     count = len({hit[2] for hit in hits})
     summary = f"检索了 {sampled} 个关键帧，匹配 {len({h[0] for h in hits})} 帧、{count} 条轨迹。轨迹可能断开或换号，仅统计已保存的模型结果。"
     if hits:
         summary += f" 首次匹配 {hits[0][1]:.2f} 秒，最后匹配 {hits[-1][1]:.2f} 秒。"
+    if explanation:
+        summary += " " + explanation
     choices = [(f"{time:.2f} 秒 · {label} · 轨迹 {track}", f"{record['id']}|{index}|{track}")
                for index, time, track, label in hits]
     return summary, choices
