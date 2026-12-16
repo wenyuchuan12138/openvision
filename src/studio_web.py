@@ -35,17 +35,39 @@ def build_studio():
                                 label='拖入图片或视频', elem_id='studio-upload')
                 scene = gr.Radio([('通用识别', 'general'), ('工地检查', 'construction')], value='general', label='识别用途', show_label=False)
                 query = gr.Textbox(value='框出所有人', label='你想找什么？', show_label=False, placeholder='你想找什么？例如：框出所有猫', lines=1)
-                profile_pick = gr.Dropdown([('使用当前参数', '')], value='', label='快捷加载工地配置', visible=False)
                 hint = gr.Markdown('20 张图片 / 1 个视频 · ≤200 MB', elem_classes='compact-note')
                 with gr.Row():
                     run = gr.Button('开始识别', variant='primary', scale=3, min_width=100)
                     stop = gr.Button('停止', scale=1, min_width=60)
                 progress = gr.Textbox(label='任务状态', show_label=False, lines=2, interactive=False, elem_id='studio-status')
-                message = gr.Textbox(label='操作提示', show_label=False, placeholder='保存、复核等操作提示', interactive=False, lines=1, elem_id='studio-note')
+                with gr.Accordion('识别设置', open=False):
+                    with gr.Row():
+                        threshold = gr.Slider(.1,.9,value=.3,step=.01,label='检测阈值')
+                        text_threshold = gr.Slider(.1,.9,value=.25,step=.01,label='文本阈值')
+                    with gr.Row():
+                        name = gr.State('默认工地')
+                        ppe = gr.Checkbox(value=True,label='专用装备复核')
+                        small_objects = gr.Checkbox(value=False,label='小目标增强（实验）',info='使用原始分辨率分块检测，标注视频长边最高 1920 像素。处理耗时增加，新增框需复核。')
+                    checks = gr.CheckboxGroup(CHECKS,value=['helmet','vest'],label='检查项')
+                    styles = gr.CheckboxGroup(STYLES,value=DEFAULT_PROFILE['allowed_styles'],label='允许的工作服款式（当前模型需复核）')
+                    with gr.Accordion('视频检测与复核', open=False, visible=False) as video_settings:
+                        fps = gr.Slider(1,10,value=5,step=1,label='目标检测 / 秒')
+                        efps = gr.Slider(.2,2,value=1,step=.2,label='复核留图 / 秒（工地含穿戴检查）')
+                        seconds = gr.Slider(1,300,value=120,step=1,label='视频处理时长上限（秒）',
+                                            info='视频超过上限时只处理开头。要导出整段，请将上限设为不少于原视频时长。')
+                    reset = gr.Button('恢复默认')
                 gr.HTML('<a class="ov-mobile-jump" href="#studio-main">查看结果与记录 ↓</a>')
             with gr.Column(scale=8, min_width=420, elem_id='studio-main'):
                 with gr.Tabs(selected='result', elem_id='studio-tabs') as panels:
                     with gr.Tab('识别结果', id='result'):
+                        with gr.Column(visible=False, elem_id='video-search') as search_panel:
+                            with gr.Row():
+                                search = gr.Textbox(label='视频检索与追踪', interactive=True, scale=4, min_width=160,
+                                    placeholder='找出没戴安全帽的人、10到30秒的汽车、追踪 1:2')
+                                find = gr.Button('查询并定位', variant='primary', min_width=110)
+                            answer = gr.Markdown('识别完成后，输入目标或轨迹编号，按回车定位。')
+                            hits = gr.Dropdown([], label='匹配时点 · 选择后跳转', interactive=True, visible=False)
+                            rerun = gr.Button('用新目标重新识别原视频', visible=False)
                         playback = gr.Video(label='标注视频', visible=False, interactive=False, buttons=[])
                         video_download = gr.DownloadButton('下载标注视频（MP4）', visible=False)
                         with gr.Accordion('图片查看', open=True) as frame_panel:
@@ -61,6 +83,15 @@ def build_studio():
                             save_all = gr.Button('保存本批')
                             export = gr.Button('下载当前项目')
                         download = gr.File(label='项目下载', visible=False)
+                        with gr.Accordion('视频事件与报告', open=False, visible=False) as video_events:
+                            gr.Markdown('选择事件可定位到确认时的人员关键帧。人工复核只适用于该帧，不会改写整段事件。')
+                            event_table = gr.Dataframe(headers=EVENT_HEADERS, interactive=False, label='疑似事件', max_height=240)
+                            with gr.Row(elem_id='studio-event-actions'):
+                                event_pick = gr.Dropdown([], label='选择事件', scale=3, min_width=180)
+                                event_open = gr.Button('定位人员并复核', variant='primary', scale=1, min_width=150)
+                            runtime = gr.HTML()
+                            report_export = gr.Button('下载运行报告')
+                            report_file = gr.File(label='运行报告 JSON', visible=False)
                     with gr.Tab('依据与复核', id='review'):
                         with gr.Accordion('继续追问 / 失败重试', open=False) as image_follow:
                             follow_query = gr.Textbox(label='对当前通用图片追问', placeholder='只保留左边的 / 有几个')
@@ -89,29 +120,6 @@ def build_studio():
                             dataset = gr.File(label='训练样本下载', interactive=False)
                         with gr.Accordion('完整记录', open=False):
                             detail = gr.JSON()
-                    with gr.Tab('参数与配置', id='settings'):
-                        gr.Markdown('### 按需调整\n默认参数即可开始。配置同时用于工地图片与视频，历史结论保留原配置。')
-                        with gr.Row():
-                            threshold = gr.Slider(.1,.9,value=.3,step=.01,label='检测阈值')
-                            text_threshold = gr.Slider(.1,.9,value=.25,step=.01,label='文本阈值')
-                        with gr.Row():
-                            name = gr.Textbox(value='默认工地', label='配置名称')
-                            ppe = gr.Checkbox(value=True,label='专用装备复核')
-                            small_objects = gr.Checkbox(value=False,label='小目标增强（实验）',info='使用原始分辨率分块检测，标注视频长边最高 1920 像素。处理耗时增加，新增框需复核。')
-                        checks = gr.CheckboxGroup(CHECKS,value=['helmet','vest'],label='检查项')
-                        styles = gr.CheckboxGroup(STYLES,value=DEFAULT_PROFILE['allowed_styles'],label='允许的工作服款式（当前模型需复核）')
-                        with gr.Accordion('视频检测与复核', open=False, visible=False) as video_settings:
-                            fps = gr.Slider(1,10,value=5,step=1,label='目标检测 / 秒')
-                            efps = gr.Slider(.2,2,value=1,step=.2,label='复核留图 / 秒（工地含穿戴检查）')
-                            seconds = gr.Slider(1,300,value=120,step=1,label='视频处理时长上限（秒）',
-                                                info='视频超过上限时只处理开头。要导出整段，请将上限设为不少于原视频时长。')
-                        with gr.Row():
-                            save_profile = gr.Button('保存配置')
-                            reset = gr.Button('恢复默认')
-                        with gr.Accordion('配置导入 / 导出', open=False):
-                            profile_file = gr.File(label='工地配置 JSON', file_types=['.json'])
-                            import_profile = gr.Button('导入配置')
-                            profile_download = gr.File(label='配置下载')
                     with gr.Tab('历史与备份', id='history'):
                         gr.Markdown('### 已保存的项目\n视频项目备份包含标注成片和复核记录。Colab 重启前请下载项目备份。')
                         history = gr.Dropdown([],label='选择历史记录')
@@ -122,25 +130,6 @@ def build_studio():
                         history_download = gr.File(label='项目下载',visible=False)
                         archive = gr.File(label='恢复图片 / 视频项目 ZIP',file_types=['.zip'])
                         restore = gr.Button('导入备份')
-                    with gr.Tab('视频事件与运行报告', id='events', visible=False) as video_events:
-                        search = gr.Textbox(label='检索视频关键帧', placeholder='第10秒到30秒没戴安全帽的人 / 视频中有几辆汽车')
-                        find = gr.Button('查询视频')
-                        answer = gr.Textbox(label='查询结果', interactive=False)
-                        hits = gr.Dropdown([], label='匹配时点', interactive=True)
-                        locate = gr.Button('定位关键帧并复核')
-                        gr.Markdown('选择事件可定位到确认时的人员关键帧。人工复核只适用于该帧，不会改写整段事件。')
-                        event_table = gr.Dataframe(headers=EVENT_HEADERS, interactive=False, label='疑似事件', max_height=240)
-                        with gr.Row(elem_id='studio-event-actions'):
-                            event_pick = gr.Dropdown([], label='选择事件', scale=3, min_width=180)
-                            event_open = gr.Button('定位人员并复核', variant='primary', scale=1, min_width=150)
-                        runtime = gr.HTML()
-                        report_export = gr.Button('下载运行报告')
-                        report_file = gr.File(label='运行报告 JSON', visible=False)
-                    with gr.Tab('规则与验收'):
-                        from src.template_web import build_template_tab
-                        from src.workbench_web import build_workbench_tabs
-                        build_workbench_tabs(c)
-                        build_template_tab(studio=c)
         timer = gr.Timer(1)
 
         config_inputs = [name, checks, styles, threshold, text_threshold, ppe]
@@ -158,25 +147,25 @@ def build_studio():
         def changed(ctrl, paths):
             if not paths and not ctrl.paths and ctrl.selected is not None:
                 # Clearing the upload display when opening history must not clear that history.
-                return (gr.skip(),)*16
+                return (gr.skip(),)*15
             kind = ctrl.upload(paths)
             return (gr.update(value='general',interactive=True),
-                gr.update(visible=True),gr.update(visible=False,choices=[('使用当前参数','')]+[(p['name'],k) for k,p in ctrl.images.profiles().items()]),
+                gr.update(visible=True),
                 '视频 · 可选择通用识别或工地检查' if kind=='video' else '图片 · 支持单图和小批量',gr.update(choices=[],value=None),
                 *show(ctrl,None,'result'),gr.update(visible=False),gr.update(selected='result'))
         files.change(lambda ctrl, paths: (*changed(ctrl, paths), ctrl),
-                     [c,files],[scene,query,profile_pick,hint,selected]+display_outputs+[download,panels,c])
+                     [c,files],[scene,query,hint,selected]+display_outputs+[download,panels,c])
         def scene_changed(ctrl,value):
             ctrl.change_scene(value)
-            return gr.update(visible=value=='general'),gr.update(visible=value=='construction')
-        scene.change(scene_changed,[c,scene],[query,profile_pick])
+            return gr.update(visible=value=='general')
+        scene.change(scene_changed,[c,scene],query)
         def begin(ctrl, s,q,*args):
             ctrl.start(s,q,profile(ctrl,*args[:6]),*args[6:])
             return '',gr.update(selected='result')
-        run.click(begin,[c,scene,query]+config_inputs+[fps,efps,seconds,small_objects],[message,panels])
-        stop.click(lambda ctrl:(ctrl.cancel(),'')[1],c,message,queue=False)
-        follow.click(lambda ctrl,q,*v:(ctrl.follow(q,profile(ctrl,*v)),'')[1],[c,follow_query]+config_inputs,message)
-        retry.click(lambda ctrl:(ctrl.retry(),'')[1],c,message)
+        run.click(begin,[c,scene,query]+config_inputs+[fps,efps,seconds,small_objects],[stamp,panels])
+        stop.click(lambda ctrl:(ctrl.cancel(),'')[1],c,stamp,queue=False)
+        follow.click(lambda ctrl,q,*v:(ctrl.follow(q,profile(ctrl,*v)),'')[1],[c,follow_query]+config_inputs,stamp)
+        retry.click(lambda ctrl:(ctrl.retry(),'')[1],c,stamp)
         def poll(ctrl, old, mode):
             choices = ctrl.choices()
             ctrl.select(ctrl.selected)
@@ -186,12 +175,13 @@ def build_studio():
         playback_state = gr.State(('image', None))
 
         video_outputs = [playback, video_download, frame_panel, video_settings, video_events,
-                         seek_video, image_follow, save_all, playback_state]
+                         seek_video, image_follow, save_all, search_panel, search, answer, hits, rerun, playback_state]
 
         def playback_update(ctrl, previous_state):
             is_video = ctrl.kind == 'video'
             path = ctrl.video.preview_video_path() if is_video and not ctrl.active else None
-            state = (ctrl.kind, path)
+            record = ctrl.video.record or {}
+            state = (ctrl.kind, path, record.get('id'), ctrl.active)
             if state == previous_state:
                 return [gr.skip()] * len(video_outputs)
             return (gr.update(value=path, visible=bool(path)),
@@ -199,7 +189,8 @@ def build_studio():
                     gr.update(label='复核关键帧' if is_video else '图片查看', open=not path),
                     gr.update(visible=is_video), gr.update(visible=is_video),
                     gr.update(visible=bool(path)), gr.update(visible=not is_video), gr.update(visible=not is_video),
-                    state)
+                    gr.update(visible=is_video), '', '识别完成后，输入目标或轨迹编号，按回车定位。',
+                    gr.update(choices=[], value=None, visible=False), gr.update(visible=False), state)
 
         timer.tick(playback_update, [c, playback_state], video_outputs, queue=False)
         timer.tick(poll,[c,stamp,view],[progress,selected,stamp,files,run]+display_outputs,queue=False)
@@ -207,9 +198,9 @@ def build_studio():
         view.change(lambda ctrl,mode:(ctrl.web_stage(mode), ctrl.result(mode)[1]),[c,view],[picture,summary])
         previous.click(lambda ctrl:ctrl.move(-1),c,selected).then(show,[c,selected,view],display_outputs)
         next_button.click(lambda ctrl:ctrl.move(1),c,selected).then(show,[c,selected,view],display_outputs)
-        review.click(lambda ctrl,b,p,t,v,n:ctrl.review(b,p,t,v,n),[c,boxes,persons,track,verdict,note],message).then(show,[c,selected,view],display_outputs)
-        save.click(lambda ctrl:'已保存 '+ctrl.save(),c,message)
-        save_all.click(lambda ctrl:'本批已保存 '+ctrl.save(True),c,message)
+        review.click(lambda ctrl,b,p,t,v,n:gr.Info(ctrl.review(b,p,t,v,n)),[c,boxes,persons,track,verdict,note]).then(show,[c,selected,view],display_outputs)
+        save.click(lambda ctrl:gr.Info('已保存 '+ctrl.save()),c)
+        save_all.click(lambda ctrl:gr.Info('本批已保存 '+ctrl.save(True)),c)
         export.click(lambda ctrl:gr.update(value=ctrl.export(),visible=True),c,download)
         refresh_history.click(lambda ctrl:gr.update(choices=ctrl.history()),c,history)
         def opened(ctrl,key):
@@ -217,18 +208,19 @@ def build_studio():
             s=ctrl.video.record.get('scene','construction') if ctrl.kind=='video' else ctrl.images.workspace.tasks[ctrl.selected]['scene']
             q=ctrl.video.record.get('query','') if ctrl.kind=='video' else ctrl.images.workspace.tasks[ctrl.selected]['query']
             return (gr.update(choices=ctrl.choices(),value=ctrl.selected),gr.update(selected='result'),*values(ctrl.profile),
-                    gr.update(value=None),gr.update(value=s,interactive=True),gr.update(value=q,visible=s=='general'),gr.update(visible=s=='construction'))
+                    gr.update(value=None),gr.update(value=s,interactive=True),gr.update(value=q,visible=s=='general'))
         open_history.click(lambda ctrl, key: (*opened(ctrl, key), ctrl),[c,history],
-                           [selected,panels]+config_inputs+[files,scene,query,profile_pick,c]).then(show,[c,selected,view],display_outputs)
+                           [selected,panels]+config_inputs+[files,scene,query,c]).then(show,[c,selected,view],display_outputs)
         export_history.click(lambda ctrl,key:gr.update(value=ctrl.export(key),visible=True),[c,history],history_download)
-        restore.click(lambda ctrl,path:('备份已恢复',gr.update(choices=ctrl.history())) if ctrl.restore(path) else ('已恢复',gr.update(choices=ctrl.history())),[c,archive],[message,history])
-        def saved(ctrl,*v):
-            path=ctrl.images.save_profile(profile(ctrl,*v))
-            return gr.update(choices=[('使用当前参数','')]+[(p['name'],k) for k,p in ctrl.images.profiles().items()]),path,'配置已保存'
-        save_profile.click(saved,[c]+config_inputs,[profile_pick,profile_download,message])
-        profile_pick.change(lambda ctrl,key:values(ctrl.images.profiles()[key]) if key else tuple(gr.skip() for _ in config_inputs),[c,profile_pick],config_inputs)
-        reset.click(lambda:(*values(DEFAULT_PROFILE),False),outputs=config_inputs+[small_objects])
-        import_profile.click(lambda ctrl,path:values(ctrl.images.import_profile(path)),[c,profile_file],config_inputs)
+        def restore_project(ctrl, path):
+            ctrl.restore(path)
+            gr.Info('备份已恢复')
+            return gr.update(choices=ctrl.history())
+
+        restore.click(restore_project, [c, archive], history)
+        reset.click(lambda: (*values(DEFAULT_PROFILE), False, 5, 1, 120),
+                    outputs=config_inputs + [small_objects, fps, efps, seconds])
+
         def events(ctrl, current):
             rows, choices, report = ctrl.event_panel(rich=True)
             value = current if current in [key for _,key in choices] else None
@@ -241,24 +233,48 @@ def build_studio():
             return choice,gr.update(selected='review'),*updates
         event_open.click(locate_event,[c,event_pick,view],[selected,panels]+display_outputs)
 
-        def search_frames(ctrl, question):
-            try:
-                summary, options = search_video(ctrl.video.snapshot(), question)
-            except ValueError as error:
-                summary, options = str(error), []
-            return summary, gr.update(choices=options, value=options[0][1] if options else None)
-
         def locate_hit(ctrl, value, mode):
-            record = ctrl.video.snapshot()
-            if not value or not record or not value.startswith(record['id'] + '|'):
-                raise gr.Error('请重新查询并选择当前视频的匹配时点。')
+            record = ctrl.video.record
+            if not value or not record or ctrl.active or not value.startswith(record['id'] + '|'):
+                raise gr.Error('请等待当前视频完成后重新查询。')
             _, index, target = value.split('|', 2)
+            frame = record['frames'][int(index)]
             ctrl.select(index)
             ctrl.selected_track = target
-            return index, gr.update(selected='review'), *show(ctrl, index, mode)
+            seek = gr.update(playback_position=frame['time']) if ctrl.video.preview_video_path() else gr.skip()
+            return index, seek, gr.update(open=True), 'result', *show(ctrl, index, 'result')
 
-        gr.on([search.submit, find.click], search_frames, [c, search], [answer, hits])
-        locate.click(locate_hit, [c, hits, view], [selected, panels] + display_outputs)
+        location = [selected, playback, frame_panel, view] + display_outputs
+
+        def search_frames(ctrl, question, mode):
+            options = []
+            if ctrl.active or not ctrl.video.record:
+                summary = '请先完成视频识别。'
+            else:
+                try:
+                    summary, options = search_video(ctrl.video.snapshot(), question)
+                except ValueError as error:
+                    summary = str(error)
+            first = options[0][1] if options else None
+            result = locate_hit(ctrl, first, mode) if first else [gr.skip()] * len(location)
+            retry_target = bool(ctrl.paths and ctrl.video.record and not ctrl.active and question.strip()
+                                and not options and not any(token in question for token in ('秒', '轨迹', ':', '：', '未戴', '没戴', '未穿', '没穿', '没有')))
+            return (summary, gr.update(choices=options, value=first, visible=bool(options)),
+                    gr.update(visible=retry_target), *result)
+
+        gr.on([search.submit, find.click], search_frames, [c, search, view], [answer, hits, rerun] + location)
+        hits.input(locate_hit, [c, hits, view], location)
+        search.input(lambda: ('按回车查询当前视频。', gr.update(choices=[], value=None, visible=False),
+                              gr.update(visible=False)), outputs=[answer, hits, rerun], queue=False)
+
+        def repeat_video(ctrl, text, *args):
+            if ctrl.kind != 'video' or not ctrl.paths or not text.strip():
+                raise gr.Error('请上传原视频并输入新的识别目标。')
+            begin(ctrl, 'general', text.strip(), *args)
+            return 'general', gr.update(value=text.strip(), visible=True), ''
+
+        rerun.click(repeat_video, [c, search] + config_inputs + [fps, efps, seconds, small_objects],
+                    [scene, query, stamp])
 
         def checked(fn):
             def run_checked(*args):

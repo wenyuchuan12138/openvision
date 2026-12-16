@@ -162,6 +162,17 @@ class StudioTests(unittest.TestCase):
                 self.assertTrue(ready[0]['visible'])
                 self.assertTrue(ready[1]['visible'])
                 self.assertEqual(ready[0]['value'], ready[1]['value'])
+                self.assertTrue(ready[8]['visible'])
+                search = next(fn.fn for fn in demo.fns.values() if fn.fn.__name__ == 'search_frames')
+                result = search(studio, '找出猫', 'result')
+                self.assertTrue(result[1]['visible'])
+                self.assertEqual(result[4]['playback_position'], record['frames'][int(result[3])]['time'])
+                target = studio.selected_track
+                self.assertTrue(target)
+                self.assertTrue(search(studio, '追踪 ' + target, 'result')[1]['visible'])
+                absent = search(studio, '汽车', 'result')
+                self.assertFalse(absent[1]['visible'])
+                self.assertTrue(absent[2]['visible'])
                 with av.open(ready[0]['value']) as container:
                     self.assertEqual(container.streams.video[0].codec_context.name, 'h264')
                     self.assertEqual(sum(1 for _ in container.decode(video=0)), 20)

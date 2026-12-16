@@ -17,9 +17,11 @@ def search_video(record, question):
         if start > end:
             raise ValueError("开始时间应早于结束时间。")
         text = text[:interval.start()] + text[interval.end():]
-    text = re.sub(r"^(?:请|帮我|找出|查找|统计|视频中|视频里|一共|出现了|有|多少|几|所有(?!物体)|辆|个|名|只|的)+", "", text.strip())
+    text = re.sub(r"^(?:请|帮我|追踪|跟踪|搜索|寻找|找出|查找|统计|视频中|视频里|一共|出现了|有|多少|几|所有(?!物体)|辆|个|名|只|的)+", "", text.strip())
     text = re.sub(r"(?:什么时候出现|在哪里|有多少人|有多少个|有几辆|有多少辆|有几个|数量)$", "", text.strip()).strip()
     missing = re.fullmatch(r"(?:没有|未|没)(?:佩戴|穿戴|穿|戴)(安全帽|反光背心|背心|工作服)(?:的)?(?:人员|人|工人)?", text)
+    track = re.fullmatch(r"(?:轨迹|编号)?\s*[t#]?(\d+[:：]\d+)", text)
+    track_id = track[1].replace("：", ":") if track else None
     check = None
     if missing:
         check = {"安全帽": "helmet", "背心": "vest", "反光背心": "vest", "工作服": "workwear"}[missing[1]]
@@ -27,7 +29,7 @@ def search_video(record, question):
             raise ValueError("关键帧缺少该项穿戴检查，请在工地模式启用对应检查。")
     target = ALIASES.get(text, text)
     labels = {obj["label"].lower() for frame in frames for obj in frame.get("objects", [])}
-    if not check and text not in ALIASES and target not in labels and target not in ALIASES.values() and text != "所有物体":
+    if not track_id and not check and text not in ALIASES and target not in labels and target not in ALIASES.values() and text != "所有物体":
         raise ValueError("请使用已识别的类别或穿戴条件，可加时间范围。当前无法判断该描述。")
     hits = []
     sampled = 0
@@ -37,7 +39,10 @@ def search_video(record, question):
         sampled += 1
         for obj in frame.get("objects", frame.get("persons", [])):
             label = obj.get("label", "person").lower()
-            if check:
+            if track_id:
+                if str(obj["track_id"]) != track_id:
+                    continue
+            elif check:
                 if obj.get("decision", {}).get("checks", {}).get(check) != "not_satisfied":
                     continue
                 label = "疑似缺少" + KINDS[check]
@@ -48,6 +53,8 @@ def search_video(record, question):
         raise ValueError("所选时间范围没有保存的关键帧。")
     count = len({hit[2] for hit in hits})
     summary = f"检索了 {sampled} 个关键帧，匹配 {len({h[0] for h in hits})} 帧、{count} 条轨迹。轨迹可能断开或换号，仅统计已保存的模型结果。"
+    if hits:
+        summary += f" 首次匹配 {hits[0][1]:.2f} 秒，最后匹配 {hits[-1][1]:.2f} 秒。"
     choices = [(f"{time:.2f} 秒 · {label} · 轨迹 {track}", f"{record['id']}|{index}|{track}")
                for index, time, track, label in hits]
     return summary, choices

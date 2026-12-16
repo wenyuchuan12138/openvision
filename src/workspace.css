@@ -47,7 +47,6 @@
 #studio-upload>button .wrap {gap:4px!important;min-height:0!important;padding:0!important;font-size:14px!important;line-height:1.5!important}
 #studio-upload .file-preview {max-width:100%;overflow:auto;overflow-wrap:anywhere}
 #studio-shell #studio-status textarea {background:#f1f6f5!important;color:#335b56!important;font-size:12px!important}
-#studio-shell #studio-note textarea {background:#fafbfc!important;color:#64748b!important;font-size:12px!important}
 #studio-tabs {min-width:0!important;gap:0!important}
 #studio-tabs>.tab-wrapper {height:auto!important;overflow:visible!important}
 #studio-tabs [role="tablist"] {height:auto!important;overflow:visible!important}
@@ -141,3 +140,6 @@ body:has(#ov-workspaces) {background:#f5f7fa}
     #camera-controls,#camera-views>*,#camera-status-report {padding:12px!important}
     #camera-views .camera-caption {min-height:0}
 }
+#video-search {padding:14px;background:#f1f8f7;border:1px solid #c7e1de;border-radius:10px}
+#video-search .row {align-items:end}
+#video-search .prose p {color:#335b56}

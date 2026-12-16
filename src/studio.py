@@ -248,6 +248,8 @@ class Studio:
             boxes = []
             if r.get('scene') == 'general':
                 for obj in frame.get('objects', []):
+                    if view == 'result' and self.selected_track and obj['track_id'] != self.selected_track:
+                        continue
                     rev = latest.get(obj['track_id'])
                     decision = (rev['decision'] if rev else
                                 ('unknown' if video_object_needs_review(obj) else 'satisfied'))
@@ -259,6 +261,8 @@ class Studio:
                     })
             else:
                 for p in frame.get('persons', []):
+                    if view == 'result' and self.selected_track and p['track_id'] != self.selected_track:
+                        continue
                     rev = latest.get(p['track_id'])
                     decision = rev['decision'] if rev else p['decision']['status']
                     ev = p.get('evidence') or {}
