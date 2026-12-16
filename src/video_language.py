@@ -25,7 +25,63 @@ follow 仅当要求找到对象后跟随同一轨迹时为 true，持续筛选�
 MOTION = re.compile(r"(?:从[左右](?:边|侧)?(?:往|向|到)|往|朝着?|向)(?:画面)?([左右])(?:边|侧)?(?:移动|行驶|走动|走|开|驶|挪)(?:过去|去|着)?")
 
 
-def background_offsets(frames, frame_path, start, end):
+def _intermediate_frames(source, start, end, shape):
+    """Decode only the missing interval, at most 10 intermediate views."""
+    import cv2
+
+    cap = cv2.VideoCapture(str(source))
+    try:
+        if not cap.set(cv2.CAP_PROP_POS_MSEC, start * 1000):
+            return
+        last = start
+        for _ in range(240):
+            if not cap.grab():
+                break
+            time = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
+            if time >= end - .02:
+                break
+            if time - last >= max(.1, (end - start) / 11):
+                ok, pixels = cap.retrieve()
+                if not ok:
+                    return
+                last = time
+                yield cv2.resize(cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY), shape[::-1])
+    finally:
+        cap.release()
+
+
+def _background_fit(previous, image, points, mask, scale, intermediate=None):
+    import cv2
+    import numpy as np
+    from itertools import chain
+
+    src = dst = points
+    for view in chain(intermediate or (), (image,)):
+        new, status, error = cv2.calcOpticalFlowPyrLK(previous, view, dst, None)
+        valid = status.ravel() == 1
+        if intermediate is not None:
+            valid &= error.ravel() <= 10
+        if valid.sum() < 10:
+            return None
+        src, dst = src[valid], new[valid]
+        previous = view
+    x, y = np.rint(dst[:, 0]).astype(int).T
+    valid = (x >= 0) & (x < image.shape[1]) & (y >= 0) & (y < image.shape[0])
+    valid[valid] = mask[y[valid], x[valid]] != 0
+    # Try all usable points first, then reject large patch differences after occlusion.
+    subsets = [valid]
+    if intermediate is None:
+        subsets.append(valid & (error.ravel()[status.ravel() == 1] <= 10))
+    for keep in subsets:
+        if keep.sum() < 10:
+            continue
+        matrix, inliers = cv2.estimateAffinePartial2D(src[keep], dst[keep], ransacReprojThreshold=2.5)
+        if (matrix is not None and inliers.sum() >= max(10, .55 * keep.sum())
+                and np.ptp(src[keep][inliers.ravel() == 1, 0, 0]) >= image.shape[1] * .2):
+            return (*matrix[0, :2], matrix[0, 2] / scale)
+
+
+def background_offsets(frames, frame_path, start, end, source_video=None):
     """Estimate camera motion between keyframes using features outside detections."""
     import cv2
     import numpy as np
@@ -46,17 +102,16 @@ def background_offsets(frames, frame_path, start, end):
                 x, y, r, b = (round(v * scale) for v in obj["bbox"])
                 cv2.rectangle(mask, (x-3, y-3), (r+3, b+3), 0, -1)
         if previous is not None and previous.shape == image.shape and points is not None:
-            new, status, _ = cv2.calcOpticalFlowPyrLK(previous, image, points, None)
-            x, y = np.rint(new[:, 0]).astype(int).T
-            valid = ((status.ravel() == 1) & (x >= 0) & (x < image.shape[1])
-                     & (y >= 0) & (y < image.shape[0]))
-            valid[valid] = mask[y[valid], x[valid]] != 0
-            src, dst = points[valid], new[valid]
-            if len(src) >= 10:
-                matrix, inliers = cv2.estimateAffinePartial2D(src, dst, ransacReprojThreshold=2.5)
-                if (matrix is not None and inliers.sum() >= max(10, .55 * len(src))
-                        and np.ptp(src[inliers.ravel() == 1, 0, 0]) >= image.shape[1] * .2):
-                    offsets[index] = (*matrix[0, :2], matrix[0, 2] / scale)
+            fit = _background_fit(previous, image, points, mask, scale)
+            last = frames[index - 1]["time"]
+            if fit is None and source_video and .2 < frame["time"] - last <= 2:
+                views = _intermediate_frames(source_video, last, frame["time"], image.shape)
+                try:
+                    fit = _background_fit(previous, image, points, mask, scale, views)
+                finally:
+                    views.close()
+            if fit is not None:
+                offsets[index] = fit
         previous = image
         points = cv2.goodFeaturesToTrack(image, 300, .01, 8, mask=mask)
     return offsets
@@ -159,7 +214,7 @@ def compile_request(model, question, record, selected_track):
     return plan
 
 
-def conversational_hits(record, question, model, frame_path, selected_track, interval):
+def conversational_hits(record, question, model, frame_path, selected_track, interval, source_video=None):
     plan = compile_request(model, question, record, selected_track)
     if interval:
         plan["start"], plan["end"] = interval
@@ -167,7 +222,7 @@ def conversational_hits(record, question, model, frame_path, selected_track, int
     if plan["motion"]:
         frames = record["frames"]
         if not re.search(r"(?:相对|在)画面|(?:往|向|朝)画面", question) and any(f.get("original") for f in frames):
-            offsets = background_offsets(frames, frame_path, plan["start"], plan["end"])
+            offsets = background_offsets(frames, frame_path, plan["start"], plan["end"], source_video)
         moving = moving_tracks(frames, plan["motion"], plan["start"], plan["end"], offsets)
     hits = []
     locked = None

@@ -60,6 +60,30 @@ class EvidenceTests(unittest.TestCase):
                 ctrl.close()
 
 class ConversationalSearchTests(unittest.TestCase):
+    def test_fast_pan_recovers_translation_from_source(self):
+        import cv2
+        import numpy as np
+        from src.video_language import background_offsets
+        texture = np.random.default_rng(621).integers(0, 256, (240, 500), dtype=np.uint8)
+        texture = cv2.GaussianBlur(texture, (7, 7), 1.5)
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            source = folder / "pan.avi"
+            writer = cv2.VideoWriter(str(source), cv2.VideoWriter_fourcc(*"MJPG"), 10, (320, 240))
+            try:
+                for i in range(11):
+                    view = texture[:, i*10:i*10+320]
+                    writer.write(cv2.cvtColor(view, cv2.COLOR_GRAY2BGR))
+                    if i in (0, 10):
+                        Image.fromarray(view).save(folder / f"{i}.png")
+            finally:
+                writer.release()
+            frames = [dict(time=0), dict(time=1)]
+            def path(i):
+                return folder / f"{10*i}.png"
+            fit = background_offsets(frames, path, 0, 1, source)
+            self.assertAlmostEqual(fit[1][2], -100, delta=1)
+
     def test_camera_pan_and_unobservable_background(self):
         import numpy as np
         from src.video_language import background_offsets, moving_tracks

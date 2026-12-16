@@ -68,8 +68,11 @@ def search_video(record, question, *, video=None, selected_track=None):
                 raise ValueError("视频已切换，请重新查询。")
             return video.frame_path(index, original=True)
 
+        source = None
+        if record.get("source_sha256"):
+            source = next((video.directory / record["id"]).glob("source.*"), None)
         hits, sampled, explanation, end, continuous = conversational_hits(
-            record, question, model, original, selected_track, (start, end) if interval else None)
+            record, question, model, original, selected_track, (start, end) if interval else None, source)
         return format_hits(record, hits, sampled, explanation, end, continuous)
     hits = []
     sampled = 0
