@@ -60,6 +60,29 @@ class EvidenceTests(unittest.TestCase):
                 ctrl.close()
 
 class ConversationalSearchTests(unittest.TestCase):
+    def test_camera_pan_and_unobservable_background(self):
+        import numpy as np
+        from src.video_language import background_offsets, moving_tracks
+        texture = np.random.default_rng(7).integers(0, 256, (180, 340), dtype=np.uint8)
+        frames = []
+        with tempfile.TemporaryDirectory() as directory:
+            def path(i):
+                return Path(directory) / f"{i}.png"
+            for i in range(3):
+                x = 20 - i*8
+                Image.fromarray(texture[:, x:x+320]).save(path(i))
+                frames.append(dict(time=i, persons=[
+                    dict(track_id="still", bbox=[50+8*i, 10, 80+8*i, 60]),
+                    dict(track_id="walking", bbox=[200+2*i, 90, 230+2*i, 150])]))
+            offsets = background_offsets(frames, path, 0, None)
+            self.assertEqual(set(offsets), {1, 2})
+            self.assertFalse(moving_tracks(frames, "右", 0, None, offsets))
+            self.assertEqual(moving_tracks(frames, "左", 0, None, offsets),
+                             {(i, "walking") for i in range(3)})
+            Image.new("L", (320, 180)).save(path(1))
+            offsets = background_offsets(frames, path, 0, None)
+            self.assertFalse(moving_tracks(frames, "右", 0, None, offsets))
+
     def test_motion_is_directional_and_never_bridges_gaps(self):
         from src.video_language import moving_tracks
         frames = [dict(time=i, persons=[

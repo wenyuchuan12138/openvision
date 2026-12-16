@@ -25,7 +25,44 @@ follow 仅当要求找到对象后跟随同一轨迹时为 true，持续筛选�
 MOTION = re.compile(r"(?:从[左右](?:边|侧)?(?:往|向|到)|往|朝着?|向)(?:画面)?([左右])(?:边|侧)?(?:移动|行驶|走动|走|开|驶|挪)(?:过去|去|着)?")
 
 
-def moving_tracks(frames, direction, start, end):
+def background_offsets(frames, frame_path, start, end):
+    """Estimate camera motion between keyframes using features outside detections."""
+    import cv2
+    import numpy as np
+
+    offsets = {}
+    previous = points = None
+    for index, frame in enumerate(frames):
+        if frame["time"] < start or (end is not None and frame["time"] > end):
+            continue
+        with Image.open(frame_path(index)) as source:
+            width = source.width
+            source.thumbnail((720, 540))
+            image = np.asarray(source.convert("L"))
+        scale = image.shape[1] / width
+        mask = np.full_like(image, 255)
+        for obj in frame.get("objects", frame.get("persons", [])):
+            if obj.get("bbox"):
+                x, y, r, b = (round(v * scale) for v in obj["bbox"])
+                cv2.rectangle(mask, (x-3, y-3), (r+3, b+3), 0, -1)
+        if previous is not None and previous.shape == image.shape and points is not None:
+            new, status, _ = cv2.calcOpticalFlowPyrLK(previous, image, points, None)
+            x, y = np.rint(new[:, 0]).astype(int).T
+            valid = ((status.ravel() == 1) & (x >= 0) & (x < image.shape[1])
+                     & (y >= 0) & (y < image.shape[0]))
+            valid[valid] = mask[y[valid], x[valid]] != 0
+            src, dst = points[valid], new[valid]
+            if len(src) >= 10:
+                matrix, inliers = cv2.estimateAffinePartial2D(src, dst, ransacReprojThreshold=2.5)
+                if (matrix is not None and inliers.sum() >= max(10, .55 * len(src))
+                        and np.ptp(src[inliers.ravel() == 1, 0, 0]) >= image.shape[1] * .2):
+                    offsets[index] = (*matrix[0, :2], matrix[0, 2] / scale)
+        previous = image
+        points = cv2.goodFeaturesToTrack(image, 300, .01, 8, mask=mask)
+    return offsets
+
+
+def moving_tracks(frames, direction, start, end, offsets=None):
     """Require two consecutive displacements, never bridge missing observations."""
     matches = set()
     previous = {}
@@ -39,15 +76,16 @@ def moving_tracks(frames, direction, start, end):
             if obj.get("pending_confirmation") or not obj.get("bbox"):
                 continue
             track = str(obj["track_id"])
-            x, _, right, _ = obj["bbox"]
+            x, top, right, bottom = obj["bbox"]
             center = (x + right) / 2
             last = previous.get(track)
             step = 0
-            if last and 0 < time - last[0] <= 2:
-                step = sign * (center - last[1])
-                if min(step, last[2]) >= 1 and step + last[2] >= max(4, .12 * (right - x)):
+            if last and 0 < time - last[0] <= 2 and (offsets is None or index in offsets):
+                a, b, dx = offsets[index] if offsets is not None else (1, 0, 0)
+                step = sign * (center - (a * last[1] + b * last[2] + dx))
+                if min(step, last[3]) >= 1 and step + last[3] >= max(4, .12 * (right - x)):
                     matches.update((i, track) for i in range(index - 2, index + 1))
-            current[track] = time, center, step
+            current[track] = time, center, (top + bottom) / 2, step
         previous = current
     return matches
 
@@ -125,7 +163,12 @@ def conversational_hits(record, question, model, frame_path, selected_track, int
     plan = compile_request(model, question, record, selected_track)
     if interval:
         plan["start"], plan["end"] = interval
-    moving = moving_tracks(record["frames"], plan["motion"], plan["start"], plan["end"]) if plan["motion"] else None
+    moving = offsets = None
+    if plan["motion"]:
+        frames = record["frames"]
+        if not re.search(r"(?:相对|在)画面|(?:往|向|朝)画面", question) and any(f.get("original") for f in frames):
+            offsets = background_offsets(frames, frame_path, plan["start"], plan["end"])
+        moving = moving_tracks(frames, plan["motion"], plan["start"], plan["end"], offsets)
     hits = []
     locked = None
     sampled = 0
@@ -183,7 +226,15 @@ def conversational_hits(record, question, model, frame_path, selected_track, int
         hits.extend((index, time, str(obj["track_id"]), obj["label"]) for obj in candidates)
     explanation = "按首次匹配锁定同一轨迹" if plan["follow"] else "逐帧筛选"
     if moving is not None:
-        explanation += f" · 连续三帧在画面中向{plan['motion']}移动（镜头移动也会影响判断）"
+        reference = "相对背景" if offsets is not None else "相对画面"
+        explanation += f" · 连续三帧{reference}向{plan['motion']}移动"
+        if offsets is not None:
+            skipped = [f"{frames[i-1]['time']:.1f}–{f['time']:.1f}" for i, f in enumerate(frames)
+                       if i and i not in offsets and frames[i-1]["time"] >= plan["start"]
+                       and (plan["end"] is None or f["time"] <= plan["end"])]
+            explanation += f"（有效背景估计 {len(offsets)}/{max(0, sampled-1)} 段）"
+            if skipped:
+                explanation += " 背景不足，无法判断：" + "、".join(skipped[:5]) + " 秒" + ("等" if len(skipped) > 5 else "")
     if plan["side"]:
         explanation += f" · 框中心在画面{plan['side']}半区"
     if plan["visual"]:
