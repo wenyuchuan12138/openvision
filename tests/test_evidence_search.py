@@ -60,6 +60,34 @@ class EvidenceTests(unittest.TestCase):
                 ctrl.close()
 
 class ConversationalSearchTests(unittest.TestCase):
+    def test_motion_is_directional_and_never_bridges_gaps(self):
+        from src.video_language import moving_tracks
+        frames = [dict(time=i, persons=[
+            dict(track_id='1:1', bbox=[x, 0, x+20, 20]),
+            dict(track_id='1:2', bbox=[60-x, 0, 80-x, 20])])
+            for i, x in enumerate([2, 8, 14, 14, 15, 14])]
+        self.assertEqual(moving_tracks(frames, '右', 0, None), {(i,'1:1') for i in range(3)})
+        self.assertEqual(moving_tracks(frames, '左', 0, None), {(i,'1:2') for i in range(3)})
+        self.assertFalse(moving_tracks(frames, '右', 1, None))
+        frames[1]['persons'][0]['pending_confirmation'] = True
+        frames[1]['persons'][1]['track_id'] = '2:2'
+        for direction in '左右':
+            self.assertFalse(moving_tracks(frames, direction, 0, None))
+
+    def test_motion_filter_preserves_clothing_and_follow(self):
+        from unittest.mock import patch
+        for i, frame in enumerate(self.video.record['frames']):
+            frame['persons'][0]['bbox'] = [3*i, 0, 10+3*i, 10]
+        self.plan.update(start=0, end=None, checks={}, follow=False)
+        with patch('src.model_providers.get_vlm', return_value=self.model):
+            summary, hits = search_video(self.video.record, "盯住正在往右走的蓝衣服工人", video=self.video)
+            self.assertIn("向右移动", summary)
+            self.assertEqual(len(hits), 4)
+            self.model.verify.assert_called_once()
+            self.assertEqual(self.model.generate.call_args.args[1]["question"], "盯住蓝衣服工人")
+            with self.assertRaisesRegex(ValueError, "方向"):
+                search_video(self.video.record, "先往右走再往左走的人", video=self.video)
+
     def setUp(self):
         from unittest.mock import Mock
         self.model = Mock()

@@ -22,6 +22,36 @@ follow 仅当要求找到对象后跟随同一轨迹时为 true，持续筛选�
 不得省略任何限制，不可表达的行为、跨镜头身份、歧义、或逻辑、多个目标返回 {"unsupported":true}。"""
 
 
+MOTION = re.compile(r"(?:从[左右](?:边|侧)?(?:往|向|到)|往|朝着?|向)(?:画面)?([左右])(?:边|侧)?(?:移动|行驶|走动|走|开|驶|挪)(?:过去|去|着)?")
+
+
+def moving_tracks(frames, direction, start, end):
+    """Require two consecutive displacements, never bridge missing observations."""
+    matches = set()
+    previous = {}
+    sign = 1 if direction == "右" else -1
+    for index, frame in enumerate(frames):
+        time = frame["time"]
+        if time < start or (end is not None and time > end):
+            continue
+        current = {}
+        for obj in frame.get("objects", frame.get("persons", [])):
+            if obj.get("pending_confirmation") or not obj.get("bbox"):
+                continue
+            track = str(obj["track_id"])
+            x, _, right, _ = obj["bbox"]
+            center = (x + right) / 2
+            last = previous.get(track)
+            step = 0
+            if last and 0 < time - last[0] <= 2:
+                step = sign * (center - last[1])
+                if min(step, last[2]) >= 1 and step + last[2] >= max(4, .12 * (right - x)):
+                    matches.update((i, track) for i in range(index - 2, index + 1))
+            current[track] = time, center, step
+        previous = current
+    return matches
+
+
 def compile_request(model, question, record, selected_track):
     # Bind IDs outside the model so they cannot be interpreted as clock times.
     identifier = r"(\d+)\s*[:：]\s*(\d+)"
@@ -31,6 +61,11 @@ def compile_request(model, question, record, selected_track):
     if explicit:
         selected_track = ":".join(explicit[0])
         question = re.sub(identifier, "选中的目标", question)
+    motion = MOTION.findall(question)
+    if motion:
+        if len(motion) != 1 or re.search(r"不(?:是|要)?(?:往|向|朝)|没(?:有)?(?:往|向|朝)|排除|先.+再|除外", question):
+            raise QueryError("请一次指定一个明确的移动方向。")
+        question = re.sub(r"(?:正在|正)?"+ MOTION.pattern + r"的?", "", question)
     labels = sorted({ALIASES.get(label, label) for f in record["frames"]
                      for obj in f.get("objects", f.get("persons", []))
                      for label in [obj.get("label", "person").lower()]})
@@ -80,6 +115,7 @@ def compile_request(model, question, record, selected_track):
             plan["visual"] = None if re.fullmatch(r"(?:[那这][个位])?(?:人|人物|人员|目标)?", rest) else rest
     if plan["visual"] is not None:
         plan["visual"] = validate_plan({"attributes": [plan["visual"]]})
+    plan["motion"] = motion[0] if motion else None
     return plan
 
 
@@ -87,6 +123,7 @@ def conversational_hits(record, question, model, frame_path, selected_track, int
     plan = compile_request(model, question, record, selected_track)
     if interval:
         plan["start"], plan["end"] = interval
+    moving = moving_tracks(record["frames"], plan["motion"], plan["start"], plan["end"]) if plan["motion"] else None
     hits = []
     locked = None
     sampled = 0
@@ -108,6 +145,8 @@ def conversational_hits(record, question, model, frame_path, selected_track, int
             if locked:
                 if track == locked:
                     hits.append((index, time, track, label + " · 同轨迹"))
+                continue
+            if moving is not None and (index, track) not in moving:
                 continue
             checks = obj.get("decision", {}).get("checks", {})
             if any(checks.get(k) != v for k, v in plan["checks"].items()):
@@ -141,6 +180,8 @@ def conversational_hits(record, question, model, frame_path, selected_track, int
             locked = str(candidates[0]["track_id"])
         hits.extend((index, time, str(obj["track_id"]), obj["label"]) for obj in candidates)
     explanation = "按首次匹配锁定同一轨迹" if plan["follow"] else "逐帧筛选"
+    if moving is not None:
+        explanation += f" · 连续三帧在画面中向{plan['motion']}移动（镜头移动也会影响判断）"
     if plan["side"]:
         explanation += f" · 框中心在画面{plan['side']}半区"
     if plan["visual"]:

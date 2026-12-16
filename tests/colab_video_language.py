@@ -8,7 +8,22 @@ from PIL import Image, ImageOps
 from src.video_search import search_video
 
 
+def check_motion():
+    frames = [dict(time=i, persons=[
+        dict(track_id="1:1", bbox=[x, 0, x+20, 40]),
+        dict(track_id="1:2", bbox=[90-x, 0, 110-x, 40])])
+        for i, x in enumerate([10, 25, 40, 25, 10])]
+    record = dict(id="motion", frames=frames)
+    video = SimpleNamespace(record=record, active=False)
+    for question, track in [("帮我跟住往右走的那个师傅", "1:1"), ("盯住向左移动的工人", "1:2")]:
+        summary, hits = search_video(record, question, video=video)
+        print(question, summary, hits, flush=True)
+        if [key for _, key in hits] != [f"motion|{i}|{track}" for i in range(5)]:
+            raise AssertionError(question)
+
+
 def main():
+    check_motion()
     source = Path("data/evaluation_general/zidane.jpg")
     # Fixed boxes isolate language and visual verification from detector errors.
     frames = []
