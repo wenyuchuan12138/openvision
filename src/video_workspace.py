@@ -162,6 +162,7 @@ class VideoWorkspace:
         evidence = None
         preview_writer = None
         preview_end = None
+        timeline = None
         waiting_frames = []
         waiting_spool = None
         calls = 0
@@ -195,6 +196,16 @@ class VideoWorkspace:
                                                max_side=1920 if small_objects else 960)
             waiting_bytes = 0
 
+            timeline = (jobdir / 'tracks.jsonl').open('w', encoding='utf8')
+
+            def emit_frame(frame, items, timestamp):
+                preview_writer.write_annotated(frame, items, sv_annotator, timestamp)
+                height, width = frame.shape[:2]
+                boxes = {str(item['track_id']): [round(float(v) / scale, 6)
+                         for v, scale in zip(item['bbox'], (width, height, width, height))]
+                         for item in items}
+                timeline.write(json.dumps([timestamp, boxes], separators=(',', ':')) + '\n')
+
             anchors = {}
 
             def flush_waiting(confirmed=(), bridges=()):
@@ -217,7 +228,7 @@ class VideoWorkspace:
                         if not any(label_key(item['label']) == label_key(after['label'])
                                    and calculate_iou(box, item['bbox']) >= .3 for item in visible):
                             visible.append({**after, 'bbox': box})
-                    preview_writer.write_annotated(frame, visible, sv_annotator, timestamp)
+                    emit_frame(frame, visible, timestamp)
                 if waiting_spool is not None:
                     waiting_spool.seek(0)
                     waiting_spool.truncate()
@@ -238,7 +249,7 @@ class VideoWorkspace:
                         return
                     flush_waiting()
                 visible = [item for item in items if not item.get('pending_confirmation')]
-                preview_writer.write_annotated(frame, visible, sv_annotator, timestamp)
+                emit_frame(frame, visible, timestamp)
 
             latest_sv_items = []
             previous_gray = None
@@ -433,7 +444,7 @@ class VideoWorkspace:
                         for tr in tracked
                     ]
                 if preview_writer is not None:
-                    preview_writer.write_annotated(work_bgr, latest_sv_items, sv_annotator, timestamp)
+                    emit_frame(work_bgr, latest_sv_items, timestamp)
                 with self.guard:
                     r['processed_seconds'] = timestamp
                     r['progress'] = progress
@@ -462,6 +473,8 @@ class VideoWorkspace:
                         r.update(status='failed', error=f'标注视频保存失败：{error}')
                 finally:
                     preview_writer.output_path.unlink(missing_ok=True)
+            if timeline is not None:
+                timeline.close()
             if waiting_spool is not None:
                 waiting_spool.close()
             cap.release()

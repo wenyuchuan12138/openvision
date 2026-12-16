@@ -167,6 +167,24 @@ class StudioTests(unittest.TestCase):
                 result = search(studio, '找出猫', 'result')
                 self.assertTrue(result[1]['visible'])
                 self.assertEqual(result[4]['playback_position'], record['frames'][int(result[3])]['time'])
+                from src.video_search import render_track
+                clip = render_track(studio.video, result[1]['value'])
+                with av.open(clip) as focused:
+                    self.assertEqual(sum(1 for _ in focused.decode(video=0)), 20)
+                import json
+                timeline = studio.video.directory / record['id'] / 'tracks.jsonl'
+                rows = [json.loads(line) for line in timeline.read_text().splitlines()]
+                self.assertEqual(len(rows), 20)
+                for i, row in enumerate(rows):
+                    row[1] = {studio.selected_track: [.1, .3, .7, .8]} if i < 5 else (
+                        {} if i < 10 else {'2:1': [.1, .3, .7, .8]})
+                timeline.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+                clip = render_track(studio.video, result[1]['value'])
+                with av.open(clip) as focused:
+                    frames = [f.to_ndarray(format='rgb24') for f in focused.decode(video=0)]
+                self.assertGreater(frames[2].max(), 150)
+                self.assertLess(frames[7].max(), 100)
+                self.assertLess(frames[15].max(), 100)
                 target = studio.selected_track
                 self.assertTrue(target)
                 self.assertTrue(search(studio, '追踪 ' + target, 'result')[1]['visible'])

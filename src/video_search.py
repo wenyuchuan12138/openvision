@@ -81,3 +81,60 @@ def format_hits(record, hits, sampled, explanation=""):
     choices = [(f"{time:.2f} 秒 · {label} · 轨迹 {track}", f"{record['id']}|{index}|{track}")
                for index, time, track, label in hits]
     return summary, choices
+
+
+def render_track(video, hit):
+    """Render one recorded ID from the selected observation, preserving gaps and PTS."""
+    import json
+    from uuid import uuid4
+    import cv2
+    from src.supervision_video import H264PreviewWriter
+
+    record = video.record
+    if not hit or not record or video.active or not hit.startswith(record['id'] + '|'):
+        raise ValueError('请先查询并选择当前视频中的目标。')
+    _, index, track = hit.split('|', 2)
+    frame = record['frames'][int(index)]
+    if not any(str(obj['track_id']) == track for obj in frame.get('objects', frame.get('persons', []))):
+        raise ValueError('所选轨迹已失效，请重新查询。')
+    folder = video.directory / record['id']
+    source = next(folder.glob('source.*'), None)
+    timeline = folder / 'tracks.jsonl'
+    if not source or not timeline.exists():
+        raise ValueError('历史项目缺少逐帧轨迹，请重新上传原视频识别。')
+    capture = cv2.VideoCapture(str(source))
+    output = folder / (uuid4().hex + '.mp4')
+    writer = H264PreviewWriter(output, fps=capture.get(cv2.CAP_PROP_FPS) or 25,
+                               max_side=1920 if record['settings']['small_objects'] else 960)
+    start = frame['time']
+    found = False
+    try:
+        try:
+            with timeline.open(encoding='utf8') as stream:
+                for line in stream:
+                    timestamp, boxes = json.loads(line)
+                    if not capture.grab():
+                        raise ValueError('原视频读取中断，请重新上传。')
+                    if timestamp < start:
+                        continue
+                    ok, pixels = capture.retrieve()
+                    if not ok:
+                        raise ValueError('原视频解码失败。')
+                    if track in boxes:
+                        found = True
+                        height, width = pixels.shape[:2]
+                        x, y, right, bottom = [round(v * scale) for v, scale in
+                                              zip(boxes[track], (width, height, width, height))]
+                        cv2.rectangle(pixels, (x, y), (right, bottom), (35, 235, 175), 3)
+                        cv2.putText(pixels, '#' + track, (x, max(22, y-5)),
+                                    cv2.FONT_HERSHEY_SIMPLEX, .7, (35, 235, 175), 2)
+                    writer.write_bgr(pixels, timestamp - start)
+        finally:
+            capture.release()
+            writer.close()
+        if not found or video.record is not record:
+            raise ValueError('当前视频中没有可播放的对应轨迹。')
+        return str(output)
+    except Exception:
+        output.unlink(missing_ok=True)
+        raise

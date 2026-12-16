@@ -7,7 +7,7 @@ from src.site_profiles import DEFAULT_PROFILE
 from src.image_workbench_web import CHECKS, STYLES
 from src.video_workspace import TEXT
 from src.video_reports import EVENT_HEADERS
-from src.video_search import search_video
+from src.video_search import render_track, search_video
 from src.review_samples import load_sample, collect_sample, export_samples
 
 STUDIO_CSS = Path(__file__).with_name("workspace.css").read_text(encoding="utf-8")
@@ -67,6 +67,8 @@ def build_studio():
                                 find = gr.Button('查询并定位', variant='primary', min_width=110)
                             answer = gr.Markdown('识别完成后，输入目标或轨迹编号，按回车定位。')
                             hits = gr.Dropdown([], label='匹配时点 · 选择后跳转', interactive=True, visible=False)
+                            focus = gr.Button('从所选时点追踪该编号至片尾', visible=False)
+                            focused = gr.Video(label='单目标回放', interactive=False, visible=False)
                             rerun = gr.Button('用新目标重新识别原视频', visible=False)
                         playback = gr.Video(label='标注视频', visible=False, interactive=False, buttons=[])
                         video_download = gr.DownloadButton('下载标注视频（MP4）', visible=False)
@@ -177,7 +179,7 @@ def build_studio():
         playback_state = gr.State(('image', None))
 
         video_outputs = [playback, video_download, frame_panel, video_settings, video_events,
-                         seek_video, image_follow, save_all, search_panel, search, answer, hits, rerun, playback_state]
+                         seek_video, image_follow, save_all, search_panel, search, answer, hits, rerun, focus, focused, playback_state]
 
         def playback_update(ctrl, previous_state):
             is_video = ctrl.kind == 'video'
@@ -192,7 +194,8 @@ def build_studio():
                     gr.update(visible=is_video), gr.update(visible=is_video and not ctrl.active, open=False),
                     gr.update(visible=bool(path)), gr.update(visible=not is_video), gr.update(visible=not is_video),
                     gr.update(visible=is_video), '', '识别完成后，输入目标或轨迹编号，按回车定位。',
-                    gr.update(choices=[], value=None, visible=False), gr.update(visible=False), state)
+                    gr.update(choices=[], value=None, visible=False), gr.update(visible=False),
+                    gr.update(visible=False), gr.update(value=None, visible=False), state)
 
         timer.tick(playback_update, [c, playback_state], video_outputs, queue=False)
         timer.tick(poll,[c,stamp,view],[progress,selected,stamp,files,run]+display_outputs,queue=False)
@@ -277,6 +280,18 @@ def build_studio():
                      js="""() => ['按回车查询当前视频。',
                          {__type__: 'update', choices: [], value: null, visible: false},
                          {__type__: 'update', visible: false}]""")
+
+        def focus_track(ctrl, hit):
+            try:
+                return gr.update(value=render_track(ctrl.video, hit), visible=True)
+            except ValueError as error:
+                raise gr.Error(str(error)) from None
+
+        def refresh_focus(ctrl, hit):
+            return gr.update(visible=bool(hit and ctrl.paths)), gr.update(value=None, visible=False)
+
+        hits.change(refresh_focus, [c, hits], [focus, focused], queue=False)
+        focus.click(focus_track, [c, hits], focused)
 
         def repeat_video(ctrl, text, *args):
             if ctrl.kind != 'video' or not ctrl.paths or not text.strip():
