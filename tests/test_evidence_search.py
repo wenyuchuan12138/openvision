@@ -78,6 +78,33 @@ class EvidenceTests(unittest.TestCase):
                 ctrl.close()
 
 class ConversationalSearchTests(unittest.TestCase):
+    def test_equipment_transition_is_not_static_absence(self):
+        from unittest.mock import patch
+        frames = self.video.record["frames"]
+        self.plan.update(start=0, end=None, checks={}, visual=None, follow=False,
+                         change=dict(item="helmet", after="not_satisfied"))
+        question = "帮我找一下中途摘掉安全帽的工人"
+        def query():
+            with patch("src.model_providers.get_vlm", return_value=self.model):
+                return search_video(self.video.record, question, video=self.video)
+        for i, frame in enumerate(frames):
+            frame["persons"][0]["decision"]["checks"]["helmet"] = "satisfied" if i < 2 else "not_satisfied"
+        summary, hits = query()
+        self.assertIn("安全帽从有到无", summary)
+        self.assertEqual(len(hits), 2)
+        self.assertTrue(hits[0][1].startswith("v|2|1:1"))
+        self.assertIn("change", self.model.generate.call_args.args[0])
+        person = frames[1]["persons"][0]
+        person["track_id"] = "1:2"
+        self.assertFalse(query()[1])
+        person["track_id"] = "1:1"
+        for state in ("unknown", "not_satisfied"):
+            person["decision"]["checks"]["helmet"] = state
+            self.assertFalse(query()[1])
+        self.plan["change"]["after"] = "satisfied"
+        with self.assertRaisesRegex(ValueError, "方向"):
+            query()
+
     def test_screen_turn_between_sparse_observations(self):
         import json
         from src.video_language import screen_turns

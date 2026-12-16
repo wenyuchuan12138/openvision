@@ -236,6 +236,40 @@ def screen_turns(frames, timeline, width, direction, start, end):
     return matches
 
 
+CHANGE_PROMPT = """
+本次额外输出 "change":{"item":"helmet","after":"not_satisfied"} 表示同一工人的穿戴变化。
+item 为 helmet、vest 或 workwear。摘下或脱掉后为 not_satisfied，戴上或穿上后为 satisfied。
+先戴着后来没戴也表示摘下。变化本身不重复写入 visual 或 checks，其他限制照常保留。
+仅描述静态穿戴时 change 为 null。否定变化、多个变化、无法判断时返回 unsupported。
+"""
+
+
+def changed_tracks(frames, change, start, end):
+    """Require two observations on each side of the same track's state change."""
+    item, after = change["item"], change["after"]
+    before = "satisfied" if after == "not_satisfied" else "not_satisfied"
+    previous, hits = {}, set()
+    for i, frame in enumerate(frames):
+        now = frame["time"]
+        if now < start or (end is not None and now > end):
+            continue
+        current = {}
+        for person in frame.get("persons", []):
+            track = str(person["track_id"])
+            state = person.get("decision", {}).get("checks", {}).get(item)
+            if state not in (before, after) or person.get("pending_confirmation"):
+                continue
+            last, history = previous.get(track, (now, ()))
+            if not 0 < now - last <= 2:
+                history = ()
+            history = (*history[-3:], state)
+            if history == (before, before, after, after):
+                hits.update(((i-1, track), (i, track)))
+            current[track] = now, history
+        previous = current
+    return hits
+
+
 def compile_request(model, question, record, selected_track):
     original_question = question
     # Bind IDs outside the model so they cannot be interpreted as clock times.
@@ -267,11 +301,17 @@ def compile_request(model, question, record, selected_track):
     payload = {"question": question, "labels": labels[:100], "scene": record.get("scene", "construction")}
     if re.search(r"最后|末尾|结尾|倒数|后半", question):
         payload["last_second"] = record["frames"][-1]["time"]
+    equipment = re.search(r"安全帽|帽子|背心|马甲|工作服", question)
+    action = re.search(r"摘|脱|取下|拿掉|戴上|穿上|后来|之后|变成|一开始|原先|中途", question)
+    infer_change = bool(equipment and action)
+    prompt = PROMPT + (MOTION_PROMPT if infer_motion else "") + (CHANGE_PROMPT if infer_change else "")
     with MODEL_LOCK:
-        plan = model.generate(PROMPT + (MOTION_PROMPT if infer_motion else ""), payload)
+        plan = model.generate(prompt, payload)
     fields = {"target", "track", "start", "end", "checks", "visual", "follow"}
     if infer_motion:
         fields.add("motion")
+    if infer_change:
+        fields.add("change")
     if not isinstance(plan, dict) or set(plan) != fields:
         raise QueryError("无法完整理解条件，请明确一个目标、时段或轨迹号。")
     if infer_motion:
@@ -299,6 +339,28 @@ def compile_request(model, question, record, selected_track):
         raise QueryError("无法解析穿戴条件。")
     if checks and (target not in (None, "person") or record.get("scene") == "general"):
         raise QueryError("请在工地检查中识别人员穿戴。")
+    if infer_change:
+        change = plan["change"]
+        removing = re.search(r"摘|脱|取下|拿掉", question)
+        putting = re.search(r"戴上|穿上", question)
+        if change is None and (removing or putting or re.search(r"先.*后来|变成", question)):
+            raise QueryError("未能确认穿戴变化，请明确变化前后的状态。")
+        if change is not None:
+            if (not isinstance(change, dict) or set(change) != {"item", "after"}
+                    or change["item"] not in ("helmet", "vest", "workwear")
+                    or change["after"] not in ("satisfied", "not_satisfied")
+                    or target not in (None, "person") or record.get("scene") == "general"):
+                raise QueryError("请在工地检查中指定一项穿戴变化。")
+            item, after = change["item"], change["after"]
+            if not re.search({"helmet": "安全帽|帽子", "vest": "背心|马甲", "workwear": "工作服"}[item], question):
+                raise QueryError("穿戴变化项目与原句不一致，请明确要检查的装备。")
+            if ((removing and after != "not_satisfied") or (putting and after != "satisfied")
+                    or re.search(r"没(?:有)?(?:摘|脱|戴上|穿上)|未(?:摘|脱)|不要|排除", question)
+                    or checks.get(item, after) != after):
+                raise QueryError("穿戴变化方向存在歧义，请分开查询。")
+            if not any(item in p.get("decision", {}).get("checks", {})
+                       for f in record["frames"] for p in f.get("persons", [])):
+                raise QueryError("关键帧缺少该项穿戴检查。")
     if type(plan["follow"]) is not bool or not (target or plan["track"] or checks):
         raise QueryError("请明确要查找的目标或轨迹号。")
     for key in ("start", "end"):
@@ -336,6 +398,8 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
     multiple = all_instances(question)
     if multiple and plan["track"] is not None:
         raise QueryError("请明确是跟踪所有匹配目标，还是指定一条轨迹。")
+    change = plan.get("change")
+    changed = changed_tracks(record["frames"], change, plan["start"], plan["end"]) if change else None
     moving = offsets = None
     if plan["motion"]:
         frames = record["frames"]
@@ -372,6 +436,8 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
                 continue
             if moving is not None and (index, track) not in moving:
                 continue
+            if changed is not None and (index, track) not in changed:
+                continue
             checks = obj.get("decision", {}).get("checks", {})
             if any(checks.get(k) != v for k, v in plan["checks"].items()):
                 continue
@@ -406,6 +472,10 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
     explanation = "按首次匹配锁定同一轨迹" if plan["follow"] else "逐帧筛选"
     if plan["follow"] and multiple:
         explanation = "每个目标首次匹配后持续跟踪，后续条件变化仍保留原编号"
+    if change:
+        name = {"helmet": "安全帽", "vest": "反光背心", "workwear": "工作服"}[change["item"]]
+        transition = "有到无" if change["after"] == "not_satisfied" else "无到有"
+        explanation += f" · {name}从{transition}，同一轨迹前后各连续两帧，定位变化后帧；仅为状态变化线索，动作需复核"
     if moving is not None:
         reference = "相对背景" if offsets is not None else "相对画面"
         directions = "再".join(f"向{d}移动" for d in plan["motion"])

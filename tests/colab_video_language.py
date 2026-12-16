@@ -45,6 +45,22 @@ def check_motion(failed=None):
 def main():
     failed = []
     check_motion(failed)
+    frames = []
+    for i in range(5):
+        people = []
+        for n, state in enumerate(("satisfied" if i < 2 else "not_satisfied",
+                                    "not_satisfied" if i < 2 else "satisfied",
+                                    "not_satisfied",
+                                    "satisfied" if i < 2 else "unknown"), 1):
+            people.append(dict(track_id=f"1:{n}", decision={"checks": {"helmet": state}}))
+        frames.append(dict(time=i, persons=people))
+    video = SimpleNamespace(record=dict(id="ppe", frames=frames), active=False)
+    for question, expected in [
+        ("帮我找一下中途摘掉安全帽的工人", ["ppe|2|1:1|4.0", "ppe|3|1:1|4.0"]),
+        ("跟住后来戴上安全帽的那个师傅", [f"ppe|{i}|1:2" for i in range(2, 5)]),
+    ]:
+        if not check_case(video, question, expected):
+            failed.append(question)
     source = Path("data/evaluation_general/zidane.jpg")
     # Fixed boxes isolate language and visual verification from detector errors.
     frames = []
