@@ -11,6 +11,24 @@ from src.video_search import search_video
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_group_follow_adds_late_targets_and_preserves_confirmed_ids(self):
+        def person(number, state):
+            return dict(track_id=f"1:{number}", decision=dict(checks={"helmet": state}))
+        frames = [dict(time=i, persons=[person(n, state) for n, state in enumerate(states, 1)])
+                  for i, states in enumerate([
+                      ["not_satisfied", "not_satisfied", "unknown"],
+                      ["satisfied", "unknown", "not_satisfied"],
+                      ["satisfied", "satisfied", "satisfied"]])]
+        record = dict(id="v", frames=frames)
+        summary, hits = search_video(record, "跟住所有没戴安全帽的工人")
+        self.assertIn("后续条件变化", summary)
+        self.assertEqual([key for _, key in hits], [f"v|{i}|1:{n}" for i in range(3)
+                                                   for n in range(1, 3 if i == 0 else 4)])
+        _, filtered = search_video(record, "只看没戴安全帽的人")
+        self.assertEqual([key for _, key in filtered], ["v|0|1:1|1.0", "v|0|1:2|1.0", "v|1|1:3|2.0"])
+        with self.assertRaisesRegex(ValueError, "唯一"):
+            search_video(record, "盯住没戴安全帽的工人")
+
     def test_query(self):
         car = dict(label="car", track_id="1:3")
         frames = [dict(time=t, objects=[car]) for t in (1, 10, 30, 31)]
@@ -210,6 +228,21 @@ class ConversationalSearchTests(unittest.TestCase):
         self.assertEqual(len(self.search("逐帧筛选")[1]), 1)
         self.model.verify.return_value = {1: {'status': 'unknown'}}
         self.assertFalse(self.search()[1])
+
+    def test_follow_all_visual_matches_rechecks_only_unconfirmed_people(self):
+        from unittest.mock import patch
+        for frame in self.video.record["frames"]:
+            first = frame["persons"][0]
+            frame["persons"].extend([dict(first, track_id="1:2"), dict(first, track_id="1:3")])
+        self.plan.update(checks={}, follow=False)
+        self.model.verify.side_effect = [
+            {1: {"status":"match"}, 2: {"status":"match"}, 3: {"status":"unknown"}},
+            {1: {"status":"match"}}]
+        with patch("src.model_providers.get_vlm", return_value=self.model):
+            _, hits = search_video(self.video.record, "帮我跟住所有穿蓝衣服的工人", video=self.video)
+        self.assertEqual([key for _, key in hits], [
+            "v|1|1:1|2.0", "v|1|1:2|2.0", "v|2|1:1|2.0", "v|2|1:2|2.0", "v|2|1:3|2.0"])
+        self.assertEqual([obj["track_id"] for obj in self.model.verify.call_args.args[1]], ["1:3"])
 
     def test_reject_ambiguity_and_invalid_plans(self):
         frame = self.video.record['frames'][1]

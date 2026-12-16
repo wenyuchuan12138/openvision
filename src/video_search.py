@@ -40,7 +40,7 @@ def search_video(record, question, *, video=None, selected_track=None):
         if start > end:
             raise ValueError("开始时间应早于结束时间。")
         text = text[:interval.start()] + text[interval.end():]
-    text = re.sub(r"^(?:请|帮我|继续|跟着|盯住|追踪|跟踪|搜索|寻找|找出|查找|统计|视频中|视频里|一共|出现了|有|多少|几|所有(?!物体)|辆|个|名|只|的)+", "", text.strip())
+    text = re.sub(r"^(?:请|帮我|继续|跟着|跟住|跟拍|只看|只显示|盯住|追踪|跟踪|搜索|寻找|找出|查找|统计|视频中|视频里|一共|出现了|有|多少|几|所有(?!物体)|全部|辆|个|名|只|的)+", "", text.strip())
     text = re.sub(r"(?:什么时候出现|在哪里|有多少人|有多少个|有几辆|有多少辆|有几个|数量)$", "", text.strip()).strip()
     missing = re.fullmatch(r"(?:没有|未|没)(?:佩戴|穿戴|穿|戴)(安全帽|反光背心|背心|工作服)(?:的)?(?:人员|人|工人)?", text)
     track = re.fullmatch(r"(?:轨迹|编号)?\s*[t#]?\s*(\d+)\s*[:：]\s*(\d+)", text)
@@ -50,6 +50,12 @@ def search_video(record, question, *, video=None, selected_track=None):
         check = {"安全帽": "helmet", "背心": "vest", "反光背心": "vest", "工作服": "workwear"}[missing[1]]
         if not any(check in p.get("decision", {}).get("checks", {}) for f in frames for p in f.get("persons", [])):
             raise ValueError("关键帧缺少该项穿戴检查，请在工地模式启用对应检查。")
+        from src.video_language import follow_intent, match_plan
+        if follow_intent(question):
+            plan = dict(target="person", track=None, start=start, end=end, checks={check: "not_satisfied"},
+                        follow=True, side=None, visual=None, motion=None)
+            hits, sampled, explanation, *_ = match_plan(record, question, plan)
+            return format_hits(record, hits, sampled, explanation, end=end)
     target = ALIASES.get(text, text)
     labels = {obj["label"].lower() for frame in frames for obj in frame.get("objects", [])}
     if not track_id and not check and text not in ALIASES and target not in labels and target not in ALIASES.values() and text != "所有物体":
@@ -168,7 +174,8 @@ def render_track(video, hit):
             with timeline.open(encoding='utf8') as stream:
                 for line in stream:
                     timestamp, boxes = json.loads(line)
-                    if timestamp >= end and timestamp > start:
+                    # A target can first match exactly at the inclusive query endpoint.
+                    if timestamp > end or (timestamp == end and timestamp not in schedule):
                         break
                     if not capture.grab():
                         raise ValueError('原视频读取中断，请重新上传。')
@@ -180,7 +187,8 @@ def render_track(video, hit):
                     while changes and changes[-1][0] <= timestamp:
                         _, additions = changes.pop()
                         active.update(additions)
-                    active = {key: rule for key, rule in active.items() if timestamp < rule[0] or timestamp == start}
+                    active = {key: rule for key, rule in active.items()
+                              if timestamp < rule[0] or key in schedule.get(timestamp, {})}
                     for track, (_, side) in active.items():
                         if track not in boxes:
                             continue
@@ -197,7 +205,7 @@ def render_track(video, hit):
         finally:
             capture.release()
             duration = None
-            if end > start and writer.duration_seconds > end - start:
+            if end not in schedule and end > start and writer.duration_seconds > end - start:
                 duration = end - start
             writer.close(end_time=duration)
         if not found or video.record is not record:

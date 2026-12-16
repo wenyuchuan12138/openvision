@@ -196,6 +196,10 @@ class StudioTests(unittest.TestCase):
                 self.assertEqual(len(pixels), 20)
                 for i, expected in [(2,(True,False)), (8,(False,True)), (14,(False,False)), (18,(True,True))]:
                     self.assertEqual(tuple(part.max()>150 for part in np.hsplit(pixels[i][36:70],2)), expected)
+                with av.open(render_track(video, (keys[0], f"{two['id']}|1|1:2|0.6"))) as endpoint:
+                    final = list(endpoint.decode(video=0))[-1].to_ndarray(format='rgb24')
+                    self.assertLess(final[36:70,:48].max(), 100)
+                    self.assertGreater(final[36:70,48:].max(), 150)
                 timeline.write_text(''.join(json.dumps([t, {'1:1': [.05,.3,.3,.9] if t < 1.8 else [.7,.3,.95,.9]}])
                                             + '\n' for t, _ in rows))
                 for suffix, expected in [('|inf|左', False), ('', True)]:

@@ -20,7 +20,19 @@ visual 为需要在原图逐框核对的所有外观、位置、关系等条件�
 例如“帮我盯住左边穿蓝衣服的师傅” target=person，visual=左边穿蓝衣服，follow=true。
 “十秒到二十秒谁没戴帽子”在工地模式 checks={"helmet":"not_satisfied"}，follow=false。
 follow 仅当要求找到对象后跟随同一轨迹时为 true，持续筛选条件时为 false。
-不得省略任何限制，不可表达的行为、跨镜头身份、歧义、或逻辑、多个目标返回 {"unsupported":true}。"""
+“所有”或“每个”表示同类的多个实例，不限制编号。多类别、歧义、或逻辑、跨镜头身份、不可表达的行为返回 {"unsupported":true}。不得省略限制。"""
+
+
+def follow_intent(question, default=False):
+    if re.search(r"每一?帧|逐帧|只在.*时|只看|只显示|只框", question):
+        return False
+    if re.search(r"盯住|跟拍|跟住|跟着|追踪|跟踪", question) and not re.search(r"别|不要|不用|停止", question):
+        return True
+    return default
+
+
+def all_instances(question):
+    return bool(re.search(r"所有|全部|每一?[个位名辆只]|都(?:跟|追|盯)|全都", question))
 
 
 MOTION = re.compile(r"(?:从[左右](?:边|侧)?(?:往|向|到)|往|朝着?|向)(?:画面)?([左右])(?:边|侧)?(?:移动|行驶|走动|走|开|驶|挪)(?:过去|去|着)?")
@@ -273,10 +285,7 @@ def compile_request(model, question, record, selected_track):
             raise QueryError("无法确认视频时间范围。")
     if plan["end"] is not None and plan["end"] < plan["start"]:
         raise QueryError("结束时间早于开始时间。")
-    if re.search(r"每一?帧|逐帧|只在.*时", question):
-        plan["follow"] = False
-    elif re.search(r"盯住|跟拍|跟住|跟着|追踪|跟踪", question) and not re.search(r"别|不要|不用|停止", question):
-        plan["follow"] = True
+    plan["follow"] = follow_intent(question, plan["follow"])
     # Only bind absolute screen positions. "车左边" is a relation, not a half-screen.
     side = re.search(r"(?:^|画面|屏幕|盯住|跟拍|跟住|跟着|追踪|跟踪|找出|只看)([左右])(?:边|侧|半边)", question)
     plan["side"] = None
@@ -295,6 +304,13 @@ def conversational_hits(record, question, model, frame_path, selected_track, int
     plan = compile_request(model, question, record, selected_track)
     if interval:
         plan["start"], plan["end"] = interval
+    return match_plan(record, question, plan, model, frame_path, source_video)
+
+
+def match_plan(record, question, plan, model=None, frame_path=None, source_video=None):
+    multiple = all_instances(question)
+    if multiple and plan["track"] is not None:
+        raise QueryError("请明确是跟踪所有匹配目标，还是指定一条轨迹。")
     moving = offsets = None
     if plan["motion"]:
         frames = record["frames"]
@@ -307,7 +323,7 @@ def conversational_hits(record, question, model, frame_path, selected_track, int
             with Image.open(frame_path(0)) as image:
                 moving.update(screen_turns(frames, timeline, image.width, plan["motion"], plan["start"], plan["end"]))
     hits = []
-    locked = None
+    locked = set()
     sampled = 0
     uncertain = 0
     for index, frame in enumerate(record["frames"]):
@@ -324,9 +340,10 @@ def conversational_hits(record, question, model, frame_path, selected_track, int
             label = obj.get("label", "person").lower()
             if plan["target"] and ALIASES.get(label, label) != plan["target"]:
                 continue
-            if locked:
-                if track == locked:
-                    hits.append((index, time, track, label + " · 同轨迹"))
+            if track in locked:
+                hits.append((index, time, track, label + " · 同轨迹"))
+                continue
+            if locked and not multiple:
                 continue
             if moving is not None and (index, track) not in moving:
                 continue
@@ -357,11 +374,13 @@ def conversational_hits(record, question, model, frame_path, selected_track, int
                         uncertain += 1
             candidates = confirmed
         if plan["follow"] and candidates:
-            if len(candidates) != 1 or uncertain > previous_unknown:
+            if not multiple and (len(candidates) != 1 or uncertain > previous_unknown):
                 raise QueryError("无法唯一确定跟踪对象，请补充位置、衣着或轨迹号。")
-            locked = str(candidates[0]["track_id"])
+            locked.update(str(obj["track_id"]) for obj in candidates)
         hits.extend((index, time, str(obj["track_id"]), obj["label"]) for obj in candidates)
     explanation = "按首次匹配锁定同一轨迹" if plan["follow"] else "逐帧筛选"
+    if plan["follow"] and multiple:
+        explanation = "每个目标首次匹配后持续跟踪，后续条件变化仍保留原编号"
     if moving is not None:
         reference = "相对背景" if offsets is not None else "相对画面"
         directions = "再".join(f"向{d}移动" for d in plan["motion"])
