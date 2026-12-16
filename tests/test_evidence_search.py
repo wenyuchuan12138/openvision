@@ -15,8 +15,9 @@ class EvidenceTests(unittest.TestCase):
         car = dict(label="car", track_id="1:3")
         frames = [dict(time=t, objects=[car]) for t in (1, 10, 30, 31)]
         summary, choices = search_video(dict(id="v", frames=frames), "第10秒到30秒有几辆汽车？")
-        self.assertEqual([key for _, key in choices], ["v|1|1:3", "v|2|1:3"])
+        self.assertEqual([key for _, key in choices], ["v|1|1:3|30.0", "v|2|1:3|30.0"])
         self.assertIn("1 条轨迹", summary)
+        self.assertEqual(search_video(dict(id="v", frames=frames), "十秒到三十秒的汽车")[1], choices)
         with self.assertRaises(ValueError):
             search_video(dict(id="v", frames=frames), "蓝色汽车")
 
@@ -78,7 +79,7 @@ class ConversationalSearchTests(unittest.TestCase):
 
     def test_lock_and_filter_differ(self):
         _, choices = self.search()
-        self.assertEqual([key for _, key in choices], ['v|1|1:1', 'v|2|1:1'])
+        self.assertEqual([key for _, key in choices], ['v|1|1:1|2.0', 'v|2|1:1|2.0'])
         self.model.verify.assert_called_once()
         self.plan['follow'] = False
         self.assertEqual(len(self.search()[1]), 1)

@@ -171,6 +171,10 @@ class StudioTests(unittest.TestCase):
                 clip = render_track(studio.video, result[1]['value'])
                 with av.open(clip) as focused:
                     self.assertEqual(sum(1 for _ in focused.decode(video=0)), 20)
+                bounded = search(studio, '0到0.45秒的猫', 'result')
+                with av.open(render_track(studio.video, bounded[1]['value'])) as limited:
+                    self.assertAlmostEqual(limited.duration / av.time_base, .45, places=2)
+                    self.assertEqual(len(list(limited.decode(video=0))), 5)
                 import json
                 timeline = studio.video.directory / record['id'] / 'tracks.jsonl'
                 rows = [json.loads(line) for line in timeline.read_text().splitlines()]

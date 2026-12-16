@@ -67,7 +67,7 @@ def build_studio():
                                 find = gr.Button('查询并定位', variant='primary', min_width=110)
                             answer = gr.Markdown('识别完成后，输入目标或轨迹编号，按回车定位。')
                             hits = gr.Dropdown([], label='匹配时点 · 选择后跳转', interactive=True, visible=False)
-                            focus = gr.Button('从所选时点追踪该编号至片尾', visible=False)
+                            focus = gr.Button('从所选时点回放该轨迹', visible=False)
                             focused = gr.Video(label='单目标回放', interactive=False, visible=False)
                             rerun = gr.Button('用新目标重新识别原视频', visible=False)
                         playback = gr.Video(label='标注视频', visible=False, interactive=False, buttons=[])
@@ -242,7 +242,7 @@ def build_studio():
             record = ctrl.video.record
             if not value or not record or ctrl.active or not value.startswith(record['id'] + '|'):
                 raise gr.Error('请等待当前视频完成后重新查询。')
-            _, index, target = value.split('|', 2)
+            _, index, target = value.split('|')[:3]
             frame = record['frames'][int(index)]
             ctrl.select(index)
             ctrl.selected_track = target

@@ -5,15 +5,32 @@ from src.query_plan import ALIASES
 from src.video_reports import KINDS
 
 
+def seconds_value(value):
+    if value[0].isdigit():
+        return float(value)
+    digits = "零一二三四五六七八九"
+    value = value.replace("两", "二")
+    if "十" in value:
+        tens, units = value.split("十")
+        return 10 * digits.index(tens or "一") + digits.index(units or "零")
+    return digits.index(value)
+
+
+NUMBER = r"(?:\d+(?:\.\d+)?|[一二两三四五六七八九]?十[一二三四五六七八九]?|[零一二两三四五六七八九])"
+INTERVAL = re.compile(rf"第?({NUMBER})\s*秒?\s*(?:到|至|-)\s*第?({NUMBER})\s*秒")
+
+
 def search_video(record, question, *, video=None, selected_track=None):
     frames = (record or {}).get("frames", [])
     if not frames:
         raise ValueError("当前视频还没有可检索的关键帧。")
     text = re.sub(r"[，。？?！!]", "", question.strip().lower())
     start, end = 0, float("inf")
-    interval = re.search(r"第?(\d+(?:\.\d+)?)\s*秒?\s*(?:到|至|-)\s*第?(\d+(?:\.\d+)?)\s*秒", text)
+    interval = INTERVAL.search(text)
+    if interval and interval.start() and text[interval.start()-1] in "百千万分":
+        interval = None
     if interval:
-        start, end = map(float, interval.groups())
+        start, end = map(seconds_value, interval.groups())
         if start > end:
             raise ValueError("开始时间应早于结束时间。")
         text = text[:interval.start()] + text[interval.end():]
@@ -45,9 +62,9 @@ def search_video(record, question, *, video=None, selected_track=None):
                 raise ValueError("视频已切换，请重新查询。")
             return video.frame_path(index, original=True)
 
-        hits, sampled, explanation = conversational_hits(
+        hits, sampled, explanation, end = conversational_hits(
             record, question, model, original, selected_track, (start, end) if interval else None)
-        return format_hits(record, hits, sampled, explanation)
+        return format_hits(record, hits, sampled, explanation, end)
     hits = []
     sampled = 0
     for index, frame in enumerate(frames):
@@ -66,10 +83,10 @@ def search_video(record, question, *, video=None, selected_track=None):
             elif text != "所有物体" and ALIASES.get(label, label) != target:
                 continue
             hits.append((index, frame["time"], str(obj["track_id"]), label))
-    return format_hits(record, hits, sampled)
+    return format_hits(record, hits, sampled, end=end)
 
 
-def format_hits(record, hits, sampled, explanation=""):
+def format_hits(record, hits, sampled, explanation="", end=None):
     if not sampled:
         raise ValueError("所选时间范围没有保存的关键帧。")
     count = len({hit[2] for hit in hits})
@@ -78,7 +95,11 @@ def format_hits(record, hits, sampled, explanation=""):
         summary += f" 首次匹配 {hits[0][1]:.2f} 秒，最后匹配 {hits[-1][1]:.2f} 秒。"
     if explanation:
         summary += " " + explanation
-    choices = [(f"{time:.2f} 秒 · {label} · 轨迹 {track}", f"{record['id']}|{index}|{track}")
+    suffix = ""
+    if end is not None and end != float("inf"):
+        suffix = f"|{float(end)}"
+        summary += f" 回放截止 {end:g} 秒。"
+    choices = [(f"{time:.2f} 秒 · {label} · 轨迹 {track}", f"{record['id']}|{index}|{track}{suffix}")
                for index, time, track, label in hits]
     return summary, choices
 
@@ -93,7 +114,8 @@ def render_track(video, hit):
     record = video.record
     if not hit or not record or video.active or not hit.startswith(record['id'] + '|'):
         raise ValueError('请先查询并选择当前视频中的目标。')
-    _, index, track = hit.split('|', 2)
+    _, index, track, *limits = hit.split('|')
+    end = float(limits[0]) if limits else None
     frame = record['frames'][int(index)]
     if not any(str(obj['track_id']) == track for obj in frame.get('objects', frame.get('persons', []))):
         raise ValueError('所选轨迹已失效，请重新查询。')
@@ -113,6 +135,8 @@ def render_track(video, hit):
             with timeline.open(encoding='utf8') as stream:
                 for line in stream:
                     timestamp, boxes = json.loads(line)
+                    if end is not None and timestamp >= end and timestamp > start:
+                        break
                     if not capture.grab():
                         raise ValueError('原视频读取中断，请重新上传。')
                     if timestamp < start:
@@ -131,7 +155,10 @@ def render_track(video, hit):
                     writer.write_bgr(pixels, timestamp - start)
         finally:
             capture.release()
-            writer.close()
+            duration = None
+            if end is not None and end > start and writer.duration_seconds > end - start:
+                duration = end - start
+            writer.close(end_time=duration)
         if not found or video.record is not record:
             raise ValueError('当前视频中没有可播放的对应轨迹。')
         return str(output)
