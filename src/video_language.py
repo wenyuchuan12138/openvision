@@ -65,7 +65,7 @@ def compile_request(model, question, record, selected_track):
     if motion:
         if len(motion) != 1 or re.search(r"不(?:是|要)?(?:往|向|朝)|没(?:有)?(?:往|向|朝)|排除|先.+再|除外", question):
             raise QueryError("请一次指定一个明确的移动方向。")
-        question = re.sub(r"(?:正在|正)?"+ MOTION.pattern + r"的?", "", question)
+        question = re.sub(r"(?:正在|正)?" + MOTION.pattern + r"的?(?:[那这][个位])?", "", question)
     labels = sorted({ALIASES.get(label, label) for f in record["frames"]
                      for obj in f.get("objects", f.get("persons", []))
                      for label in [obj.get("label", "person").lower()]})
@@ -78,6 +78,8 @@ def compile_request(model, question, record, selected_track):
     if not isinstance(plan, dict) or set(plan) != fields:
         raise QueryError("无法完整理解条件，请明确一个目标、时段或轨迹号。")
     target, track, checks = plan["target"], plan["track"], plan["checks"]
+    if motion and track == "selected" and not re.search(r"选中|刚才|之前|上一个|他|她|它", question):
+        plan["track"] = track = None
     if target is not None and target not in labels:
         raise QueryError("当前视频没有该类别的记录，请用目标名称重新识别原视频。")
     if track == "selected" or (explicit and track is None):

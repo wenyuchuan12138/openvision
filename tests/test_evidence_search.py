@@ -85,6 +85,10 @@ class ConversationalSearchTests(unittest.TestCase):
             self.assertEqual(len(hits), 4)
             self.model.verify.assert_called_once()
             self.assertEqual(self.model.generate.call_args.args[1]["question"], "盯住蓝衣服工人")
+            self.plan.update(track="selected", visual=None)
+            _, hits = search_video(self.video.record, "跟住往右走的那个师傅", video=self.video, selected_track="1:2")
+            self.assertEqual(hits[0][1], "v|0|1:1")
+            self.assertEqual(self.model.generate.call_args.args[1]["question"], "跟住师傅")
             with self.assertRaisesRegex(ValueError, "方向"):
                 search_video(self.video.record, "先往右走再往左走的人", video=self.video)
 
