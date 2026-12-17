@@ -17,7 +17,15 @@ def seconds_value(value):
 
 
 NUMBER = r"(?:\d+(?:\.\d+)?|[一二两三四五六七八九]?十[一二三四五六七八九]?|[零一二两三四五六七八九])"
-INTERVAL = re.compile(rf"第?({NUMBER})\s*秒?\s*(?:到|至|-)\s*第?({NUMBER})\s*秒")
+TIME = rf"第?(?:({NUMBER})\s*分(?:钟)?\s*)?({NUMBER})\s*"
+INTERVAL = re.compile(TIME + r"(?:秒(半)?)?\s*(?:到|至|-)\s*" + TIME + r"秒(半)?")
+
+
+def timestamp(minutes, seconds, half):
+    value = seconds_value(seconds)
+    if (minutes and value >= 60) or (half and "." in seconds):
+        raise ValueError("请明确时间，例如一分三秒到一分五秒半。")
+    return (60 * seconds_value(minutes) if minutes else 0) + value + (0.5 if half else 0)
 
 
 def search_video(record, question, *, video=None, selected_track=None):
@@ -33,13 +41,18 @@ def search_video(record, question, *, video=None, selected_track=None):
         question = text
     start, end = 0, float("inf")
     interval = INTERVAL.search(text)
-    if interval and interval.start() and text[interval.start()-1] in "百千万分":
-        interval = None
+    if interval and interval.start() and text[interval.start()-1] in "百千万分点.：:":
+        raise ValueError("请用完整的分秒范围，例如一分三秒到一分五秒半。")
     if interval:
-        start, end = map(seconds_value, interval.groups())
+        if INTERVAL.search(text, interval.end()):
+            raise ValueError("请每次指定一个连续时间范围。")
+        start, end = timestamp(*interval.groups()[:3]), timestamp(*interval.groups()[3:])
         if start > end:
             raise ValueError("开始时间应早于结束时间。")
-        text = text[:interval.start()] + text[interval.end():]
+        prefix = text[:interval.start()].removesuffix("从")
+        text = (prefix + text[interval.end():]).strip(" ,、")
+        # Bind time once. The language model should only interpret the remaining conditions.
+        question = text
     text = re.sub(r"^(?:请|帮我|继续|跟着|跟住|跟拍|只看|只显示|盯住|追踪|跟踪|搜索|寻找|找出|查找|统计|视频中|视频里|一共|出现了|有|多少|几|所有(?!物体)|全部|辆|个|名|只|的)+", "", text.strip())
     text = re.sub(r"(?:什么时候出现|在哪里|有多少人|有多少个|有几辆|有多少辆|有几个|数量)$", "", text.strip()).strip()
     missing = re.fullmatch(r"(?:没有|未|没)(?:佩戴|穿戴|穿|戴)(安全帽|反光背心|背心|工作服)(?:的)?(?:人员|人|工人)?", text)

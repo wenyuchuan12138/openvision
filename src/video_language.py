@@ -457,6 +457,14 @@ def compile_request(model, question, record, selected_track):
     plan["motion"] = "".join(motion)
     if redundant_visual(plan["visual"], plan):
         plan["visual"] = None
+    # Keep the speaker's exact clothing constraint on simple person requests.
+    clothing = re.fullmatch(
+        r"(?:请|帮我|麻烦|给我|跟住|跟踪|追踪|盯住|只看|找出|那个|那位|那名|的)*"
+        r"((?:没(?:有)?|未)?穿(?:着|了)?[^，。？！,、或和的]{1,14}?"
+        r"(?:上衣|衣服|外套|裤子|裤|衬衫|短袖|长袖|夹克|卫衣|裙子|T恤|t恤|毛衣|大衣))"
+        r"的?(?:那个|那位|那名)?(?:人|工人|师傅|小哥|人员)[。？！]?", question.strip())
+    if clothing and target == "person" and not checks:
+        plan["visual"] = clothing[1]
     if plan["visual"] is not None:
         plan["visual"] = validate_plan({"attributes": [plan["visual"]]})
     return plan

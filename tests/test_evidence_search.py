@@ -39,6 +39,16 @@ class EvidenceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             search_video(dict(id="v", frames=frames), "蓝色汽车")
 
+    def test_spoken_half_seconds_and_minutes_are_not_truncated(self):
+        frames = [dict(time=t, objects=[dict(label="car", track_id="1:3")])
+                  for t in (3, 3.5, 5.5, 6, 63.5, 65.5, 66)]
+        record = dict(id="v", frames=frames)
+        for text, expected in [("从三秒半到五秒半，找出汽车", ["v|1|1:3|5.5", "v|2|1:3|5.5"]),
+                               ("一分三秒半到一分五秒半的汽车", ["v|4|1:3|65.5", "v|5|1:3|65.5"])]:
+            self.assertEqual([key for _, key in search_video(record, text)[1]], expected)
+        with self.assertRaisesRegex(ValueError, "连续时间"):
+            search_video(record, "三到五秒和六到八秒的汽车")
+
     def test_construction(self):
         frames = [dict(time=i, persons=[dict(track_id="1:1", decision=dict(checks={"helmet": value}))])
                   for i, value in enumerate(["unknown", "not_satisfied", "satisfied"])]
@@ -294,6 +304,19 @@ class ConversationalSearchTests(unittest.TestCase):
             summary, hits = search_video(self.video.record, "只跟踪工人往右走的那段", video=self.video)
         self.assertIn("仅显示匹配时段", summary)
         self.assertEqual(len(hits), 3)
+
+    def test_spoken_clothing_survives_omission_or_wrong_model_attribute(self):
+        from unittest.mock import patch
+        for i, frame in enumerate(self.video.record["frames"]):
+            frame["persons"][0]["bbox"] = [15-3*i, 0, 25-3*i, 10]
+        self.plan.update(start=0, end=None, checks={}, follow=False, track=None)
+        with patch("src.model_providers.get_vlm", return_value=self.model):
+            for phrase, generated in [("穿背带裤", None), ("没穿黑色上衣", "穿黑色上衣")]:
+                self.plan["visual"] = generated
+                text = f"第零秒到两秒半，帮我跟住在画面中向左移动的那个{phrase}的师傅"
+                _, hits = search_video(self.video.record, text, video=self.video)
+                self.assertEqual(self.model.verify.call_args.args[2].attributes[0], phrase)
+                self.assertEqual([key for _, key in hits], [f"v|{i}|1:1|2.5" for i in range(3)])
 
     def test_motion_filter_preserves_clothing_and_follow(self):
         from unittest.mock import patch
