@@ -77,9 +77,9 @@ def search_video(record, question, *, video=None, selected_track=None):
         source = None
         if record.get("source_sha256"):
             source = next((video.directory / record["id"]).glob("source.*"), None)
-        hits, sampled, explanation, end, continuous, side = conversational_hits(
+        result = conversational_hits(
             record, question, model, original, selected_track, (start, end) if interval else None, source)
-        return format_hits(record, hits, sampled, explanation, end, continuous, side)
+        return format_hits(record, *result)
     hits = []
     sampled = 0
     for index, frame in enumerate(frames):
@@ -101,7 +101,7 @@ def search_video(record, question, *, video=None, selected_track=None):
     return format_hits(record, hits, sampled, end=end, continuous=bool(check))
 
 
-def format_hits(record, hits, sampled, explanation="", end=None, continuous=False, side=None):
+def format_hits(record, hits, sampled, explanation="", end=None, continuous=False, side=None, stops=None):
     if not sampled:
         raise ValueError("所选时间范围没有保存的关键帧。")
     count = len({hit[2] for hit in hits})
@@ -115,15 +115,22 @@ def format_hits(record, hits, sampled, explanation="", end=None, continuous=Fals
         summary += f" 回放最晚截止 {limit:g} 秒。"
     if continuous and hits:
         summary += " 每段回放到首个不再匹配或无法确认的关键帧前为止。"
+        if stops:
+            summary += " 画面轨迹提前折返或中断时会提前停止标框。"
     # Walk backwards so every hit inherits the end of its own uninterrupted run.
     runs = {}
     choices = []
     frames = record["frames"]
     for index, time, track, label in reversed(hits):
         stop = limit
-        if continuous and index + 1 < len(frames):
+        if continuous:
             following, cutoff = runs.get(track, (None, None))
-            stop = cutoff if following == index + 1 else min(limit, float(frames[index + 1]["time"]))
+            if following == index + 1:
+                stop = cutoff
+            elif index + 1 < len(frames):
+                stop = min(limit, float(frames[index + 1]["time"]))
+            if stops:
+                stop = min(stop, stops.get((index, track), limit))
         runs[track] = index, stop
         suffix = "" if stop == float("inf") else f"|{stop}"
         if continuous and side:

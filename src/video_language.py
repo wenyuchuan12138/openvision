@@ -181,6 +181,45 @@ def moving_tracks(frames, direction, start, end, offsets=None):
     return matches
 
 
+def screen_motion_stops(hits, timeline, direction):
+    """Trim the tail after a final matching keyframe when a reversal is visible."""
+    from collections import defaultdict
+    matched = {(i, track) for i, _, track, _ in hits}
+    tails = defaultdict(list)
+    for i, time, track, _ in hits:
+        if (i+1, track) not in matched:
+            tails[time].append((i, track))
+    if not tails:
+        return {}
+    sign = 1 if direction[-1] == "右" else -1
+    active, stops = {}, {}
+    with timeline.open(encoding="utf8") as stream:
+        for line in stream:
+            time, boxes = json.loads(line)
+            for i, track in tails.pop(time, ()):
+                active[track] = (i, None, None)
+            for track, (i, peak, retreat) in list(active.items()):
+                box = boxes.get(track)
+                if not box:
+                    stops[i, track] = time
+                    del active[track]
+                    continue
+                x = sign * (box[0] + box[2]) / 2
+                peak = x if peak is None else max(peak, x)
+                if peak - x < max(.003, .08 * (box[2] - box[0])):
+                    retreat = None
+                elif retreat is None:
+                    retreat = time
+                else:
+                    stops[i, track] = retreat
+                    del active[track]
+                    continue
+                active[track] = (i, peak, retreat)
+            if not active and not tails:
+                break
+    return stops
+
+
 def screen_turns(frames, timeline, width, direction, start, end):
     """Map observed playback turns back to searchable frames without inventing boxes."""
     from bisect import bisect_left, bisect_right
@@ -537,4 +576,7 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
         explanation += " · " + plan["visual"].attributes[0]
     if uncertain:
         explanation += f" · {uncertain} 个候选无法确认"
-    return hits, sampled, explanation, plan["end"], not plan["follow"], plan["side"]
+    stops = {}
+    if moving is not None and screen_motion and not plan["follow"] and timeline and timeline.is_file():
+        stops = screen_motion_stops(hits, timeline, plan["motion"])
+    return hits, sampled, explanation, plan["end"], not plan["follow"], plan["side"], stops

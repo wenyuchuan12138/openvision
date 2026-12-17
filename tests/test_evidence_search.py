@@ -78,6 +78,29 @@ class EvidenceTests(unittest.TestCase):
                 ctrl.close()
 
 class ConversationalSearchTests(unittest.TestCase):
+    def test_screen_segment_trims_reversal_but_follow_keeps_tracking(self):
+        import json
+        from unittest.mock import patch
+        self.video.directory = Path(self.video.frame_path.return_value).parent
+        folder = self.video.directory / "v"
+        folder.mkdir()
+        (folder / "source.mp4").touch()
+        self.video.record["source_sha256"] = "example"
+        for frame, x in zip(self.video.record["frames"], (80, 60, 40, 80)):
+            frame["persons"][0]["bbox"] = [x, 0, x+10, 10]
+        rows = [[i/10, {"1:1": [x, 0, x+.1, .2]}]
+                for i, x in enumerate([.4, .38, .42, .36, .37, .4], 20)]
+        self.plan.update(start=0, end=None, checks={}, visual=None, follow=False)
+        def query(verb):
+            (folder / "tracks.jsonl").write_text("".join(json.dumps(row)+"\n" for row in rows))
+            with patch("src.model_providers.get_vlm", return_value=self.model):
+                return [key for _, key in search_video(
+                    self.video.record, verb+"在画面中向左移动的工人", video=self.video)[1]]
+        self.assertEqual(query("只看"), [f"v|{i}|1:1|2.4" for i in range(3)])
+        self.assertEqual(query("跟住"), [f"v|{i}|1:1" for i in range(4)])
+        rows[3][1] = {}
+        self.assertEqual(query("只看"), [f"v|{i}|1:1|2.3" for i in range(3)])
+
     def test_model_duplicate_fields_do_not_trigger_visual_checks_or_reuse_selected(self):
         from src.video_language import compile_request
         self.plan.update(checks={}, track="selected", start=0, end=None)
