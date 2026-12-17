@@ -513,13 +513,18 @@ def conversational_hits(record, question, frame_path, selected_track, interval, 
     return match_plan(record, question, plan, model, frame_path, source_video)
 
 
+def continuous_box(a, b, elapsed):
+    if not 0 < elapsed <= 1.25:
+        return False
+    overlap = math.prod(max(0, min(a[k+2], b[k+2]) - max(a[k], b[k])) for k in (0, 1))
+    return overlap > 0 and overlap >= .4 * max((x[2]-x[0]) * (x[3]-x[1]) for x in (a, b))
+
+
 def review_outfit(model, frames, index, obj, image, frame_path, plan):
     """Review a partly hidden garment without transferring a later observation blindly."""
     if index + 1 >= len(frames):
         return "unknown"
     adjacent = frames[index + 1]
-    if not 0 < adjacent["time"] - frames[index]["time"] <= 1.25:
-        return "unknown"
     if plan["end"] is not None and adjacent["time"] > plan["end"]:
         return "unknown"
     peers = [p for p in adjacent.get("objects", adjacent.get("persons", []))
@@ -528,8 +533,7 @@ def review_outfit(model, frames, index, obj, image, frame_path, plan):
     if len(peers) != 1:
         return "unknown"
     a, b = obj["bbox"], peers[0]["bbox"]
-    overlap = math.prod(max(0, min(a[k+2], b[k+2]) - max(a[k], b[k])) for k in (0, 1))
-    if overlap < .4 * max((x[2]-x[0]) * (x[3]-x[1]) for x in (a, b)) or not overlap:
+    if not continuous_box(a, b, adjacent["time"] - frames[index]["time"]):
         return "unknown"
     with Image.open(frame_path(index + 1)) as source:
         if source.size != image.size:
@@ -575,6 +579,10 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
     reviewed = attempts = 0
     outfit = (plan["follow"] and plan["target"] == "person" and plan["visual"]
               and re.fullmatch(OUTFIT, plan["visual"].attributes[0]))
+    stable_outfit = (outfit and not (rank or multiple or change or relation or plan["checks"])
+                     and plan["visual"].attributes[0].startswith("穿"))
+    prior = {}
+    recovery = ""
     for index, frame in enumerate(record["frames"]):
         time = frame["time"]
         if time < plan["start"] or (plan["end"] is not None and time > plan["end"]):
@@ -633,12 +641,40 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
                         unknown.add(str(obj["track_id"]))
             if rank and unknown:
                 raise QueryError("有候选的外观无法确认，无法可靠排序，请补充轨迹号。")
+            if stable_outfit and not locked:
+                # Only a sole positive can accumulate evidence. Never break a positive tie by voting.
+                current = {}
+                if len(confirmed) <= 1:
+                    for item in candidates:
+                        key = str(item["track_id"])
+                        state = "unknown" if key in unknown else "match" if item in confirmed else "no_match"
+                        if state != "no_match" or len(candidates) > 1 and not confirmed:
+                            current[key] = (index, time, item, state)
+                previous, prior = prior, current
             if plan["follow"] and not multiple and not rank and confirmed:
                 matched = {str(obj["track_id"]) for obj in confirmed}
                 visible = {str(obj["track_id"]) for obj in candidates}
                 # A rival leaving the frame does not resolve an ambiguous identity.
                 if unresolved and (not unresolved <= visible or not matched <= unresolved):
                     continue
+                if stable_outfit and len(confirmed) == 1:
+                    key = str(confirmed[0]["track_id"])
+                    old = previous.get(key)
+                    if (old and old[0] == index - 1
+                            and continuous_box(old[2]["bbox"], confirmed[0]["bbox"], time - old[1])):
+                        state = old[3]
+                        if state == "no_match" and not unknown and not unresolved:
+                            # A negative from a crowded scene can mean the garment was hidden.
+                            with Image.open(frame_path(old[0])) as source, MODEL_LOCK:
+                                result = model.verify(source.convert("RGB"), [old[2]], plan["visual"])
+                            state = result.get(old[2]["object_id"], {}).get("status", "no_match")
+                        if state == "match" and (unresolved | unknown) <= previous.keys():
+                            recovery = "连续两帧仅此轨迹符合衣着，其他未确认目标仍需复核"
+                            hits.append((old[0], old[1], key, "person · 衣着匹配"))
+                            unknown.clear()
+                        elif state == "unknown" and not unknown and not unresolved:
+                            recovery = f"{old[1]:.2f} 秒仅按连续轨迹回溯，衣着于 {time:.2f} 秒确认"
+                            hits.append((old[0], old[1], key, "person · 轨迹回溯，衣着待核"))
                 if unknown or len(matched) > 1:
                     unresolved.update(matched | unknown)
                     continue
@@ -662,6 +698,8 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
     if unresolved and not locked:
         raise QueryError("无法唯一确定跟踪对象，请补充位置、衣着或轨迹号。")
     explanation = "按首次唯一确认锁定同一轨迹" if plan["follow"] else "逐帧筛选"
+    if recovery:
+        explanation = recovery
     if rank:
         explanation += f" · 按候选框中心从{rank[0]}数第{rank[1]}个，交叉后保留原编号"
     if plan["follow"] and multiple:

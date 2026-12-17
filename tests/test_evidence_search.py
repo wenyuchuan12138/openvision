@@ -479,6 +479,39 @@ class ConversationalSearchTests(unittest.TestCase):
         self.model.generate.side_effect = [self.plan.copy()]
         self.assertFalse(self.search()[1])
 
+    def test_track_level_outfit_evidence_does_not_transfer_to_rivals(self):
+        from unittest.mock import patch
+        self.plan.update(checks={})
+        first, second = self.video.record["frames"][1:3]
+        for frame in (first, second):
+            frame["persons"].append(dict(track_id="1:2", bbox=[15, 1, 25, 10]))
+
+        def query(*pairs, phrase="穿蓝色衣服"):
+            self.plan.update(visual=phrase)
+            self.model.verify.side_effect = [
+                {i: {"status": status} for i, status in enumerate(pair, 1)} for pair in pairs]
+            with patch("src.model_providers.get_vlm", return_value=self.model):
+                return search_video(self.video.record, f"跟住{phrase}的工人", video=self.video)
+
+        sole = ("match", "unknown")
+        summary, hits = query(sole, sole)
+        self.assertIn("连续两帧", summary)
+        self.assertEqual([k for _, k in hits], ["v|1|1:1|2.0", "v|2|1:1|2.0"])
+        for rival in (("match", "match"), ("unknown", "match")):
+            with self.assertRaisesRegex(ValueError, "唯一"):
+                query(sole, rival)
+        clear = ("match", "no_match")
+        _, hits = query(("unknown", "no_match"), clear)
+        self.assertIn("轨迹回溯", hits[0][0])
+        self.assertEqual(len(hits), 2)
+        rejected = ("no_match", "no_match")
+        self.assertEqual(len(query(rejected, clear, ("no_match",))[1]), 1)
+        self.assertEqual(len(query(rejected, clear, ("unknown",))[1]), 2)
+        self.assertEqual(len(query(("unknown", "no_match"), clear, phrase="没穿蓝色衣服")[1]), 1)
+        second["persons"][0]["bbox"] = [20, 20, 30, 30]
+        with self.assertRaisesRegex(ValueError, "唯一"):
+            query(sole, sole)
+
     def test_wait_for_visual_disambiguation_without_switching(self):
         first, second = self.video.record["frames"][1:3]
         person = first["persons"][0]
