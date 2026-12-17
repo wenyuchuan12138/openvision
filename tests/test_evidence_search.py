@@ -11,6 +11,19 @@ from src.video_search import search_video
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_equipment_question_stays_on_selected_worker(self):
+        def worker(n, state):
+            return dict(track_id=f"1:{n}", decision=dict(checks={"helmet": state}))
+        frames = [dict(time=i, persons=[worker(1, "not_satisfied"), worker(2, state)])
+                  for i, state in enumerate(["unknown", "not_satisfied", "satisfied"])]
+        record = dict(id="v", frames=frames)
+        for question in ("他什么时候没戴安全帽？", "刚才那位师傅哪几秒没戴安全帽",
+                         "编号1:2没戴安全帽", "一秒到两秒，她没戴安全帽"):
+            _, hits = search_video(record, question, selected_track="1:2")
+            self.assertEqual([key for _, key in hits], ["v|1|1:2|2.0"])
+        with self.assertRaisesRegex(ValueError, "选择具体轨迹"):
+            search_video(record, "他什么时候没戴安全帽")
+
     def test_simple_follow_and_pronoun_keep_selected_identity(self):
         first = dict(track_id="1:1", label="person")
         later = dict(track_id="1:2", label="person")
