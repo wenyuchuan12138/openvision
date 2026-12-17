@@ -509,12 +509,12 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
     locked = set()
     sampled = 0
     uncertain = 0
+    unresolved = set()
     for index, frame in enumerate(record["frames"]):
         time = frame["time"]
         if time < plan["start"] or (plan["end"] is not None and time > plan["end"]):
             continue
         sampled += 1
-        previous_unknown = uncertain
         candidates = []
         for obj in frame.get("objects", frame.get("persons", [])):
             track = str(obj["track_id"])
@@ -549,6 +549,7 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
             with Image.open(frame_path(index)) as source:
                 image = source.convert("RGB")
             confirmed = []
+            unknown = set()
             for offset in range(0, len(candidates), 4):
                 batch = candidates[offset:offset+4]
                 with MODEL_LOCK:
@@ -557,15 +558,27 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
                     status = evidence.get(obj["object_id"], {}).get("status", "unknown")
                     if status == "match":
                         confirmed.append(obj)
-                    elif status == "unknown":
+                    elif status != "no_match":
                         uncertain += 1
+                        unknown.add(str(obj["track_id"]))
+            if plan["follow"] and not multiple and confirmed:
+                matched = {str(obj["track_id"]) for obj in confirmed}
+                visible = {str(obj["track_id"]) for obj in candidates}
+                # A rival leaving the frame does not resolve an ambiguous identity.
+                if unresolved and (not unresolved <= visible or not matched <= unresolved):
+                    continue
+                if unknown or len(matched) > 1:
+                    unresolved.update(matched | unknown)
+                    continue
             candidates = confirmed
         if plan["follow"] and candidates:
-            if not multiple and (len(candidates) != 1 or uncertain > previous_unknown):
+            if not multiple and len(candidates) != 1:
                 raise QueryError("无法唯一确定跟踪对象，请补充位置、衣着或轨迹号。")
             locked.update(str(obj["track_id"]) for obj in candidates)
         hits.extend((index, time, str(obj["track_id"]), obj["label"]) for obj in candidates)
-    explanation = "按首次匹配锁定同一轨迹" if plan["follow"] else "逐帧筛选"
+    if unresolved and not locked:
+        raise QueryError("无法唯一确定跟踪对象，请补充位置、衣着或轨迹号。")
+    explanation = "按首次唯一确认锁定同一轨迹" if plan["follow"] else "逐帧筛选"
     if plan["follow"] and multiple:
         explanation = "每个目标首次匹配后持续跟踪，后续条件变化仍保留原编号"
     if change:

@@ -398,6 +398,21 @@ class ConversationalSearchTests(unittest.TestCase):
             "v|1|1:1|2.0", "v|1|1:2|2.0", "v|2|1:1|2.0", "v|2|1:2|2.0", "v|2|1:3|2.0"])
         self.assertEqual([obj["track_id"] for obj in self.model.verify.call_args.args[1]], ["1:3"])
 
+    def test_wait_for_visual_disambiguation_without_switching(self):
+        first, second = self.video.record["frames"][1:3]
+        person = first["persons"][0]
+        first["persons"].append(dict(person, track_id="1:2"))
+        second["persons"] = list(first["persons"])
+        for status in ("unknown", "match"):
+            self.model.verify.side_effect = [
+                {1: {"status": status}, 2: {"status": "match"}},
+                {1: {"status": "no_match"}, 2: {"status": "match"}}]
+            self.assertEqual([key for _, key in self.search()[1]], ["v|2|1:2|2.0"])
+        second["persons"] = [person]
+        self.model.verify.side_effect = None
+        with self.assertRaisesRegex(ValueError, "唯一"):
+            self.search()
+
     def test_reject_ambiguity_and_invalid_plans(self):
         frame = self.video.record['frames'][1]
         frame['persons'].append(dict(frame['persons'][0], track_id='1:2'))
