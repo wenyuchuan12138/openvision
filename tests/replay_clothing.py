@@ -13,7 +13,7 @@ import cv2
 from src.video_search import render_track, search_video
 
 
-def main(source, folder):
+def main(source, folder, *, rank_only=False):
     raw = (folder / "record.json").read_bytes()
     if hashlib.sha256(raw).hexdigest() != "9f3cafc527d3cca2d0ec3b60517472335acac2495a696d0760f748439ea5ad38":
         raise ValueError("需要冻结的 T4 关键帧记录")
@@ -47,8 +47,14 @@ def main(source, folder):
         print(output.resolve(), flush=True)
         failures = []
         try:
-            for name, clothing, track in [("overalls", "背带裤", "1:2"), ("black", "黑色上衣", "1:1")]:
-                question = f"第3秒到第5.5秒，帮我跟住在画面中向左移动的那个穿{clothing}的师傅"
+            cases = [
+                ("rightmost", "三秒到五秒半，帮我跟住最右边工人", "1:2"),
+                ("second_right", "三秒到五秒半，帮我跟住从右往左数第二个工人", "1:1"),
+            ] if rank_only else [
+                ("overalls", "第3秒到第5.5秒，帮我跟住在画面中向左移动的那个穿背带裤的师傅", "1:2"),
+                ("black", "第3秒到第5.5秒，帮我跟住在画面中向左移动的那个穿黑色上衣的师傅", "1:1"),
+            ]
+            for name, question, track in cases:
                 expected = [f"replay|{i}|{track}|5.5" for i in (3, 4, 5)]
                 report = dict(question=question, expected=expected, matches=[], decoded=0)
                 try:
@@ -71,4 +77,4 @@ def main(source, folder):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), Path(sys.argv[2]))
+    main(Path(sys.argv[1]), Path(sys.argv[2]), rank_only="--rank-only" in sys.argv[3:])

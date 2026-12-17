@@ -88,6 +88,25 @@ class EvidenceTests(unittest.TestCase):
                 ctrl.close()
 
 class ConversationalSearchTests(unittest.TestCase):
+    def test_rank_selects_once_instead_of_switching_at_crossing(self):
+        from unittest.mock import patch
+        for frame, x in zip(self.video.record["frames"], (1, 6, 13, 20)):
+            frame["persons"] = [dict(track_id=f"1:{i}", bbox=[p, 0, p+4, 10])
+                                for i, p in enumerate((x, 12, 23-x), 1)]
+        def query(text):
+            return [key for _, key in search_video(self.video.record, text, video=self.video)[1]]
+        with patch("src.model_providers.get_vlm", return_value=None) as provider:
+            for text, number in [("帮我跟住画面最左边那个工人", 1), ("盯住从右往左数第二位师傅", 2),
+                                 ("跟着最右侧的人", 3)]:
+                self.assertEqual(query(text), [f"v|{i}|1:{number}" for i in range(4)])
+            self.assertFalse(query("跟住从左数第4个人"))
+            with self.assertRaisesRegex(ValueError, "从左往右"):
+                query("跟住从左往左数第二个人")
+            self.video.record["frames"][2]["persons"][1]["bbox"] = [13, 0, 17, 10]
+            with self.assertRaisesRegex(ValueError, "重合"):
+                query("两到三秒跟住最右边的工人")
+            provider.assert_not_called()
+
     def test_without_vlm_only_exact_screen_motion_is_accepted(self):
         from unittest.mock import patch
         for frame, x in zip(self.video.record["frames"], (80, 60, 40, 80)):

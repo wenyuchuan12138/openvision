@@ -472,25 +472,42 @@ def compile_request(model, question, record, selected_track):
     return plan
 
 
+# Ranking selects an identity once. A half-screen predicate would instead select a region.
+RANKED_FOLLOW = re.compile(
+    r"(?:请|帮我|麻烦|给我)*(?:跟住|跟踪|追踪|跟着|盯住|跟拍)(?:画面[中里]?)?"
+    r"(?:最([左右])(?:边|侧)?|从([左右])(?:边|侧)?(?:往右|向右|往左|向左)?数?第([一二两三四五六七八九十]|[1-9]\d?))"
+    r"的?那?[个位名辆只]?的?(.+?)[。？！]?"
+)
+
+
 def conversational_hits(record, question, frame_path, selected_track, interval, source_video=None):
     from src.model_providers import get_vlm
     # Complete screen-motion requests need only the existing timeline.
     match = re.fullmatch(r"(?:请|帮我)?(?:找出|只看|跟住|盯住|跟踪|追踪|只显示)?(?:所有|全部)?"
                          r"(?:在画面[中里]|相对画面)" + MOTION.pattern + r"的(.+?)[。？！]?", question.strip())
-    target = ALIASES.get(match[2], match[2]) if match else None
+    rank = RANKED_FOLLOW.fullmatch(question.strip())
+    if rank and re.search(r"从([左右])(?:边|侧)?[往向]\1", question):
+        raise QueryError("请指定从左往右数，或从右往左数。")
+    noun = rank[4] if rank else match[2] if match else None
+    target = ALIASES.get(noun, noun)
     if target in ("工人", "师傅", "人员", "行人"):
         target = "person"
     model = None
-    if match and any(obj.get("label", "person").lower() == target for frame in record["frames"]
+    if (match or rank) and any(obj.get("label", "person").lower() == target for frame in record["frames"]
                      for obj in frame.get("objects", frame.get("persons", []))):
         plan = dict(target=target, track=None, start=0, end=None, checks={}, visual=None,
-                    side=None, follow=follow_intent(question), motion=match[1])
+                    side=None, follow=follow_intent(question), motion=match[1] if match else "")
     else:
         with MODEL_LOCK:
             model = get_vlm()
         if model is None:
             raise QueryError("口语和外观检索需要在 Colab 第 3 步启用视觉模型。")
-        plan = compile_request(model, question, record, selected_track)
+        plan = compile_request(model, "跟住" + noun if rank else question, record, selected_track)
+    if rank:
+        if not plan["follow"] or plan["track"] or all_instances(question):
+            raise QueryError("请按位置指定一个跟踪目标。")
+        number = (rank[3] or "一").replace("两", "二")
+        plan["rank"] = (rank[1] or rank[2], int(number) if number.isdigit() else "零一二三四五六七八九十".index(number))
     if interval:
         plan["start"], plan["end"] = interval
     return match_plan(record, question, plan, model, frame_path, source_video)
@@ -554,6 +571,7 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
     sampled = 0
     uncertain = 0
     unresolved = set()
+    rank = plan.get("rank")
     reviewed = attempts = 0
     outfit = (plan["follow"] and plan["target"] == "person" and plan["visual"]
               and re.fullmatch(OUTFIT, plan["visual"].attributes[0]))
@@ -613,7 +631,9 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
                     elif status != "no_match":
                         uncertain += 1
                         unknown.add(str(obj["track_id"]))
-            if plan["follow"] and not multiple and confirmed:
+            if rank and unknown:
+                raise QueryError("有候选的外观无法确认，无法可靠排序，请补充轨迹号。")
+            if plan["follow"] and not multiple and not rank and confirmed:
                 matched = {str(obj["track_id"]) for obj in confirmed}
                 visible = {str(obj["track_id"]) for obj in candidates}
                 # A rival leaving the frame does not resolve an ambiguous identity.
@@ -623,6 +643,17 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
                     unresolved.update(matched | unknown)
                     continue
             candidates = confirmed
+        if rank and candidates:
+            direction, position = rank
+            if len(candidates) < position:
+                continue
+            def center(obj):
+                return (obj["bbox"][0] + obj["bbox"][2]) / 2
+            candidates.sort(key=center, reverse=direction == "右")
+            chosen = candidates[position - 1]
+            if any(abs(center(obj) - center(chosen)) < 1 for obj in candidates if obj is not chosen):
+                raise QueryError("候选框中心重合，无法可靠排序，请指定轨迹号。")
+            candidates = [chosen]
         if plan["follow"] and candidates:
             if not multiple and len(candidates) != 1:
                 raise QueryError("无法唯一确定跟踪对象，请补充位置、衣着或轨迹号。")
@@ -631,6 +662,8 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
     if unresolved and not locked:
         raise QueryError("无法唯一确定跟踪对象，请补充位置、衣着或轨迹号。")
     explanation = "按首次唯一确认锁定同一轨迹" if plan["follow"] else "逐帧筛选"
+    if rank:
+        explanation += f" · 按候选框中心从{rank[0]}数第{rank[1]}个，交叉后保留原编号"
     if plan["follow"] and multiple:
         explanation = "每个目标首次匹配后持续跟踪，后续条件变化仍保留原编号"
     if change:
