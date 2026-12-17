@@ -46,6 +46,19 @@ def search_video(record, question, *, video=None, selected_track=None):
         text = (prefix + text[interval.end():]).strip(" ,、")
         # Bind time once. The language model should only interpret the remaining conditions.
         question = text
+    from src.video_language import explicit_ppe, follow_intent, match_plan
+    from src.video_proximity import distance_order
+    distance = distance_order(text, selected_track)
+    if distance:
+        anchor, order, noun = distance
+        checks = explicit_ppe(noun) if record.get("scene") != "general" else None
+        target = "person" if checks or noun in ("人", "师傅", "工人", "人员", "小哥") else ALIASES.get(noun, noun)
+        if target != "person" and not any(obj["label"].lower() == target for frame in frames
+                                          for obj in frame.get("objects", [])):
+            raise ValueError("请指定视频中已识别的类别或完整穿戴条件。")
+        plan = dict(target=target, track=None, start=start, end=end, **(checks or {"checks": {}}),
+                    distance=(anchor, order), follow=follow_intent(question), side=None, visual=None, motion=None)
+        return format_hits(record, *match_plan(record, question, plan))
     reference = re.search(r"刚才(?:选中|选|看到|说)?的?(?:那|这)(?:一)?(?:个|位|辆)(?:人|工人|师傅|车|目标)?|刚才的目标|选中的目标", text)
     if not reference:
         reference = re.fullmatch(r"(?:请|帮我|继续|接着|再)*(?:跟着|跟住|跟拍|盯住|追踪|跟踪)(?:他|她|它|刚才那个|这位|这个人|那个人)", text)
@@ -59,7 +72,6 @@ def search_video(record, question, *, video=None, selected_track=None):
         question = text
     text = re.sub(r"^(?:请|帮我|继续|跟着|跟住|跟拍|只看|只显示|盯住|追踪|跟踪|搜索|寻找|找出|查找|统计|视频中|视频里|一共|出现了|有|多少|几|所有(?!物体)|全部|辆|个|名|只|的)+", "", text.strip())
     text = re.sub(r"(?:什么时候出现|在哪里|有多少人|有多少个|有几辆|有多少辆|有几个|数量)$", "", text.strip()).strip()
-    from src.video_language import explicit_ppe, follow_intent, match_plan
     subject = re.match(r"^(?:轨迹|编号)?(\d+)[:：](\d+)\s*(?:什么时候|哪几秒|在哪几秒)?", text)
     condition = text[subject.end():] if subject else text
     ppe = explicit_ppe(condition) if record.get("scene") != "general" else None

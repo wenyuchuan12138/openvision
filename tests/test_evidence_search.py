@@ -11,6 +11,24 @@ from src.video_search import search_video
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_distance_reference_is_not_the_subject(self):
+        def person(n, x):
+            return dict(track_id=f"1:{n}", bbox=[x, 0, x+10, 10])
+        ref = person(1, 50)
+        record = dict(id="v", frames=[dict(time=i, persons=people) for i, people in enumerate([
+            [ref, person(2, 40), person(3, 60)],
+            [ref, person(2, 40), person(3, 80)],
+            [ref, person(2, 10), person(3, 60)],
+            [person(2, 10), person(3, 60)]])])
+        def pairs(text):
+            return [key.split("|")[1:3] for _, key in search_video(record, text, selected_track="1:1")[1]]
+        self.assertEqual(pairs("只看离他最近的人"), [["1", "1:2"], ["2", "1:3"]])
+        self.assertEqual(pairs("找离轨迹1:1最远的工人"), [["1", "1:3"], ["2", "1:2"]])
+        self.assertEqual(pairs("帮我跟住离他最近的那位师傅"), [[str(i), "1:2"] for i in (1, 2, 3)])
+        self.assertEqual(pairs("两秒到三秒，盯住离她最近的人"), [["2", "1:3"], ["3", "1:3"]])
+        with self.assertRaisesRegex(ValueError, "参照"):
+            search_video(record, "找离他最近的人")
+
     def test_equipment_question_stays_on_selected_worker(self):
         def worker(n, state):
             return dict(track_id=f"1:{n}", decision=dict(checks={"helmet": state}))

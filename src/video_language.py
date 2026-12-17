@@ -763,6 +763,8 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
                     unresolved.update(matched | unknown)
                     continue
             candidates = confirmed
+        if plan.get("distance"):
+            candidates = video_proximity.by_distance(frame, candidates, *plan["distance"])
         if rank and candidates:
             direction, position = rank
             if len(candidates) < position:
@@ -790,6 +792,9 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
     explanation = "按首次唯一确认锁定同一轨迹" if plan["follow"] else "逐帧筛选"
     if recovery:
         explanation = recovery
+    if plan.get("distance"):
+        anchor, order = plan["distance"]
+        explanation += f" · 离轨迹 {anchor} 最{order}，按画面框中心距离排序，不代表实际距离"
     if rank:
         explanation += f" · 按候选框中心从{rank[0]}数第{rank[1]}个，交叉后保留原编号"
     if plan["follow"] and multiple:

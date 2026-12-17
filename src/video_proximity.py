@@ -53,6 +53,40 @@ def validate_proximity(plan, question, labels):
         raise QueryError("缺少参照物轨迹，请用通用识别同时检测主体和参照物。")
 
 
+def distance_order(text, selected):
+    match = re.fullmatch(
+        r"(?:请|帮我|给我|找一下|找出|找|只看|只框|只显示|跟住|跟着|盯住|追踪|跟踪|逐帧)*"
+        r"(?:离|距离)(他|她|它|刚才那个人|刚才那个|选中的目标|(?:轨迹|编号)?\d+[:：]\d+)"
+        r"最([近远])的?(?:那[个位名])?(.+)", re.sub(r"\s", "", text))
+    if not match:
+        return None
+    ref, order, noun = match.groups()
+    number = re.search(r"\d+[:：]\d+", ref)
+    anchor = number[0].replace("：", ":") if number else selected
+    if not anchor:
+        raise QueryError("请先选择具体轨迹作为距离参照。")
+    return anchor, order, noun
+
+
+def by_distance(frame, candidates, anchor, order):
+    def center(obj):
+        x, y, right, bottom = obj["bbox"]
+        return (x + right) / 2, (y + bottom) / 2
+
+    reference = next((obj for obj in frame.get("objects", frame.get("persons", []))
+                      if str(obj["track_id"]) == anchor and obj.get("bbox")
+                      and not obj.get("pending_confirmation")), None)
+    if not reference:
+        return []
+    origin = center(reference)
+    ranked = sorted(((math.dist(origin, center(obj)), obj) for obj in candidates
+                     if str(obj["track_id"]) != anchor and obj.get("bbox")),
+                    key=lambda pair: pair[0], reverse=order == "远")
+    if not ranked or (len(ranked) > 1 and abs(ranked[0][0] - ranked[1][0]) < 1):
+        return []
+    return [ranked[0][1]]
+
+
 def _gap(box, reference):
     x, y, right, bottom = box
     a, b, c, d = reference
