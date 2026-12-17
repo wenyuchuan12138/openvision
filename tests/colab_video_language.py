@@ -1,5 +1,6 @@
 """Run after Colab model setup with %run tests/colab_video_language.py."""
 from pathlib import Path
+from functools import partial
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
@@ -12,23 +13,28 @@ def no_image(index, original):
     raise ValueError(f"纯轨迹条件意外请求视觉复核，关键帧 {index}")
 
 
-def check_case(video, question, expected, selected_track=None):
+def check_case(video, question, expected, selected_track=None, *, results=None):
     if not hasattr(video, "frame_path"):
         video.frame_path = no_image
+    row = dict(question=question, selected=selected_track, expected=expected, passed=False)
+    if results is not None:
+        results.append(row)
     try:
         summary, hits = search_video(video.record, question, video=video, selected_track=selected_track)
     except ValueError as error:
+        row["error"] = str(error)
         print("未通过", question, error, flush=True)
         return False
     actual = [key for _, key in hits]
     passed = actual == expected
+    row.update(actual=actual, passed=passed, summary=summary)
     print("通过" if passed else "未通过", question, summary, actual, flush=True)
     if not passed:
         print("预期", expected, flush=True)
     return passed
 
 
-def check_motion(failed=None):
+def check_motion(failed=None, check=check_case):
     standalone = failed is None
     if standalone:
         failed = []
@@ -46,21 +52,22 @@ def check_motion(failed=None):
         ("他附近谁离得最近？", ["order|0|1:2|1.0", "order|1|1:3"]),
         ("这些工人里哪个离他最远，帮我跟住", ["order|0|1:3", "order|1|1:3"]),
     ]:
-        if not check_case(ordered, question, expected, selected_track="1:1"):
+        if not check(ordered, question, expected, selected_track="1:1"):
             failed.append(question)
     for question, track in [("帮我跟住往右走的那个师傅", "1:1"), ("盯住向左移动的工人", "1:2"),
                             ("跟住先往左走然后掉头往右走的工人", "1:2"),
                             ("找出先往右走再往左走的工人", "1:1"),
                             ("帮我找出起初朝右，后来折回来的工人", "1:1")]:
-        if not check_case(video, question, [f"motion|{i}|{track}" for i in range(5)]):
+        if not check(video, question, [f"motion|{i}|{track}" for i in range(5)]):
             failed.append(question)
     if standalone and failed:
         raise AssertionError(failed)
 
 
-def main():
+def main(results=None):
     failed = []
-    check_motion(failed)
+    check = partial(check_case, results=results)
+    check_motion(failed, check)
     frames = [dict(time=i, objects=[
         dict(track_id="1:1", label="person", bbox=[x, 0, x+10, 40]),
         dict(track_id="1:2", label="excavator", bbox=[80, 0, 120, 60])])
@@ -70,7 +77,7 @@ def main():
         ("找出靠近挖掘机后又离开的工人", [f"pair|{i}|1:1|6.0" for i in range(6)]),
         ("跟住走近挖掘机又走开的师傅", [f"pair|{i}|1:1" for i in range(7)]),
     ]:
-        if not check_case(video, question, expected):
+        if not check(video, question, expected):
             failed.append(question)
     frames = []
     for i in range(5):
@@ -86,7 +93,7 @@ def main():
         ("帮我找一下中途摘掉安全帽的工人", ["ppe|2|1:1|4.0", "ppe|3|1:1|4.0"]),
         ("跟住后来戴上安全帽的那个师傅", [f"ppe|{i}|1:2" for i in range(2, 5)]),
     ]:
-        if not check_case(video, question, expected):
+        if not check(video, question, expected):
             failed.append(question)
     source = Path("data/evaluation_general/zidane.jpg")
     # Fixed boxes isolate language and visual verification from detector errors.
@@ -112,7 +119,7 @@ def main():
             ("穿红色外套的人里，谁离他最近？", []),
             ("穿黑西装的人里，谁离他最近？", ["probe|0|1:1", "probe|1|1:1"]),
         ]:
-            if not check_case(video, question, expected, selected_track="1:2"):
+            if not check(video, question, expected, selected_track="1:2"):
                 failed.append(question)
         if failed:
             raise AssertionError(failed)

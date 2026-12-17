@@ -74,6 +74,18 @@ class ColabTests(unittest.TestCase):
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "fullmatch":
                     self.assertTrue(re.fullmatch(node.args[0].value, "https://github.com/wenyuchuan12138/openvision.git"))
 
+    def test_language_probe_records_failed_cases_without_uploads(self):
+        import runpy
+        rows = []
+        with patch("src.video_search.search_video", side_effect=ValueError("模型未确认")), patch("builtins.print"):
+            probe = runpy.run_path("tests/colab_video_language.py")
+            with self.assertRaises(AssertionError):
+                probe["main"](rows)
+        self.assertEqual(len(rows), 17)
+        self.assertTrue(all(not row["passed"] and row["error"] == "模型未确认" for row in rows))
+        self.assertEqual(rows[0]["expected"], ["order|0|1:2|1.0", "order|1|1:3"])
+        self.assertEqual(rows[-1]["selected"], "1:2")
+
     def test_t4_profile_uses_fp16_without_loading_weights(self):
         import torch
         with patch("torch.cuda.is_available", return_value=True), patch("torch.cuda.is_bf16_supported", return_value=False), patch("transformers.AutoProcessor.from_pretrained"), patch("transformers.Qwen3VLForConditionalGeneration.from_pretrained") as loader:
