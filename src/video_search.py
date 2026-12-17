@@ -33,12 +33,6 @@ def search_video(record, question, *, video=None, selected_track=None):
     if not frames:
         raise ValueError("当前视频还没有可检索的关键帧。")
     text = re.sub(r"[，。？?！!]", "", question.strip().lower())
-    reference = re.search(r"刚才(?:选中|选|看到|说)?的?(?:那|这)(?:一)?(?:个|位|辆)(?:人|工人|师傅|车|目标)?|刚才的目标|选中的目标", text)
-    if reference:
-        if not selected_track:
-            raise ValueError("请先在匹配时点或复核区选择具体轨迹，再继续追问。")
-        text = text[:reference.start()] + selected_track + text[reference.end():]
-        question = text
     start, end = 0, float("inf")
     interval = INTERVAL.search(text)
     if interval and interval.start() and text[interval.start()-1] in "百千万分点.：:":
@@ -53,6 +47,14 @@ def search_video(record, question, *, video=None, selected_track=None):
         text = (prefix + text[interval.end():]).strip(" ,、")
         # Bind time once. The language model should only interpret the remaining conditions.
         question = text
+    reference = re.search(r"刚才(?:选中|选|看到|说)?的?(?:那|这)(?:一)?(?:个|位|辆)(?:人|工人|师傅|车|目标)?|刚才的目标|选中的目标", text)
+    if not reference:
+        reference = re.fullmatch(r"(?:请|帮我|继续|接着|再)*(?:跟着|跟住|跟拍|盯住|追踪|跟踪)(?:他|她|它|刚才那个|这位|这个人|那个人)", text)
+    if reference:
+        if not selected_track:
+            raise ValueError("请先在匹配时点或复核区选择具体轨迹，再继续追问。")
+        text = text[:reference.start()] + selected_track + text[reference.end():]
+        question = text
     text = re.sub(r"^(?:请|帮我|继续|跟着|跟住|跟拍|只看|只显示|盯住|追踪|跟踪|搜索|寻找|找出|查找|统计|视频中|视频里|一共|出现了|有|多少|几|所有(?!物体)|全部|辆|个|名|只|的)+", "", text.strip())
     text = re.sub(r"(?:什么时候出现|在哪里|有多少人|有多少个|有几辆|有多少辆|有几个|数量)$", "", text.strip()).strip()
     missing = re.fullmatch(r"(?:没有|未|没)(?:佩戴|穿戴|穿|戴)(安全帽|反光背心|背心|工作服)(?:的)?(?:人员|人|工人)?", text)
@@ -63,12 +65,6 @@ def search_video(record, question, *, video=None, selected_track=None):
         check = {"安全帽": "helmet", "背心": "vest", "反光背心": "vest", "工作服": "workwear"}[missing[1]]
         if not any(check in p.get("decision", {}).get("checks", {}) for f in frames for p in f.get("persons", [])):
             raise ValueError("关键帧缺少该项穿戴检查，请在工地模式启用对应检查。")
-        from src.video_language import follow_intent, match_plan
-        if follow_intent(question):
-            plan = dict(target="person", track=None, start=start, end=end, checks={check: "not_satisfied"},
-                        follow=True, side=None, visual=None, motion=None)
-            hits, sampled, explanation, *_ = match_plan(record, question, plan)
-            return format_hits(record, hits, sampled, explanation, end=end)
     target = ALIASES.get(text, text)
     labels = {obj["label"].lower() for frame in frames for obj in frame.get("objects", [])}
     if not track_id and not check and text not in ALIASES and target not in labels and target not in ALIASES.values() and text != "所有物体":
@@ -87,6 +83,13 @@ def search_video(record, question, *, video=None, selected_track=None):
         result = conversational_hits(
             record, question, original, selected_track, (start, end) if interval else None, source)
         return format_hits(record, *result)
+    from src.video_language import follow_intent, match_plan
+    if not track_id and follow_intent(question):
+        plan = dict(target="person" if check else None if text == "所有物体" else target,
+                    track=None, start=start, end=end, checks={check: "not_satisfied"} if check else {},
+                    follow=True, side=None, visual=None, motion=None)
+        hits, sampled, explanation, *_ = match_plan(record, question, plan)
+        return format_hits(record, hits, sampled, explanation, end=end)
     hits = []
     sampled = 0
     for index, frame in enumerate(frames):
@@ -94,6 +97,8 @@ def search_video(record, question, *, video=None, selected_track=None):
             continue
         sampled += 1
         for obj in frame.get("objects", frame.get("persons", [])):
+            if obj.get("pending_confirmation"):
+                continue
             label = obj.get("label", "person").lower()
             if track_id:
                 if str(obj["track_id"]) != track_id:

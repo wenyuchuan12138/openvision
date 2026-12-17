@@ -11,6 +11,23 @@ from src.video_search import search_video
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_simple_follow_and_pronoun_keep_selected_identity(self):
+        first = dict(track_id="1:1", label="person")
+        later = dict(track_id="1:2", label="person")
+        record = dict(id="v", frames=[dict(time=i, objects=people) for i, people in enumerate([
+            [first, dict(later, pending_confirmation=True)], [first, later], [later], [first, later]])])
+        def keys(text, selected=None):
+            return [key for _, key in search_video(record, text, selected_track=selected)[1]]
+        self.assertEqual(keys("跟住工人"), ["v|0|1:1", "v|1|1:1", "v|3|1:1"])
+        self.assertEqual(len(keys("跟住所有工人")), 6)
+        self.assertEqual(len(keys("只看工人")), 6)
+        self.assertEqual(keys("一秒到两秒，继续跟着他", "1:2"), ["v|1|1:2|2.0", "v|2|1:2|2.0"])
+        self.assertEqual(keys("盯住刚才那个人", "1:1"), keys("跟住工人"))
+        with self.assertRaisesRegex(ValueError, "选择具体轨迹"):
+            keys("接着跟住她")
+        with self.assertRaisesRegex(ValueError, "唯一"):
+            keys("一到三秒，帮我盯住人")
+
     def test_group_follow_adds_late_targets_and_preserves_confirmed_ids(self):
         def person(number, state):
             return dict(track_id=f"1:{number}", decision=dict(checks={"helmet": state}))
