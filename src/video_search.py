@@ -117,9 +117,9 @@ def format_hits(record, hits, sampled, explanation="", end=None, continuous=Fals
     if not sampled:
         raise ValueError("所选时间范围没有保存的关键帧。")
     count = len({hit[2] for hit in hits})
-    summary = f"检索了 {sampled} 个关键帧，匹配 {len({h[0] for h in hits})} 帧、{count} 条轨迹。轨迹可能断开或换号，仅统计已保存的模型结果。"
+    summary = f"检索了 {sampled} 个关键帧，回放涵盖 {len({h[0] for h in hits})} 个关键帧、{count} 条轨迹。轨迹可能断开或换号，仅统计已保存的模型结果。"
     if hits:
-        summary += f" 首次匹配 {hits[0][1]:.2f} 秒，最后匹配 {hits[-1][1]:.2f} 秒。"
+        summary += f" 首个回放关键帧 {hits[0][1]:.2f} 秒，末个回放关键帧 {hits[-1][1]:.2f} 秒。"
     if explanation:
         summary += " " + explanation
     limit = float(end) if end is not None else float("inf")

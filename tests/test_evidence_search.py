@@ -501,7 +501,9 @@ class ConversationalSearchTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "唯一"):
                 query(sole, rival)
         clear = ("match", "no_match")
-        _, hits = query(("unknown", "no_match"), clear)
+        summary, hits = query(("unknown", "no_match"), clear)
+        self.assertIn("首个回放关键帧 1.00 秒", summary)
+        self.assertIn("衣着于 2.00 秒确认", summary)
         self.assertIn("轨迹回溯", hits[0][0])
         self.assertEqual(len(hits), 2)
         rejected = ("no_match", "no_match")
