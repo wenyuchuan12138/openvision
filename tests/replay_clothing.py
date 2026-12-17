@@ -1,0 +1,74 @@
+"""Run against the frozen T4 recording with %run tests/replay_clothing.py <clip> <folder>."""
+import hashlib
+import json
+import shutil
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+
+import av
+import cv2
+
+from src.video_search import render_track, search_video
+
+
+def main(source, folder):
+    raw = (folder / "record.json").read_bytes()
+    if hashlib.sha256(raw).hexdigest() != "9f3cafc527d3cca2d0ec3b60517472335acac2495a696d0760f748439ea5ad38":
+        raise ValueError("需要冻结的 T4 关键帧记录")
+    record = json.loads(raw)
+    timeline = folder / "tracks.jsonl"
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    if digest != record["source_sha256"] or digest != "678ddf823b59152f9893fda497ae1cd2baba93223b2f1c4aef4bf223fa5fef9b":
+        raise ValueError("需要原始 04 室内交叉遮挡样片")
+    if hashlib.sha256(timeline.read_bytes()).hexdigest() != "9281f29d8370e6ca885630c5fb3ca5a687cf69c1e59f510e5b699355a13258f6":
+        raise ValueError("轨迹编号仅适用于冻结的 T4 记录")
+    with TemporaryDirectory() as tmp:
+        record["id"] = "replay"
+        job = Path(tmp) / record["id"]
+        job.mkdir()
+        shutil.copyfile(source, job / "source.mp4")
+        shutil.copyfile(timeline, job / "tracks.jsonl")
+        capture = cv2.VideoCapture(str(source))
+
+        def frame_path(index, original=True):
+            path = job / f"{index}.png"
+            if not path.exists():
+                capture.set(cv2.CAP_PROP_POS_FRAMES, round(record["frames"][index]["time"] * capture.get(cv2.CAP_PROP_FPS)))
+                ok, image = capture.read()
+                if not ok or not cv2.imwrite(str(path), image):
+                    raise OSError(f"无法读取关键帧 {index}")
+            return path
+
+        video = SimpleNamespace(active=False, record=record, directory=Path(tmp), frame_path=frame_path)
+        output = Path("outputs/language_replay") / Path(tmp).name
+        output.mkdir(parents=True)
+        print(output.resolve(), flush=True)
+        failures = []
+        try:
+            for name, clothing, track in [("overalls", "背带裤", "1:2"), ("black", "黑色上衣", "1:1")]:
+                question = f"第3秒到第5.5秒，帮我跟住在画面中向左移动的那个穿{clothing}的师傅"
+                expected = [f"replay|{i}|{track}|5.5" for i in (3, 4, 5)]
+                report = dict(question=question, expected=expected, matches=[], decoded=0)
+                try:
+                    report["summary"], choices = search_video(record, question, video=video)
+                    keys = report["matches"] = [key for _, key in choices]
+                    if keys:
+                        path = shutil.copyfile(render_track(video, keys), output / f"{name}.mp4")
+                        with av.open(str(path)) as clip:
+                            report["decoded"] = sum(1 for _ in clip.decode(video=0))
+                except ValueError as error:
+                    report["error"] = str(error)
+                print(report, flush=True)
+                (output / f"{name}.json").write_text(json.dumps(report, ensure_ascii=False), encoding="utf8")
+                if report["matches"] != expected or report["decoded"] != 38:
+                    failures.append(name)
+        finally:
+            capture.release()
+        if failures:
+            raise AssertionError(f"未达到完整跟踪要求 {failures}")
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]), Path(sys.argv[2]))
