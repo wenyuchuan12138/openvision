@@ -78,6 +78,28 @@ class EvidenceTests(unittest.TestCase):
                 ctrl.close()
 
 class ConversationalSearchTests(unittest.TestCase):
+    def test_model_duplicate_fields_do_not_trigger_visual_checks_or_reuse_selected(self):
+        from src.video_language import compile_request
+        self.plan.update(checks={}, track="selected", start=0, end=None)
+        for query, visual in [("盯住向左移动的工人", "盯住"), ("跟住往右走的师傅", "师傅"),
+                              ("跟住先往左走然后掉头往右走的工人", "工人")]:
+            self.plan.update(visual=visual)
+            plan = compile_request(self.model, query, self.video.record, "1:9")
+            self.assertIsNone(plan["visual"])
+            self.assertIsNone(plan["track"])
+        self.plan.update(visual="起初朝右，后来折回来", motion="右左")
+        plan = compile_request(self.model, "找出起初朝右，后来折回来的工人", self.video.record, None)
+        self.assertIsNone(plan["visual"])
+        del self.plan["motion"]
+        self.plan.update(visual="戴安全帽", change=dict(item="helmet", after="satisfied"))
+        plan = compile_request(self.model, "跟住后来戴上安全帽的那个师傅", self.video.record, "1:9")
+        self.assertIsNone(plan["track"])
+        self.assertIsNone(plan["visual"])
+        self.plan.update(visual="戴黄色安全帽")
+        plan = compile_request(self.model, "刚才那个人后来戴上黄色安全帽", self.video.record, "1:9")
+        self.assertEqual(plan["track"], "1:9")
+        self.assertEqual(plan["visual"].attributes, ["戴黄色安全帽"])
+
     def test_proximity_requires_same_reference_and_subject(self):
         from unittest.mock import patch
         frames = [dict(time=i, objects=[

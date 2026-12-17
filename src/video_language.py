@@ -271,6 +271,26 @@ def changed_tracks(frames, change, start, end):
     return hits
 
 
+def redundant_visual(visual, plan):
+    """Discard only entire clauses already enforced by the structured filters."""
+    if not isinstance(visual, str):
+        return False
+    text = visual.strip()
+    if re.fullmatch(r"盯住|跟拍|跟住|跟着|追踪|跟踪|找出|查找", text):
+        return True
+    if plan["target"] == "person" and re.fullmatch(r"(?:那[个位名])?(?:工人|师傅|小哥|人|人员|person)", text):
+        return True
+    if len(plan["motion"]) == 2 and re.fullmatch(
+            rf"(?:起初|一开始|先)?(?:朝|往|向){plan['motion'][0]}(?:走|移动)?[，,]?(?:后来|再|然后)?(?:折回来|折返|掉头|往回走)", text):
+        return True
+    change = plan.get("change")
+    if change:
+        noun = {"helmet": "安全帽|帽子", "vest": "反光背心|背心|马甲", "workwear": "工作服"}[change["item"]]
+        verb = "戴上?|穿上?|佩戴" if change["after"] == "satisfied" else "摘掉?|脱掉?|没戴|没穿|未佩戴"
+        return bool(re.fullmatch(f"(?:{verb})(?:{noun})", text))
+    return False
+
+
 def compile_request(model, question, record, selected_track):
     original_question = question
     # Bind IDs outside the model so they cannot be interpreted as clock times.
@@ -337,7 +357,8 @@ def compile_request(model, question, record, selected_track):
     target, track, checks = plan["target"], plan["track"], plan["checks"]
     if proximity:
         video_proximity.validate_proximity(plan, question, labels)
-    if motion and track == "selected" and not re.search(r"选中|刚才|之前|上一个|他|她|它", question):
+    if (motion or plan.get("change") or plan.get("proximity")) and track == "selected" and not (
+            explicit or re.search(r"选中|刚才|之前|上一个|他|她|它|这个人|这位|当前轨迹", question)):
         plan["track"] = track = None
     if target is not None and target not in labels:
         raise QueryError("当前视频没有该类别的记录，请用目标名称重新识别原视频。")
@@ -394,9 +415,11 @@ def compile_request(model, question, record, selected_track):
         if isinstance(plan["visual"], str):
             rest = re.sub(rf"^(?:位于|在)?(?:画面|屏幕)?{side[1]}(?:边|侧|半边)的?", "", plan["visual"])
             plan["visual"] = None if re.fullmatch(r"(?:[那这][个位])?(?:人|人物|人员|目标)?", rest) else rest
+    plan["motion"] = "".join(motion)
+    if redundant_visual(plan["visual"], plan):
+        plan["visual"] = None
     if plan["visual"] is not None:
         plan["visual"] = validate_plan({"attributes": [plan["visual"]]})
-    plan["motion"] = "".join(motion)
     return plan
 
 
