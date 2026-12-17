@@ -11,6 +11,23 @@ from src.video_search import search_video
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_distance_event_is_bound_to_one_selected_reference(self):
+        def person(n, x):
+            return dict(track_id=f"1:{n}", bbox=[x, 0, x+10, 40])
+        frames = [dict(time=i, persons=[person(1, x), person(2, 80), person(3, 180)])
+                  for i, x in enumerate([10, 30, 60, 60, 40, 10, 10])]
+        record = dict(id="v", frames=frames)
+        def query(text, ref="1:2"):
+            return [key.split("|")[1:3] for _, key in search_video(record, text, selected_track=ref)[1]]
+        self.assertEqual(query("只看先靠近他又走开的工人"), [[str(i), "1:1"] for i in range(6)])
+        self.assertEqual(query("跟住走近轨迹1:2后又离开的师傅", "1:3"), [[str(i), "1:1"] for i in range(7)])
+        self.assertFalse(query("找出先远离她再靠近的人"))
+        self.assertFalse(query("找靠近他的人", "1:3"))
+        frames[3]["persons"][1]["track_id"] = "1:4"
+        self.assertFalse(query("找先靠近刚才那个人然后走远的人"))
+        with self.assertRaisesRegex(ValueError, "参照"):
+            query("跟住走近他的人", None)
+
     def test_distance_reference_is_not_the_subject(self):
         def person(n, x):
             return dict(track_id=f"1:{n}", bbox=[x, 0, x+10, 10])

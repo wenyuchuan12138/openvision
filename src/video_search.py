@@ -47,8 +47,8 @@ def search_video(record, question, *, video=None, selected_track=None):
         # Bind time once. The language model should only interpret the remaining conditions.
         question = text
     from src.video_language import explicit_ppe, follow_intent, match_plan
-    from src.video_proximity import distance_order
-    distance = distance_order(text, selected_track)
+    from src.video_proximity import distance_request
+    distance = distance_request(text, selected_track)
 
     def interpret():
         from src.video_language import conversational_hits

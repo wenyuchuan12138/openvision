@@ -53,14 +53,24 @@ def validate_proximity(plan, question, labels):
         raise QueryError("缺少参照物轨迹，请用通用识别同时检测主体和参照物。")
 
 
-def distance_order(text, selected):
-    match = re.fullmatch(
-        r"(?:请|帮我|给我|找一下|找出|找|只看|只框|只显示|跟住|跟着|盯住|追踪|跟踪|逐帧)*"
-        r"(?:离|距离)(他|她|它|刚才那个人|刚才那个|选中的目标|(?:轨迹|编号)?\d+[:：]\d+)"
-        r"最([近远])的?(?:那[个位名])?(.+)", re.sub(r"\s", "", text))
-    if not match:
-        return None
-    ref, order, noun = match.groups()
+def distance_request(text, selected):
+    text = re.sub(r"\s", "", text)
+    prefix = r"(?:请|帮我|给我|找一下|找出|找|只看|只框|只显示|跟住|跟着|盯住|追踪|跟踪|逐帧)*"
+    reference = r"(他|她|它|刚才那个人|刚才那个|选中的目标|(?:轨迹|编号)?\d+[:：]\d+)"
+    step = r"(靠近|接近|走近|凑近|远离|离开|走远|走开|拉开距离)"
+    match = re.fullmatch(prefix + r"(?:离|距离)" + reference + r"(最[近远])的?(?:那[个位名])?(.+)", text)
+    if match:
+        ref, order, noun = match.groups()
+    else:
+        match = re.fullmatch(prefix + r"(?:先)?" + step + "了?" + reference
+                             + r"(?:(?:之后|然后|后来|后)?(?:又|再|接着|随后)?" + step
+                             + r"了?)?的(?:那[个位名])?(.+)", text)
+        if not match:
+            return None
+        first, ref, second, noun = match.groups()
+        order = "".join("近" if re.fullmatch(APPROACH, word) else "远" for word in (first, second) if word)
+        if order in ("近近", "远远"):
+            raise QueryError("请明确两次距离变化的顺序。")
     number = re.search(r"\d+[:：]\d+", ref)
     anchor = number[0].replace("：", ":") if number else selected
     if not anchor:
@@ -109,10 +119,15 @@ def proximity_hits(frames, plan):
             label = obj.get("label", "person").lower()
             groups.setdefault(ALIASES.get(label, label), {})[str(obj["track_id"])] = obj["bbox"]
         current = {}
+        if "anchor" in relation:
+            refs = {key: box for group in groups.values() for key, box in group.items()
+                    if key == relation["anchor"]}
+        else:
+            refs = groups.get(relation["reference"], {})
         for track, box in groups.get(plan["target"], {}).items():
             if plan["track"] and track != plan["track"]:
                 continue
-            for ref, other in groups.get(relation["reference"], {}).items():
+            for ref, other in refs.items():
                 if track == ref:
                     continue
                 gap = _gap(box, other)

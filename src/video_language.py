@@ -555,7 +555,12 @@ def conversational_hits(record, question, frame_path, selected_track, interval, 
         else:
             plan = compile_request(model, "跟住" + noun if rank else question, record, selected_track)
     if distance:
-        plan.update(distance=distance[:2], follow=follow_intent(question))
+        anchor, order, _ = distance
+        plan["follow"] = follow_intent(question)
+        if order.startswith("最"):
+            plan["distance"] = (anchor, order[1])
+        else:
+            plan["proximity"] = dict(anchor=anchor, sequence=order)
     if rank:
         if not plan["follow"] or plan["track"] or all_instances(question):
             raise QueryError("请按位置指定一个跟踪目标。")
@@ -817,7 +822,8 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
         explanation += f" · {name}从{transition}，同一轨迹前后各连续两帧，定位变化后帧；仅为状态变化线索，动作需复核"
     if relation:
         order = "再".join("靠近" if step == "近" else "远离" for step in relation["sequence"])
-        explanation += f" · 相对同一 {relation['reference']} 轨迹{order}，按画面框间距判断，不能推算实际距离"
+        reference = relation.get("anchor") or relation["reference"]
+        explanation += f" · 相对同一 {reference} 轨迹{order}，按画面框间距判断，不能推算实际距离"
     if moving is not None:
         reference = "相对背景" if offsets is not None else "相对画面"
         directions = "再".join(f"向{d}移动" for d in plan["motion"])
