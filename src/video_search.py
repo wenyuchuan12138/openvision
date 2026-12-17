@@ -49,16 +49,25 @@ def search_video(record, question, *, video=None, selected_track=None):
     from src.video_language import explicit_ppe, follow_intent, match_plan
     from src.video_proximity import distance_order
     distance = distance_order(text, selected_track)
+
+    def interpret():
+        from src.video_language import conversational_hits
+
+        def original(index):
+            if video.active or (video.record or {}).get("id") != record["id"]:
+                raise ValueError("视频已切换，请重新查询。")
+            return video.frame_path(index, original=True)
+
+        source = None
+        if video is not None and record.get("source_sha256"):
+            source = next((video.directory / record["id"]).glob("source.*"), None)
+        result = conversational_hits(
+            record, question, original if video is not None else None, selected_track,
+            (start, end) if interval else None, source, distance=distance)
+        return format_hits(record, *result)
+
     if distance:
-        anchor, order, noun = distance
-        checks = explicit_ppe(noun) if record.get("scene") != "general" else None
-        target = "person" if checks or noun in ("人", "师傅", "工人", "人员", "小哥") else ALIASES.get(noun, noun)
-        if target != "person" and not any(obj["label"].lower() == target for frame in frames
-                                          for obj in frame.get("objects", [])):
-            raise ValueError("请指定视频中已识别的类别或完整穿戴条件。")
-        plan = dict(target=target, track=None, start=start, end=end, **(checks or {"checks": {}}),
-                    distance=(anchor, order), follow=follow_intent(question), side=None, visual=None, motion=None)
-        return format_hits(record, *match_plan(record, question, plan))
+        return interpret()
     reference = re.search(r"刚才(?:选中|选|看到|说)?的?(?:那|这)(?:一)?(?:个|位|辆)(?:人|工人|师傅|车|目标)?|刚才的目标|选中的目标", text)
     if not reference:
         reference = re.fullmatch(r"(?:请|帮我|继续|接着|再)*(?:跟着|跟住|跟拍|盯住|追踪|跟踪)(?:他|她|它|刚才那个|这位|这个人|那个人)", text)
@@ -82,19 +91,7 @@ def search_video(record, question, *, video=None, selected_track=None):
     if not track_id and not ppe and text not in ALIASES and target not in labels and target not in ALIASES.values() and text != "所有物体":
         if video is None:
             raise ValueError("请使用已识别的类别或穿戴条件，可加时间范围。")
-        from src.video_language import conversational_hits
-
-        def original(index):
-            if video.active or (video.record or {}).get("id") != record["id"]:
-                raise ValueError("视频已切换，请重新查询。")
-            return video.frame_path(index, original=True)
-
-        source = None
-        if record.get("source_sha256"):
-            source = next((video.directory / record["id"]).glob("source.*"), None)
-        result = conversational_hits(
-            record, question, original, selected_track, (start, end) if interval else None, source)
-        return format_hits(record, *result)
+        return interpret()
     if ppe or (not track_id and follow_intent(question)):
         plan = dict(target="person" if ppe else None if text == "所有物体" else target,
                     track=f"{subject[1]}:{subject[2]}" if subject else None,

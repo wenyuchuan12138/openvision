@@ -523,7 +523,7 @@ RANKED_FOLLOW = re.compile(
 )
 
 
-def conversational_hits(record, question, frame_path, selected_track, interval, source_video=None):
+def conversational_hits(record, question, frame_path, selected_track, interval, source_video=None, *, distance=None):
     from src.model_providers import get_vlm
     # Complete screen-motion requests need only the existing timeline.
     match = re.fullmatch(r"(?:请|帮我)?(?:找出|只看|跟住|盯住|跟踪|追踪|只显示)?(?:所有|全部)?"
@@ -531,22 +531,31 @@ def conversational_hits(record, question, frame_path, selected_track, interval, 
     rank = RANKED_FOLLOW.fullmatch(question.strip())
     if rank and re.search(r"从([左右])(?:边|侧)?[往向]\1", question):
         raise QueryError("请指定从左往右数，或从右往左数。")
-    noun = rank[4] if rank else match[2] if match else None
+    noun = distance[2] if distance else rank[4] if rank else match[2] if match else None
     ppe = explicit_ppe(noun) if noun and record.get("scene") != "general" else None
     target = ALIASES.get(noun, noun)
-    if ppe or target in ("工人", "师傅", "人员", "行人"):
+    if ppe or target in ("工人", "师傅", "人员", "行人", "小哥", "人"):
         target = "person"
     model = None
-    if (match or rank) and any(obj.get("label", "person").lower() == target for frame in record["frames"]
+    if (distance or match or rank) and any(obj.get("label", "person").lower() == target for frame in record["frames"]
                      for obj in frame.get("objects", frame.get("persons", []))):
         plan = dict(target=target, track=None, start=0, end=None, **(ppe or {"checks": {}}), visual=None,
                     side=None, follow=follow_intent(question), motion=match[1] if match else "")
     else:
+        if distance and frame_path is None:
+            raise QueryError("请打开原视频以复核距离候选的外观。")
         with MODEL_LOCK:
             model = get_vlm()
         if model is None:
             raise QueryError("口语和外观检索需要在 Colab 第 3 步启用视觉模型。")
-        plan = compile_request(model, "跟住" + noun if rank else question, record, selected_track)
+        if distance:
+            plan = compile_request(model, "只看" + noun, record, None)
+            if plan["track"] or not (plan["visual"] or plan["checks"] or plan["motion"]):
+                raise QueryError("未能确认距离候选的限制条件，请补充目标类别或外观。")
+        else:
+            plan = compile_request(model, "跟住" + noun if rank else question, record, selected_track)
+    if distance:
+        plan.update(distance=distance[:2], follow=follow_intent(question))
     if rank:
         if not plan["follow"] or plan["track"] or all_instances(question):
             raise QueryError("请按位置指定一个跟踪目标。")
@@ -663,7 +672,8 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
     matches_checks = any if plan.get("any_check") else all
     outfit = (plan["follow"] and plan["target"] == "person" and plan["visual"]
               and re.fullmatch(OUTFIT, plan["visual"].attributes[0]))
-    stable_outfit = (outfit and not (rank or multiple or change or relation or plan["checks"])
+    ordered = rank or plan.get("distance")
+    stable_outfit = (outfit and not (ordered or multiple or change or relation or plan["checks"])
                      and plan["visual"].attributes[0].startswith("穿"))
     prior = {}
     recovery = ""
@@ -684,6 +694,8 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
                 hits.append((index, time, track, label + " · 同轨迹"))
                 continue
             if locked and not multiple:
+                continue
+            if plan.get("distance") and track == plan["distance"][0]:
                 continue
             if moving is not None and (index, track) not in moving:
                 continue
@@ -723,7 +735,7 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
                     elif status != "no_match":
                         uncertain += 1
                         unknown.add(str(obj["track_id"]))
-            if rank and unknown:
+            if ordered and unknown:
                 raise QueryError("有候选的外观无法确认，无法可靠排序，请补充轨迹号。")
             if stable_outfit and not locked:
                 # Only a sole positive can accumulate evidence. Never break a positive tie by voting.
@@ -735,7 +747,7 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
                         if state != "no_match" or len(candidates) > 1 and not confirmed:
                             current[key] = (index, time, item, state)
                 previous, prior = prior, current
-            if plan["follow"] and not multiple and not rank and confirmed:
+            if plan["follow"] and not multiple and not ordered and confirmed:
                 matched = {str(obj["track_id"]) for obj in confirmed}
                 visible = {str(obj["track_id"]) for obj in candidates}
                 # A rival leaving the frame does not resolve an ambiguous identity.

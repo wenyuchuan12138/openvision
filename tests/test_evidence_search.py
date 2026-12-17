@@ -435,6 +435,24 @@ class ConversationalSearchTests(unittest.TestCase):
         for direction in '左右':
             self.assertFalse(moving_tracks(frames, direction, 0, None))
 
+    def test_distance_orders_verified_candidates_without_reference(self):
+        from unittest.mock import patch
+        self.plan.update(start=0, end=None, checks={}, follow=False)
+        for frame in self.video.record["frames"]:
+            for n, x in enumerate([12, 30, 60], 2):
+                frame["persons"].append(dict(track_id=f"1:{n}", bbox=[x, 0, x+9, 10]))
+        self.model.verify.return_value = {1: {"status": "no_match"}, 2: {"status": "match"},
+                                          3: {"status": "match"}}
+        def query():
+            return search_video(self.video.record, "帮我跟住离他最近的穿蓝色衣服的工人",
+                                selected_track="1:1", video=self.video)[1]
+        with patch("src.model_providers.get_vlm", return_value=self.model):
+            self.assertEqual([k for _, k in query()], [f"v|{i}|1:3" for i in range(4)])
+            self.assertEqual(self.model.verify.call_count, 1)
+            self.model.verify.return_value[1]["status"] = "unknown"
+            with self.assertRaisesRegex(ValueError, "排序"):
+                query()
+
     def test_motion_segment_stops_at_turn_even_when_model_requests_follow(self):
         from unittest.mock import patch
         for frame, x in zip(self.video.record["frames"], [0, 10, 20, 10]):
