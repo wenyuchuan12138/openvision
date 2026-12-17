@@ -9,8 +9,32 @@ from types import SimpleNamespace
 
 import av
 import cv2
+import numpy as np
 
 from src.video_search import render_track, search_video
+
+
+def check_overlay(path, boxes, track):
+    """Check rendered stroke coverage against the frozen track, not detector accuracy."""
+    missed = []
+    count = 0
+    with av.open(str(path)) as clip:
+        for count, frame in enumerate(clip.decode(video=0), 1):
+            box = boxes[count-1].get(track) if count <= len(boxes) else None
+            if not box:
+                missed.append(count)
+                continue
+            pixels = frame.to_ndarray(format="bgr24")
+            h, w = pixels.shape[:2]
+            x, y, r, b = (round(v * scale) for v, scale in zip(box, (w, h, w, h)))
+            border = np.zeros((h, w), np.uint8)
+            cv2.rectangle(border, (x, y), (r, b), 255, 1)
+            # The H.264 conversion and resizing can shift the green stroke by two pixels.
+            green = cv2.inRange(pixels, (0, 140, 85), (125, 255, 255))
+            near = cv2.dilate(green, np.ones((5, 5), np.uint8))
+            if not border.any() or (near[border > 0] > 0).mean() < .85:
+                missed.append(count)
+    return count, missed
 
 
 def main(source, folder, *, rank_only=False):
@@ -24,6 +48,10 @@ def main(source, folder, *, rank_only=False):
         raise ValueError("需要原始 04 室内交叉遮挡样片")
     if hashlib.sha256(timeline.read_bytes()).hexdigest() != "9281f29d8370e6ca885630c5fb3ca5a687cf69c1e59f510e5b699355a13258f6":
         raise ValueError("轨迹编号仅适用于冻结的 T4 记录")
+    boxes = [row for t, row in map(json.loads, timeline.read_text().splitlines())
+             if record["frames"][3]["time"] <= t <= 5.5]
+    if len(boxes) != 38:
+        raise ValueError("冻结轨迹时段不完整")
     with TemporaryDirectory() as tmp:
         record["id"] = "replay"
         job = Path(tmp) / record["id"]
@@ -62,13 +90,12 @@ def main(source, folder, *, rank_only=False):
                     keys = report["matches"] = [key for _, key in choices]
                     if keys:
                         path = shutil.copyfile(render_track(video, keys), output / f"{name}.mp4")
-                        with av.open(str(path)) as clip:
-                            report["decoded"] = sum(1 for _ in clip.decode(video=0))
+                        report["decoded"], report["overlay_errors"] = check_overlay(path, boxes, track)
                 except ValueError as error:
                     report["error"] = str(error)
                 print(report, flush=True)
                 (output / f"{name}.json").write_text(json.dumps(report, ensure_ascii=False), encoding="utf8")
-                if report["matches"] != expected or report["decoded"] != 38:
+                if report["matches"] != expected or report["decoded"] != 38 or report.get("overlay_errors") or "error" in report:
                     failures.append(name)
         finally:
             capture.release()
