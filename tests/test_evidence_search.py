@@ -89,8 +89,39 @@ class EvidenceTests(unittest.TestCase):
             search_video(record, "戴了安全帽又没戴安全帽的人")
         with self.assertRaisesRegex(ValueError, "缺少"):
             search_video(record, "戴安全帽并且穿工作服的工人")
-        with self.assertRaises(ValueError):
-            search_video(record, "没戴安全帽或穿反光背心的工人")
+        _, choices = search_video(record, "没戴安全帽或穿反光背心的工人")
+        self.assertEqual(len(choices), 6)
+        with self.assertRaisesRegex(ValueError, "条件范围"):
+            search_video(record, "没戴安全帽或穿反光背心且穿工作服的工人")
+
+    def test_any_missing_equipment_uses_evidence_not_unknown(self):
+        import itertools
+        states = ("satisfied", "not_satisfied", "unknown")
+        people = [dict(track_id=f"1:{i}", decision=dict(checks=dict(helmet=h, vest=v)))
+                  for i, (h, v) in enumerate(itertools.product(states, repeat=2), 1)]
+        record = dict(id="v", scene="construction", frames=[dict(time=0, persons=people)])
+        for connector in ("或", "或者", "或是", "或者是"):
+            summary, choices = search_video(record, f"只看没戴安全帽{connector}没穿反光背心的工人")
+            self.assertEqual([key for _, key in choices], [f"v|0|1:{i}" for i in (2, 4, 5, 6, 8)])
+            self.assertIn("安全帽疑似缺失或反光背心疑似缺失", summary)
+            self.assertIn("安全帽疑似缺失、反光背心疑似缺失", choices[2][0])
+            self.assertNotIn("安全帽", choices[-1][0])
+        self.assertEqual(len(search_video(record, "没戴安全帽并且没穿反光背心的工人")[1]), 1)
+
+    def test_rank_after_or_filter_preserves_selected_id(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        people = [dict(track_id=f"1:{i}", bbox=[i*15, 0, i*15+10, 20],
+                       decision=dict(checks=dict(helmet=h, vest=v)))
+                  for i, (h, v) in enumerate([("unknown", "unknown"), ("not_satisfied", "unknown"),
+                                              ("unknown", "not_satisfied")])]
+        record = dict(id="v", scene="construction", frames=[dict(time=0, persons=people),
+                      dict(time=1, persons=[dict(p, bbox=[40-i*15, 0, 50-i*15, 20]) for i, p in enumerate(people)])])
+        with patch("src.model_providers.get_vlm", return_value=None) as provider:
+            _, hits = search_video(record, "跟住最左边那个没戴安全帽或者没穿反光背心的工人",
+                                   video=SimpleNamespace(record=record, active=False))
+            self.assertEqual([key for _, key in hits], ["v|0|1:1", "v|1|1:1"])
+            provider.assert_not_called()
 
     def test_confirmed_wear_lead_in_requires_unbroken_positive_evidence(self):
         import copy

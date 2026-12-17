@@ -57,12 +57,12 @@ def search_video(record, question, *, video=None, selected_track=None):
     text = re.sub(r"^(?:请|帮我|继续|跟着|跟住|跟拍|只看|只显示|盯住|追踪|跟踪|搜索|寻找|找出|查找|统计|视频中|视频里|一共|出现了|有|多少|几|所有(?!物体)|全部|辆|个|名|只|的)+", "", text.strip())
     text = re.sub(r"(?:什么时候出现|在哪里|有多少人|有多少个|有几辆|有多少辆|有几个|数量)$", "", text.strip()).strip()
     from src.video_language import explicit_ppe, follow_intent, match_plan
-    checks = explicit_ppe(text) if record.get("scene") != "general" else None
+    ppe = explicit_ppe(text) if record.get("scene") != "general" else None
     track = re.fullmatch(r"(?:轨迹|编号)?\s*[t#]?\s*(\d+)\s*[:：]\s*(\d+)", text)
     track_id = f"{track[1]}:{track[2]}" if track else None
     target = ALIASES.get(text, text)
     labels = {obj["label"].lower() for frame in frames for obj in frame.get("objects", [])}
-    if not track_id and not checks and text not in ALIASES and target not in labels and target not in ALIASES.values() and text != "所有物体":
+    if not track_id and not ppe and text not in ALIASES and target not in labels and target not in ALIASES.values() and text != "所有物体":
         if video is None:
             raise ValueError("请使用已识别的类别或穿戴条件，可加时间范围。")
         from src.video_language import conversational_hits
@@ -78,9 +78,9 @@ def search_video(record, question, *, video=None, selected_track=None):
         result = conversational_hits(
             record, question, original, selected_track, (start, end) if interval else None, source)
         return format_hits(record, *result)
-    if checks or (not track_id and follow_intent(question)):
-        plan = dict(target="person" if checks else None if text == "所有物体" else target,
-                    track=None, start=start, end=end, checks=checks or {},
+    if ppe or (not track_id and follow_intent(question)):
+        plan = dict(target="person" if ppe else None if text == "所有物体" else target,
+                    track=None, start=start, end=end, **(ppe or {"checks": {}}),
                     follow=follow_intent(question), side=None, visual=None, motion=None)
         return format_hits(record, *match_plan(record, question, plan))
     hits = []

@@ -33,14 +33,17 @@ MOTION_PROMPT = """
 
 PPE_ITEMS = {"安全帽": "helmet", "反光背心": "vest", "反光马甲": "vest",
              "背心": "vest", "工作服": "workwear"}
+PPE_NAMES = {"helmet": "安全帽", "vest": "反光背心", "workwear": "工作服"}
+PPE_STATES = {"satisfied": "符合", "not_satisfied": "疑似缺失", "unknown": "待核实"}
 PPE_CLAUSE = re.compile(r"(没有|没|未)?(佩戴|穿戴|穿|戴)(?:着|了)?(" + "|".join(PPE_ITEMS) + ")")
 
 
 def explicit_ppe(text):
-    """Bind only complete conjunctions; leave additional attributes for the language model."""
+    """Bind complete, unambiguous lists of equipment checks."""
     rest = re.sub(r"[，、,\s]", "", text)
     rest = re.sub(r"^(?:请|帮我|给我|麻烦|找一下|找出|只看|只显示|跟住|盯住|跟着|追踪|跟踪|所有|全部|那些|那个)+", "", rest)
     checks = {}
+    operator = None
     while match := PPE_CLAUSE.match(rest):
         negative, verb, item = match.groups()
         key = PPE_ITEMS[item]
@@ -48,12 +51,20 @@ def explicit_ppe(text):
             return None
         value = "not_satisfied" if negative else "satisfied"
         if key in checks and checks[key] != value:
+            if operator == "any":
+                raise QueryError(f"请明确要检查{item}的哪种状态。")
             raise QueryError(f"{item}的穿戴条件相互矛盾，请分开查询。")
         checks[key] = value
         rest = rest[match.end():]
         if re.fullmatch(r"的?(?:那[个位名]|那些)?(?:工人|人|人员|师傅|小哥)?", rest):
-            return checks
-        rest = re.sub(r"^(?:但是|但|而且|同时|并且|并|又|也|却|还|且)", "", rest)
+            return dict(checks=checks, any_check=operator == "any")
+        join = re.match(r"^(?:或者是|或者|或是|或|但是|但|而且|同时|并且|并|又|也|却|还|且)", rest)
+        mode = "any" if join and join[0].startswith("或") else "all"
+        if join:
+            rest = rest[join.end():]
+        if operator and mode != operator and PPE_CLAUSE.match(rest):
+            raise QueryError("同时出现“且”和“或”，请拆成两次查询，明确条件范围。")
+        operator = mode
     return None
 
 
@@ -407,10 +418,16 @@ def compile_request(model, question, record, selected_track):
         prompt += video_proximity.PROMPT
         schema["proximity"] = None
     prompt += "\n完整格式（按输入填写，保留所有字段）：" + json.dumps(schema, separators=(",", ":"))
-    with MODEL_LOCK:
-        plan = model.generate(prompt, payload)
-    if not isinstance(plan, dict) or plan.keys() != schema.keys():
-        raise QueryError("无法完整理解条件，请明确一个目标、时段或轨迹号。")
+    literal = explicit_ppe(question) if record.get("scene") != "general" and not infer_change else None
+    if literal:
+        plan = {**schema, **literal}
+    else:
+        if equipment and "或" in question:
+            raise QueryError("请把备选穿戴条件写完整，例如没戴安全帽或没穿反光背心。")
+        with MODEL_LOCK:
+            plan = model.generate(prompt, payload)
+        if not isinstance(plan, dict) or plan.keys() != schema.keys():
+            raise QueryError("无法完整理解条件，请明确一个目标、时段或轨迹号。")
     if bound:
         plan["proximity"] = bound
     if infer_motion:
@@ -423,11 +440,6 @@ def compile_request(model, question, record, selected_track):
         if first and first[1] != motion[0]:
             raise QueryError("模型理解的起始方向与原句不一致，请重新描述。")
     target, track, checks = plan["target"], plan["track"], plan["checks"]
-    literal = explicit_ppe(question) if record.get("scene") != "general" and not infer_change else None
-    if literal:
-        # Motion may already have been extracted before the model saw the remaining clauses.
-        target, track, checks = "person", None, literal
-        plan.update(target=target, track=track, checks=checks, visual=None)
     if proximity:
         video_proximity.validate_proximity(plan, question, labels)
     if (motion or plan.get("change") or plan.get("proximity")) and track == "selected" and not (
@@ -520,13 +532,14 @@ def conversational_hits(record, question, frame_path, selected_track, interval, 
     if rank and re.search(r"从([左右])(?:边|侧)?[往向]\1", question):
         raise QueryError("请指定从左往右数，或从右往左数。")
     noun = rank[4] if rank else match[2] if match else None
+    ppe = explicit_ppe(noun) if noun and record.get("scene") != "general" else None
     target = ALIASES.get(noun, noun)
-    if target in ("工人", "师傅", "人员", "行人"):
+    if ppe or target in ("工人", "师傅", "人员", "行人"):
         target = "person"
     model = None
     if (match or rank) and any(obj.get("label", "person").lower() == target for frame in record["frames"]
                      for obj in frame.get("objects", frame.get("persons", []))):
-        plan = dict(target=target, track=None, start=0, end=None, checks={}, visual=None,
+        plan = dict(target=target, track=None, start=0, end=None, **(ppe or {"checks": {}}), visual=None,
                     side=None, follow=follow_intent(question), motion=match[1] if match else "")
     else:
         with MODEL_LOCK:
@@ -620,9 +633,13 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
     change = plan.get("change")
     relation = plan.get("proximity")
     lead_in = set()
-    if (set(plan["checks"].values()) == {"satisfied"} and not
-            (change or relation or plan["visual"] or plan["motion"] or plan["side"] or plan.get("rank"))):
-        lead_in = confirmed_wear_lead_in(record["frames"], plan)
+    if not (change or relation or plan["visual"] or plan["motion"] or plan["side"] or plan.get("rank")):
+        if plan.get("any_check"):
+            for key, value in plan["checks"].items():
+                if value == "satisfied":
+                    lead_in.update(confirmed_wear_lead_in(record["frames"], {**plan, "checks": {key: value}}))
+        elif set(plan["checks"].values()) == {"satisfied"}:
+            lead_in = confirmed_wear_lead_in(record["frames"], plan)
     nearby = video_proximity.proximity_hits(record["frames"], plan) if relation else None
     changed = changed_tracks(record["frames"], change, plan["start"], plan["end"]) if change else None
     moving = offsets = None
@@ -643,6 +660,7 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
     unresolved = set()
     rank = plan.get("rank")
     reviewed = attempts = 0
+    matches_checks = any if plan.get("any_check") else all
     outfit = (plan["follow"] and plan["target"] == "person" and plan["visual"]
               and re.fullmatch(OUTFIT, plan["visual"].attributes[0]))
     stable_outfit = (outfit and not (rank or multiple or change or relation or plan["checks"])
@@ -674,7 +692,7 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
             if nearby is not None and (index, track) not in nearby:
                 continue
             checks = obj.get("decision", {}).get("checks", {})
-            if (index, track) not in lead_in and any(checks.get(k) != v for k, v in plan["checks"].items()):
+            if (index, track) not in lead_in and not matches_checks(checks.get(k) == v for k, v in plan["checks"].items()):
                 continue
             candidates.append(dict(obj, label=label, object_id=len(candidates)+1))
         if not candidates:
@@ -760,7 +778,13 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
             if not multiple and len(candidates) != 1:
                 raise QueryError("无法唯一确定跟踪对象，请补充位置、衣着或轨迹号。")
             locked.update(str(obj["track_id"]) for obj in candidates)
-        hits.extend((index, time, str(obj["track_id"]), obj["label"]) for obj in candidates)
+        for obj in candidates:
+            label = obj["label"]
+            if plan.get("any_check"):
+                states = obj["decision"]["checks"]
+                label = "、".join(PPE_NAMES[k] + PPE_STATES[v] for k, v in plan["checks"].items()
+                                 if states.get(k) == v) or label
+            hits.append((index, time, str(obj["track_id"]), label))
     if unresolved and not locked:
         raise QueryError("无法唯一确定跟踪对象，请补充位置、衣着或轨迹号。")
     explanation = "按首次唯一确认锁定同一轨迹" if plan["follow"] else "逐帧筛选"
@@ -771,7 +795,7 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
     if plan["follow"] and multiple:
         explanation = "每个目标首次匹配后持续跟踪，后续条件变化仍保留原编号"
     if change:
-        name = {"helmet": "安全帽", "vest": "反光背心", "workwear": "工作服"}[change["item"]]
+        name = PPE_NAMES[change["item"]]
         transition = "有到无" if change["after"] == "not_satisfied" else "无到有"
         explanation += f" · {name}从{transition}，同一轨迹前后各连续两帧，定位变化后帧；仅为状态变化线索，动作需复核"
     if relation:
@@ -792,10 +816,9 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
     if plan["side"]:
         explanation += f" · 框中心在画面{plan['side']}半区"
     if plan["checks"]:
-        states = {"satisfied": "符合", "not_satisfied": "疑似缺失", "unknown": "待核实"}
-        explanation += " · " + "且".join(f"{name}{states[plan['checks'][key]]}"
-                                         for name, key in (("安全帽", "helmet"), ("反光背心", "vest"), ("工作服", "workwear"))
-                                         if key in plan["checks"])
+        operator = "或" if plan.get("any_check") else "且"
+        explanation += " · " + operator.join(name + PPE_STATES[plan["checks"][key]]
+                                              for key, name in PPE_NAMES.items() if key in plan["checks"])
         if any((i, key) in lead_in for i, _, key, _ in hits):
             explanation += " · 回放包含连续可见、随后确认的穿戴画面，工地检查结论和确认时间保持原样"
             hits = [(i, t, key, label + " · 穿戴回溯" if (i, key) in lead_in else label)
