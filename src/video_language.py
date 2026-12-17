@@ -406,10 +406,16 @@ def compile_request(model, question, record, selected_track):
     infer_change = bool(equipment and action)
     prompt = PROMPT + (MOTION_PROMPT if infer_motion else "") + (CHANGE_PROMPT if infer_change else "")
     proximity = re.search(f"{video_proximity.APPROACH}|{video_proximity.DEPART}", question)
+    order = video_proximity.requested_order(question)
+    if order and not selected_track:
+        raise QueryError("请先选择具体轨迹作为距离参照。")
     bound = None
     if proximity:
         payload["question"], bound = video_proximity.bind_sequence(question)
     schema = dict(target="person", track=None, start=0, end=None, checks={}, visual=None, follow=False)
+    if order:
+        prompt += video_proximity.ORDER_PROMPT
+        schema["distance"] = dict(reference="selected", order=order)
     if infer_motion:
         schema["motion"] = None
     if infer_change:
@@ -440,6 +446,11 @@ def compile_request(model, question, record, selected_track):
         if first and first[1] != motion[0]:
             raise QueryError("模型理解的起始方向与原句不一致，请重新描述。")
     target, track, checks = plan["target"], plan["track"], plan["checks"]
+    if order:
+        if (plan["distance"] != schema["distance"] or track is not None or not target
+                or re.search(r"最[近远]|选中的目标|离他|离她|离它", str(plan["visual"]))):
+            raise QueryError("未确认距离排序或参照对象，请明确要框选谁。")
+        plan["distance"] = (selected_track, order)
     if proximity:
         video_proximity.validate_proximity(plan, question, labels)
     if (motion or plan.get("change") or plan.get("proximity")) and track == "selected" and not (
@@ -447,7 +458,7 @@ def compile_request(model, question, record, selected_track):
         plan["track"] = track = None
     if target is not None and target not in labels:
         raise QueryError("当前视频没有该类别的记录，请用目标名称重新识别原视频。")
-    if track == "selected" or (explicit and track is None):
+    if track == "selected" or (explicit and track is None and not order):
         if not selected_track:
             raise QueryError("请先选中一条轨迹再追问。")
         plan["track"] = selected_track

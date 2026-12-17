@@ -8,6 +8,26 @@ from src.camera_vocabulary import NOUNS
 
 APPROACH = r"靠近|接近|走近|凑近|走到.{1,10}(?:旁边|附近|跟前)|朝.{1,10}走去"
 DEPART = r"远离|走远|走开|离去|离开|拉开距离"
+ORDER_PROMPT = """
+另加 distance 字段，格式 {"reference":"selected","order":"近"}。
+“他附近谁离得最近”表示按离选中对象的距离找人，target=person，track=null，order=近。
+“穿蓝衣的师傅里，哪个离她最远，跟上去”则 order=远，visual=穿蓝衣，follow=true。
+参照物仅可为 selected，不是框选主体。距离排序不可重复写入 visual。
+最近若仅表示时间、参照物不明、要求多个名次或有其他歧义，返回 unsupported。
+"""
+
+
+def requested_order(question):
+    if not re.search(r"选中的目标|刚才那个人|(?<!其)[他她它](?!们)", question):
+        return None
+    orders = re.findall(r"最([近远])", question)
+    if not orders or not re.search(r"离|相距|附近|身边|旁边|跟.{1,8}最[近远]|和.{1,8}最[近远]", question):
+        return None
+    if len(orders) != 1 or re.search(r"不(?:是)?最|第二|倒数|最[近远]的?[两二三四五六七八九十\d]+[个位名辆]", question):
+        raise QueryError("请明确要找最近或最远的一个目标。")
+    return orders[0]
+
+
 PROMPT = """
 另加字段 proximity={"reference":"excavator","sequence":"近远"}。
 target 是要框选的主体，reference 是候选类别中作为参照物的英文名称。

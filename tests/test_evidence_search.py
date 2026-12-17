@@ -476,6 +476,26 @@ class ConversationalSearchTests(unittest.TestCase):
         for direction in '左右':
             self.assertFalse(moving_tracks(frames, direction, 0, None))
 
+    def test_model_distance_order_binds_reference_but_never_selects_it(self):
+        from unittest.mock import patch
+        self.plan.update(start=0, end=None, checks={}, follow=False, visual=None,
+                         distance=dict(reference="selected", order="近"))
+        for i, frame in enumerate(self.video.record["frames"]):
+            for n, x in enumerate(([15, 50] if i == 0 else [50, 15]), 2):
+                frame["persons"].append(dict(track_id=f"1:{n}", bbox=[x, 0, x+9, 10]))
+        def query(text):
+            return [key.split("|")[2] for _, key in search_video(
+                self.video.record, text, selected_track="1:1", video=self.video)[1]]
+        with patch("src.model_providers.get_vlm", return_value=self.model):
+            self.assertEqual(query("他附近谁离得最近？"), ["1:2", "1:3", "1:3", "1:3"])
+            self.assertEqual(query("哪个工人离轨迹1:2最近，跟住他"), ["1:1"]*4)
+            self.assertIn("distance", self.model.generate.call_args.args[0])
+            with self.assertRaisesRegex(ValueError, "排序"):
+                query("这群人里谁离他最远")
+            self.plan["track"] = "selected"
+            with self.assertRaisesRegex(ValueError, "参照"):
+                query("他附近谁离得最近")
+
     def test_distance_orders_verified_candidates_without_reference(self):
         from unittest.mock import patch
         self.plan.update(start=0, end=None, checks={}, follow=False)

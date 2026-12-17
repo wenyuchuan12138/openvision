@@ -38,6 +38,16 @@ def check_motion(failed=None):
         for i, x in enumerate([10, 25, 40, 25, 10])]
     record = dict(id="motion", frames=frames)
     video = SimpleNamespace(record=record, active=False)
+    ordered = SimpleNamespace(active=False, record=dict(id="order", frames=[
+        dict(time=i, persons=[dict(track_id=f"1:{n}", bbox=[x, 0, x+10, 40])
+                              for n, x in enumerate(xs, 1)])
+        for i, xs in enumerate([(0, 20, 60), (0, 60, 20)])]))
+    for question, expected in [
+        ("他附近谁离得最近？", ["order|0|1:2|1.0", "order|1|1:3"]),
+        ("这些工人里哪个离他最远，帮我跟住", ["order|0|1:3", "order|1|1:3"]),
+    ]:
+        if not check_case(ordered, question, expected, selected_track="1:1"):
+            failed.append(question)
     for question, track in [("帮我跟住往右走的那个师傅", "1:1"), ("盯住向左移动的工人", "1:2"),
                             ("跟住先往左走然后掉头往右走的工人", "1:2"),
                             ("找出先往右走再往左走的工人", "1:1"),
