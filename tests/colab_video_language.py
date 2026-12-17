@@ -109,6 +109,8 @@ def main():
             ("跟住所有穿黑西装的人", ["probe|0|1:1", "probe|0|1:2", "probe|1|1:1", "probe|1|1:2"]),
             ("每一帧只看画面左边那个人", ["probe|0|1:1|1.0|左", "probe|1|1:2|inf|左"]),
             ("找一下穿红色外套的人", []),
+            ("穿红色外套的人里，谁离他最近？", []),
+            ("穿黑西装的人里，谁离他最近？", ["probe|0|1:1", "probe|1|1:1"]),
         ]:
             if not check_case(video, question, expected, selected_track="1:2"):
                 failed.append(question)

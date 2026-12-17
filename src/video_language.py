@@ -367,7 +367,15 @@ def redundant_visual(visual, plan):
     return False
 
 
-OUTFIT = r"(?:没(?:有)?|未)?穿(?:着|了)?[^，。？！,、或和的]{0,14}?(?:上衣|衣服|外套|裤子|裤|衬衫|短袖|长袖|夹克|卫衣|裙子|T恤|t恤|毛衣|大衣)"
+OUTFIT = r"(?:没(?:有)?|未)?穿(?:着|了)?[^，。？！,、或和的]{0,14}?(?:上衣|衣服|外套|裤子|裤|衬衫|短袖|长袖|夹克|卫衣|裙子|T恤|t恤|毛衣|大衣|西装|[红黄蓝绿黑白灰紫橙]衣)"
+
+
+def bind_candidate_outfit(question):
+    """Isolate an explicit candidate pool before asking the model about its ranking."""
+    pool = re.match(rf"^(?:请|帮我|麻烦|在|从|这些|那些)*({OUTFIT})的?(?:工人|师傅|人们|人|小哥|人员)(?:当中|里面|里|中)", question)
+    if not pool:
+        return question, None
+    return "这些工人中" + question[pool.end():], pool[1]
 
 
 def compile_request(model, question, record, selected_track):
@@ -409,9 +417,12 @@ def compile_request(model, question, record, selected_track):
     order = video_proximity.requested_order(question)
     if order and not selected_track:
         raise QueryError("请先选择具体轨迹作为距离参照。")
+    pool_outfit = None
+    if order:
+        payload["question"], pool_outfit = bind_candidate_outfit(question)
     bound = None
     if proximity:
-        payload["question"], bound = video_proximity.bind_sequence(question)
+        payload["question"], bound = video_proximity.bind_sequence(payload["question"])
     schema = dict(target="person", track=None, start=0, end=None, checks={}, visual=None, follow=False)
     if order:
         prompt += video_proximity.ORDER_PROMPT
@@ -523,6 +534,11 @@ def compile_request(model, question, record, selected_track):
         plan["visual"] = clothing[1]
     if plan["visual"] is not None:
         plan["visual"] = validate_plan({"attributes": [plan["visual"]]})
+    if pool_outfit:
+        if target != "person":
+            raise QueryError("衣着条件要求框选人员，请明确参照对象。")
+        attributes = plan["visual"].attributes if plan["visual"] else []
+        plan["visual"] = validate_plan({"attributes": list(dict.fromkeys([pool_outfit, *attributes]))})
     return plan
 
 
@@ -860,7 +876,7 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
             hits = [(i, t, key, label + " · 穿戴回溯" if (i, key) in lead_in else label)
                     for i, t, key, label in hits]
     if plan["visual"]:
-        explanation += " · " + plan["visual"].attributes[0]
+        explanation += " · " + "且".join(plan["visual"].attributes)
     if uncertain:
         explanation += f" · {uncertain} 个候选无法确认"
     if reviewed:

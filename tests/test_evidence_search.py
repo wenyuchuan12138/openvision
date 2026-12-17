@@ -496,6 +496,26 @@ class ConversationalSearchTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "参照"):
                 query("他附近谁离得最近")
 
+    def test_candidate_pool_outfit_is_verified_even_when_model_omits_it(self):
+        from unittest.mock import patch
+        self.plan.update(start=0, end=None, checks={}, follow=True, visual=None,
+                         distance=dict(reference="selected", order="远"))
+        for frame in self.video.record["frames"]:
+            frame["persons"].extend([dict(track_id="1:2", bbox=[12, 0, 21, 10]),
+                                     dict(track_id="1:3", bbox=[30, 0, 39, 10])])
+        self.model.verify.return_value = {1: {"status": "match"}, 2: {"status": "no_match"}}
+        with patch("src.model_providers.get_vlm", return_value=self.model):
+            for outfit, extra in [("穿蓝衣", None), ("没穿黑西装", "拿着手机")]:
+                self.plan["visual"] = extra
+                question = f"{outfit}的师傅里，哪个{(extra + '的') if extra else ''}离他最远，跟住"
+                summary, hits = search_video(self.video.record, question,
+                                             selected_track="1:1", video=self.video)
+                self.assertNotIn(outfit, self.model.generate.call_args.args[1]["question"])
+                self.assertEqual(self.model.verify.call_args.args[2].attributes,
+                                 [outfit, extra] if extra else [outfit])
+                self.assertIn(outfit, summary)
+                self.assertEqual([key for _, key in hits], [f"v|{i}|1:2" for i in range(4)])
+
     def test_distance_orders_verified_candidates_without_reference(self):
         from unittest.mock import patch
         self.plan.update(start=0, end=None, checks={}, follow=False)
