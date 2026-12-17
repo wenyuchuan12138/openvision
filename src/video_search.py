@@ -2,7 +2,6 @@
 import re
 
 from src.query_plan import ALIASES
-from src.video_reports import KINDS
 
 
 def seconds_value(value):
@@ -57,17 +56,13 @@ def search_video(record, question, *, video=None, selected_track=None):
         question = text
     text = re.sub(r"^(?:请|帮我|继续|跟着|跟住|跟拍|只看|只显示|盯住|追踪|跟踪|搜索|寻找|找出|查找|统计|视频中|视频里|一共|出现了|有|多少|几|所有(?!物体)|全部|辆|个|名|只|的)+", "", text.strip())
     text = re.sub(r"(?:什么时候出现|在哪里|有多少人|有多少个|有几辆|有多少辆|有几个|数量)$", "", text.strip()).strip()
-    missing = re.fullmatch(r"(?:没有|未|没)(?:佩戴|穿戴|穿|戴)(安全帽|反光背心|背心|工作服)(?:的)?(?:人员|人|工人)?", text)
+    from src.video_language import explicit_ppe, follow_intent, match_plan
+    checks = explicit_ppe(text) if record.get("scene") != "general" else None
     track = re.fullmatch(r"(?:轨迹|编号)?\s*[t#]?\s*(\d+)\s*[:：]\s*(\d+)", text)
     track_id = f"{track[1]}:{track[2]}" if track else None
-    check = None
-    if missing:
-        check = {"安全帽": "helmet", "背心": "vest", "反光背心": "vest", "工作服": "workwear"}[missing[1]]
-        if not any(check in p.get("decision", {}).get("checks", {}) for f in frames for p in f.get("persons", [])):
-            raise ValueError("关键帧缺少该项穿戴检查，请在工地模式启用对应检查。")
     target = ALIASES.get(text, text)
     labels = {obj["label"].lower() for frame in frames for obj in frame.get("objects", [])}
-    if not track_id and not check and text not in ALIASES and target not in labels and target not in ALIASES.values() and text != "所有物体":
+    if not track_id and not checks and text not in ALIASES and target not in labels and target not in ALIASES.values() and text != "所有物体":
         if video is None:
             raise ValueError("请使用已识别的类别或穿戴条件，可加时间范围。")
         from src.video_language import conversational_hits
@@ -83,13 +78,11 @@ def search_video(record, question, *, video=None, selected_track=None):
         result = conversational_hits(
             record, question, original, selected_track, (start, end) if interval else None, source)
         return format_hits(record, *result)
-    from src.video_language import follow_intent, match_plan
-    if not track_id and follow_intent(question):
-        plan = dict(target="person" if check else None if text == "所有物体" else target,
-                    track=None, start=start, end=end, checks={check: "not_satisfied"} if check else {},
-                    follow=True, side=None, visual=None, motion=None)
-        hits, sampled, explanation, *_ = match_plan(record, question, plan)
-        return format_hits(record, hits, sampled, explanation, end=end)
+    if checks or (not track_id and follow_intent(question)):
+        plan = dict(target="person" if checks else None if text == "所有物体" else target,
+                    track=None, start=start, end=end, checks=checks or {},
+                    follow=follow_intent(question), side=None, visual=None, motion=None)
+        return format_hits(record, *match_plan(record, question, plan))
     hits = []
     sampled = 0
     for index, frame in enumerate(frames):
@@ -103,14 +96,10 @@ def search_video(record, question, *, video=None, selected_track=None):
             if track_id:
                 if str(obj["track_id"]) != track_id:
                     continue
-            elif check:
-                if obj.get("decision", {}).get("checks", {}).get(check) != "not_satisfied":
-                    continue
-                label = "疑似缺少" + KINDS[check]
             elif text != "所有物体" and ALIASES.get(label, label) != target:
                 continue
             hits.append((index, frame["time"], str(obj["track_id"]), label))
-    return format_hits(record, hits, sampled, end=end, continuous=bool(check))
+    return format_hits(record, hits, sampled, end=end)
 
 
 def format_hits(record, hits, sampled, explanation="", end=None, continuous=False, side=None, stops=None):

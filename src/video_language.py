@@ -31,6 +31,32 @@ MOTION_PROMPT = """
 """
 
 
+PPE_ITEMS = {"安全帽": "helmet", "反光背心": "vest", "反光马甲": "vest",
+             "背心": "vest", "工作服": "workwear"}
+PPE_CLAUSE = re.compile(r"(没有|没|未)?(佩戴|穿戴|穿|戴)(?:着|了)?(" + "|".join(PPE_ITEMS) + ")")
+
+
+def explicit_ppe(text):
+    """Bind only complete conjunctions; leave additional attributes for the language model."""
+    rest = re.sub(r"[，、,\s]", "", text)
+    rest = re.sub(r"^(?:请|帮我|给我|麻烦|找一下|找出|只看|只显示|跟住|盯住|跟着|追踪|跟踪|所有|全部|那些|那个)+", "", rest)
+    checks = {}
+    while match := PPE_CLAUSE.match(rest):
+        negative, verb, item = match.groups()
+        key = PPE_ITEMS[item]
+        if (key == "helmet" and verb == "穿") or (key != "helmet" and verb == "戴"):
+            return None
+        value = "not_satisfied" if negative else "satisfied"
+        if key in checks and checks[key] != value:
+            raise QueryError(f"{item}的穿戴条件相互矛盾，请分开查询。")
+        checks[key] = value
+        rest = rest[match.end():]
+        if re.fullmatch(r"的?(?:那[个位名]|那些)?(?:工人|人|人员|师傅|小哥)?", rest):
+            return checks
+        rest = re.sub(r"^(?:但是|但|而且|同时|并且|并|又|也|却|还|且)", "", rest)
+    return None
+
+
 def follow_intent(question, default=False):
     if re.search(r"每一?帧|逐帧|只在.*时|只看|只显示|只框", question):
         return False
@@ -397,6 +423,11 @@ def compile_request(model, question, record, selected_track):
         if first and first[1] != motion[0]:
             raise QueryError("模型理解的起始方向与原句不一致，请重新描述。")
     target, track, checks = plan["target"], plan["track"], plan["checks"]
+    literal = explicit_ppe(question) if record.get("scene") != "general" and not infer_change else None
+    if literal:
+        # Motion may already have been extracted before the model saw the remaining clauses.
+        target, track, checks = "person", None, literal
+        plan.update(target=target, track=track, checks=checks, visual=None)
     if proximity:
         video_proximity.validate_proximity(plan, question, labels)
     if (motion or plan.get("change") or plan.get("proximity")) and track == "selected" and not (
@@ -551,12 +582,47 @@ def review_outfit(model, frames, index, obj, image, frame_path, plan):
     return "unknown"
 
 
+def confirmed_wear_lead_in(frames, plan):
+    """Recover visible lead-in frames of a later confirmed run without editing safety decisions."""
+    pending, recovered = {}, set()
+    for index, frame in enumerate(frames):
+        if frame["time"] < plan["start"] or (plan["end"] is not None and frame["time"] > plan["end"]):
+            continue
+        next_pending = {}
+        for obj in frame.get("persons", []):
+            if not obj.get("association_reliable") or obj.get("pending_confirmation"):
+                continue
+            states = obj.get("decision", {}).get("checks", {})
+            if not all(obj.get("evidence", {}).get(k + "_status") == "present"
+                       and states.get(k) in ("satisfied", "unknown") for k in plan["checks"]):
+                continue
+            track = str(obj["track_id"])
+            start = pending.get(track, index)
+            if start < index and not 0 < frame["time"] - frames[index-1]["time"] <= 2:
+                start = index
+            if all(states[k] == "satisfied" for k in plan["checks"]):
+                recovered.update((i, track) for i in range(start, index))
+            else:
+                next_pending[track] = start
+        pending = next_pending
+    return recovered
+
+
 def match_plan(record, question, plan, model=None, frame_path=None, source_video=None):
+    if plan["checks"]:
+        available = {key for frame in record["frames"] for obj in frame.get("objects", frame.get("persons", []))
+                     for key in obj.get("decision", {}).get("checks", {})}
+        if not plan["checks"].keys() <= available:
+            raise QueryError("关键帧缺少所需穿戴检查，请在工地模式启用全部查询项目。")
     multiple = all_instances(question)
     if multiple and plan["track"] is not None:
         raise QueryError("请明确是跟踪所有匹配目标，还是指定一条轨迹。")
     change = plan.get("change")
     relation = plan.get("proximity")
+    lead_in = set()
+    if (set(plan["checks"].values()) == {"satisfied"} and not
+            (change or relation or plan["visual"] or plan["motion"] or plan["side"] or plan.get("rank"))):
+        lead_in = confirmed_wear_lead_in(record["frames"], plan)
     nearby = video_proximity.proximity_hits(record["frames"], plan) if relation else None
     changed = changed_tracks(record["frames"], change, plan["start"], plan["end"]) if change else None
     moving = offsets = None
@@ -608,7 +674,7 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
             if nearby is not None and (index, track) not in nearby:
                 continue
             checks = obj.get("decision", {}).get("checks", {})
-            if any(checks.get(k) != v for k, v in plan["checks"].items()):
+            if (index, track) not in lead_in and any(checks.get(k) != v for k, v in plan["checks"].items()):
                 continue
             candidates.append(dict(obj, label=label, object_id=len(candidates)+1))
         if not candidates:
@@ -725,6 +791,15 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
                 explanation += " 背景不足，无法判断：" + "、".join(skipped[:5]) + " 秒" + ("等" if len(skipped) > 5 else "")
     if plan["side"]:
         explanation += f" · 框中心在画面{plan['side']}半区"
+    if plan["checks"]:
+        states = {"satisfied": "符合", "not_satisfied": "疑似缺失", "unknown": "待核实"}
+        explanation += " · " + "且".join(f"{name}{states[plan['checks'][key]]}"
+                                         for name, key in (("安全帽", "helmet"), ("反光背心", "vest"), ("工作服", "workwear"))
+                                         if key in plan["checks"])
+        if any((i, key) in lead_in for i, _, key, _ in hits):
+            explanation += " · 回放包含连续可见、随后确认的穿戴画面，工地检查结论和确认时间保持原样"
+            hits = [(i, t, key, label + " · 穿戴回溯" if (i, key) in lead_in else label)
+                    for i, t, key, label in hits]
     if plan["visual"]:
         explanation += " · " + plan["visual"].attributes[0]
     if uncertain:

@@ -72,6 +72,48 @@ class EvidenceTests(unittest.TestCase):
         _, choices = search_video(dict(id="v", frames=frames), "找出没有戴安全帽的人")
         self.assertEqual([key for _, key in choices], ["v|1|1:1|2.0"])
 
+    def test_multiple_ppe_conditions_must_hold_on_the_same_person(self):
+        def worker(n, helmet, vest):
+            return dict(track_id=f"1:{n}", decision=dict(checks=dict(helmet=helmet, vest=vest)))
+        yes, no, unsure = "satisfied", "not_satisfied", "unknown"
+        record = dict(id="v", scene="construction", frames=[
+            dict(time=0, persons=[worker(1, no, yes), worker(2, no, unsure), worker(3, yes, yes)]),
+            dict(time=1, persons=[worker(1, yes, yes), worker(2, no, no), worker(3, unsure, yes)])])
+        for text in ("只看没戴安全帽但穿了反光背心的工人", "找一下穿着反光马甲、未佩戴安全帽的师傅"):
+            summary, choices = search_video(record, text)
+            self.assertEqual([key for _, key in choices], ["v|0|1:1|1.0"])
+            self.assertIn("安全帽疑似缺失且反光背心符合", summary)
+        _, choices = search_video(record, "盯住穿反光背心却没戴安全帽的那位")
+        self.assertEqual([key for _, key in choices], ["v|0|1:1", "v|1|1:1"])
+        with self.assertRaisesRegex(ValueError, "矛盾"):
+            search_video(record, "戴了安全帽又没戴安全帽的人")
+        with self.assertRaisesRegex(ValueError, "缺少"):
+            search_video(record, "戴安全帽并且穿工作服的工人")
+        with self.assertRaises(ValueError):
+            search_video(record, "没戴安全帽或穿反光背心的工人")
+
+    def test_confirmed_wear_lead_in_requires_unbroken_positive_evidence(self):
+        import copy
+        frames = [dict(time=i, persons=[dict(
+            track_id="1:1", association_reliable=True,
+            evidence=dict(helmet_status="present", vest_status="present"),
+            decision=dict(checks=dict(helmet="satisfied" if i == 2 else "unknown", vest="satisfied"))
+        )]) for i in range(3)]
+        record = dict(id="v", frames=frames)
+        original = copy.deepcopy(record)
+        question = "只看戴安全帽且穿背心的人"
+        _, hits = search_video(record, question)
+        self.assertEqual(len(hits), 3)
+        self.assertIn("穿戴回溯", hits[0][0])
+        self.assertEqual(record, original)
+        self.assertFalse(search_video(record, "零到一秒" + question)[1])
+        self.assertFalse(search_video(record, "只看没戴安全帽且穿背心的人")[1])
+        for update in [dict(association_reliable=False), dict(track_id="2:1"),
+                       dict(evidence=dict(vest_status="unknown", helmet_status="present"))]:
+            test = copy.deepcopy(record)
+            test["frames"][1]["persons"][0].update(update)
+            self.assertEqual([key for _, key in search_video(test, question)[1]], ["v|2|1:1"])
+
     def test_filter_stops_each_track_independently(self):
         frames = [dict(time=i, persons=[
             dict(track_id=track, decision=dict(checks={"helmet": "not_satisfied"}))
@@ -371,6 +413,21 @@ class ConversationalSearchTests(unittest.TestCase):
             self.assertEqual(self.model.generate.call_args.args[1]["question"], "跟住师傅")
             with self.assertRaisesRegex(ValueError, "方向"):
                 search_video(self.video.record, "往右走或者往左走的人", video=self.video)
+
+    def test_motion_with_explicit_ppe_overrides_dropped_and_reversed_checks(self):
+        from unittest.mock import patch
+        self.plan.update(start=0, end=None, checks={"helmet": "satisfied"}, visual=None)
+        for i, frame in enumerate(self.video.record["frames"]):
+            frame["persons"] = [
+                dict(track_id=f"1:{n}", bbox=[3*i, 0, 10+3*i, 10],
+                     decision=dict(checks=dict(helmet=helmet, vest=vest)))
+                for n, (helmet, vest) in enumerate([("not_satisfied", "satisfied"),
+                                                    ("satisfied", "satisfied"),
+                                                    ("not_satisfied", "unknown")], 1)]
+        with patch("src.model_providers.get_vlm", return_value=self.model):
+            _, hits = search_video(self.video.record, "跟住往右走的没戴安全帽但穿着反光背心的师傅", video=self.video)
+            self.assertEqual([key for _, key in hits], [f"v|{i}|1:1" for i in range(4)])
+            self.model.verify.assert_not_called()
 
     def test_turn_requires_one_continuous_track_and_order(self):
         from unittest.mock import patch

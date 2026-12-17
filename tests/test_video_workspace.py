@@ -124,6 +124,32 @@ class VideoTests(unittest.TestCase):
             finally:
                 workspace.close()
 
+    def test_site_flow_gap_keeps_previous_inspection_and_requires_a_close_endpoint(self):
+        from src.supervision_video import H264PreviewWriter
+        written = []
+        detections = iter([detect(None)] * 5 + [[], detect(None)])
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'clip.avi'
+            video(path, count=35)
+            workspace = VideoWorkspace(Path(root)/'store', API(), lambda _: next(detections), FakeTracker)
+            try:
+                with patch('src.supervision_video.propagate_boxes', return_value=[]), \
+                     patch.object(H264PreviewWriter, 'write_annotated',
+                                  lambda writer, frame, items, annotator, timestamp: written.append(items)):
+                    workspace.start(path, scene='construction', tracking_fps=2, evidence_fps=2)
+                    workspace.worker.join(20)
+                record = workspace.snapshot()
+                self.assertEqual(record['status'], 'success', record['error'])
+                self.assertEqual(len(written), 35)
+                self.assertTrue(all(items and items[0]['track_id'] == '1:1' for items in written[:21]))
+                self.assertEqual(written[19][0]['status'], written[15][0]['status'])
+                self.assertNotEqual(written[19][0]['status'], written[20][0]['status'])
+                self.assertFalse(any(written[21:30]))
+                self.assertFalse(any(written[31:]))
+                self.assertEqual(len(record['frames']), 7)
+            finally:
+                workspace.close()
+
     def test_flow_gap_bridges_confirmed_endpoints_only_in_preview(self):
         from src.supervision_video import H264PreviewWriter
 

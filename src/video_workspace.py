@@ -225,9 +225,10 @@ class VideoWorkspace:
                             continue
                         fraction = (timestamp - start) / (end - start)
                         box = [a + (b - a) * fraction for a, b in zip(before['bbox'], after['bbox'])]
-                        if not any(label_key(item['label']) == label_key(after['label'])
+                        if not any(label_key(item.get('label', 'person')) == label_key(after.get('label', 'person'))
                                    and calculate_iou(box, item['bbox']) >= .3 for item in visible):
-                            visible.append({**after, 'bbox': box})
+                            # A later inspection must not change an earlier PPE decision.
+                            visible.append({**(after if general else before), 'bbox': box})
                     emit_frame(frame, visible, timestamp)
                 if waiting_spool is not None:
                     waiting_spool.seek(0)
@@ -235,7 +236,7 @@ class VideoWorkspace:
 
             def write_preview(frame, items, timestamp):
                 nonlocal waiting_bytes, waiting_spool
-                flow_gap = general and not anchors.keys() <= {item['track_id'] for item in items}
+                flow_gap = not anchors.keys() <= {item['track_id'] for item in items}
                 if waiting_frames or flow_gap or any(item.get('pending_confirmation') for item in items):
                     frame, items = preview_writer.prepare_overlay(frame, items)
                     if waiting_bytes + frame.nbytes <= PREVIEW_BUFFER_LIMIT:
@@ -250,6 +251,20 @@ class VideoWorkspace:
                     flush_waiting()
                 visible = [item for item in items if not item.get('pending_confirmation')]
                 emit_frame(frame, visible, timestamp)
+
+            def confirm_positions(frame, items, timestamp):
+                nonlocal anchors
+                _, scaled = preview_writer.prepare_overlay(frame, items)
+                confirmed = {item['track_id']: item for item in scaled if not item.get('pending_confirmation')}
+                bridges = []
+                max_gap, min_iou = (1.1, .3) if general else (.6, .55)
+                for track_id in anchors.keys() & confirmed.keys():
+                    start, before = anchors[track_id]
+                    after = confirmed[track_id]
+                    if timestamp - start <= max_gap and calculate_iou(before['bbox'], after['bbox']) >= min_iou:
+                        bridges.append((start, before, timestamp, after))
+                flush_waiting(confirmed, bridges)
+                anchors = {track_id: (timestamp, item) for track_id, item in confirmed.items()}
 
             latest_sv_items = []
             previous_gray = None
@@ -347,16 +362,7 @@ class VideoWorkspace:
                         motion_boxes=motion_boxes, save_evidence=is_evidence_step,
                     )
                     stored_bytes += delta_bytes
-                    _, scaled = preview_writer.prepare_overlay(work_bgr, latest_sv_items)
-                    confirmed = {item['track_id']: item for item in scaled if not item['pending_confirmation']}
-                    bridges = []
-                    for track_id in anchors.keys() & confirmed.keys():
-                        start, before = anchors[track_id]
-                        after = confirmed[track_id]
-                        if timestamp - start <= 1.1 and calculate_iou(before['bbox'], after['bbox']) >= .3:
-                            bridges.append((start, before, timestamp, after))
-                    flush_waiting(confirmed, bridges)
-                    anchors = {track_id: (timestamp, item) for track_id, item in confirmed.items()}
+                    confirm_positions(work_bgr, latest_sv_items, timestamp)
                     detected_ids = {item['track_id'] for item in latest_sv_items}
                     missed = [
                         {**item, 'pending_confirmation': True}
@@ -444,6 +450,7 @@ class VideoWorkspace:
                         for tr in tracked
                     ]
                 if preview_writer is not None:
+                    confirm_positions(work_bgr, latest_sv_items, timestamp)
                     emit_frame(work_bgr, latest_sv_items, timestamp)
                 with self.guard:
                     r['processed_seconds'] = timestamp
