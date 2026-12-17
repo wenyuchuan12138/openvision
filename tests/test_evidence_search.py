@@ -421,6 +421,28 @@ class ConversationalSearchTests(unittest.TestCase):
             "v|1|1:1|2.0", "v|1|1:2|2.0", "v|2|1:1|2.0", "v|2|1:2|2.0", "v|2|1:3|2.0"])
         self.assertEqual([obj["track_id"] for obj in self.model.verify.call_args.args[1]], ["1:3"])
 
+    def test_outfit_requires_current_evidence_and_continuous_identity(self):
+        self.model.verify.return_value = {1: {"status": "unknown"}}
+        proof = dict(status="match", visible_now=True, same_outfit=True)
+        self.model.generate.side_effect = [self.plan.copy(), proof]
+        summary, hits = self.search()
+        self.assertIn("相邻帧", summary)
+        self.assertEqual([key for _, key in hits], ["v|1|1:1|2.0", "v|2|1:1|2.0"])
+        self.assertEqual(len(self.model.generate.call_args.args[2]), 2)
+        for field in ("visible_now", "same_outfit"):
+            self.model.generate.side_effect = [self.plan.copy(), {**proof, field: False}]
+            self.assertFalse(self.search()[1])
+        second = self.video.record["frames"][2]
+        person = second["persons"][0]
+        for changes in (dict(track_id="2:1"), dict(bbox=[15, 15, 25, 25]), dict(pending_confirmation=True)):
+            second["persons"] = [{**person, **changes}]
+            self.model.generate.side_effect = [self.plan.copy()]
+            self.assertFalse(self.search()[1])
+        second["persons"] = [person]
+        second["time"] = 2.1  # Outside the spoken interval, still within 1.25 s of frame 1.
+        self.model.generate.side_effect = [self.plan.copy()]
+        self.assertFalse(self.search()[1])
+
     def test_wait_for_visual_disambiguation_without_switching(self):
         first, second = self.video.record["frames"][1:3]
         person = first["persons"][0]
