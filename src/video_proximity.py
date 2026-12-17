@@ -3,6 +3,7 @@ import math
 import re
 
 from src.query_plan import ALIASES, QueryError
+from src.camera_vocabulary import NOUNS
 
 
 APPROACH = r"靠近|接近|走近|凑近|走到.{1,10}(?:旁边|附近|跟前)|朝.{1,10}走去"
@@ -15,6 +16,24 @@ sequence 只用 近、远、近远、远近，表示画面中两者距离的变�
 距离变化不要重复写入 visual。仅静态位置关系或离开画面时 proximity=null，保留原限制。
 涉及实际米数、参照物的特定外观、多个参照物或无法判断时返回 unsupported。
 """
+
+
+def bind_sequence(question):
+    """Keep explicit two-leg paths out of the single-image verification request."""
+    match = re.search(
+        r"(?:先)?(?P<first>靠近|接近|走近|凑近|远离|离开)(?:了)?(?:那台|那辆|一台|一辆)?"
+        r"(?P<noun>[^，,。]{1,15}?)(?:之后|然后|后来|后|，|,)?(?:又|再|接着|随后)?"
+        r"(?P<second>走远|走开|远离|离开|离去|靠近|走近|接近)(?:了)?(?=的|[，,。]|$)", question)
+    if not match or match["noun"] not in NOUNS:
+        return question, None
+    if re.search(r"没|别|不|未|排除|或者", question[:match.start()][-3:]):
+        raise QueryError("无法确定被否定的距离变化，请分开查询。")
+    sequence = "".join("近" if re.fullmatch(APPROACH, word) else "远"
+                       for word in match.group("first", "second"))
+    if sequence[0] == sequence[1]:
+        return question, None
+    rest = question[:match.start()] + question[match.end():].removeprefix("的")
+    return rest, dict(reference=NOUNS[match["noun"]], sequence=sequence)
 
 
 def validate_proximity(plan, question, labels):

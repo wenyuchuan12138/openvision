@@ -8,7 +8,13 @@ from PIL import Image, ImageOps
 from src.video_search import search_video
 
 
+def no_image(index, original):
+    raise ValueError(f"纯轨迹条件意外请求视觉复核，关键帧 {index}")
+
+
 def check_case(video, question, expected, selected_track=None):
+    if not hasattr(video, "frame_path"):
+        video.frame_path = no_image
     try:
         summary, hits = search_video(video.record, question, video=video, selected_track=selected_track)
     except ValueError as error:
