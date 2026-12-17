@@ -349,7 +349,7 @@ def compile_request(model, question, record, selected_track):
         if len(motion) == 2 and motion[0] != motion[1] and TURN.search(question):
             question = TURN.sub("", question)
         elif len(motion) == 1 and not reversal and not re.search(r"先.+再", question):
-            question = re.sub(r"(?:正在|正)?" + MOTION.pattern + r"的?(?:[那这][个位])?", "", question)
+            question = re.sub(r"(?:(?:在画面[中里]|相对画面))?(?:正在|正)?" + MOTION.pattern + r"的?(?:[那这][个位])?", "", question)
         elif len(motion) == 1 and reversal:
             motion = []
         else:
@@ -462,8 +462,25 @@ def compile_request(model, question, record, selected_track):
     return plan
 
 
-def conversational_hits(record, question, model, frame_path, selected_track, interval, source_video=None):
-    plan = compile_request(model, question, record, selected_track)
+def conversational_hits(record, question, frame_path, selected_track, interval, source_video=None):
+    from src.model_providers import get_vlm
+    # Complete screen-motion requests need only the existing timeline.
+    match = re.fullmatch(r"(?:请|帮我)?(?:找出|只看|跟住|盯住|跟踪|追踪|只显示)?(?:所有|全部)?"
+                         r"(?:在画面[中里]|相对画面)" + MOTION.pattern + r"的(.+?)[。？！]?", question.strip())
+    target = ALIASES.get(match[2], match[2]) if match else None
+    if target in ("工人", "师傅", "人员", "行人"):
+        target = "person"
+    model = None
+    if match and any(obj.get("label", "person").lower() == target for frame in record["frames"]
+                     for obj in frame.get("objects", frame.get("persons", []))):
+        plan = dict(target=target, track=None, start=0, end=None, checks={}, visual=None,
+                    side=None, follow=follow_intent(question), motion=match[1])
+    else:
+        with MODEL_LOCK:
+            model = get_vlm()
+        if model is None:
+            raise QueryError("口语和外观检索需要在 Colab 第 3 步启用视觉模型。")
+        plan = compile_request(model, question, record, selected_track)
     if interval:
         plan["start"], plan["end"] = interval
     return match_plan(record, question, plan, model, frame_path, source_video)

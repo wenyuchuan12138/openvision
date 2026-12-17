@@ -61,14 +61,8 @@ def search_video(record, question, *, video=None, selected_track=None):
     if not track_id and not check and text not in ALIASES and target not in labels and target not in ALIASES.values() and text != "所有物体":
         if video is None:
             raise ValueError("请使用已识别的类别或穿戴条件，可加时间范围。")
-        from src.model_providers import get_vlm
-        from src.execution_context import MODEL_LOCK
         from src.video_language import conversational_hits
 
-        with MODEL_LOCK:
-            model = get_vlm()
-        if model is None:
-            raise ValueError("口语和外观检索需要在 Colab 第 3 步启用视觉模型。")
         def original(index):
             if video.active or (video.record or {}).get("id") != record["id"]:
                 raise ValueError("视频已切换，请重新查询。")
@@ -78,7 +72,7 @@ def search_video(record, question, *, video=None, selected_track=None):
         if record.get("source_sha256"):
             source = next((video.directory / record["id"]).glob("source.*"), None)
         result = conversational_hits(
-            record, question, model, original, selected_track, (start, end) if interval else None, source)
+            record, question, original, selected_track, (start, end) if interval else None, source)
         return format_hits(record, *result)
     hits = []
     sampled = 0

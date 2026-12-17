@@ -78,6 +78,21 @@ class EvidenceTests(unittest.TestCase):
                 ctrl.close()
 
 class ConversationalSearchTests(unittest.TestCase):
+    def test_without_vlm_only_exact_screen_motion_is_accepted(self):
+        from unittest.mock import patch
+        for frame, x in zip(self.video.record["frames"], (80, 60, 40, 80)):
+            frame["persons"][0]["bbox"] = [x, 0, x+10, 10]
+        with patch("src.model_providers.get_vlm", return_value=None) as provider:
+            def query(text):
+                return search_video(self.video.record, text, video=self.video)[1]
+            self.assertEqual(len(query("只看在画面中向左移动的工人")), 3)
+            self.assertEqual(len(query("跟住所有在画面中向左移动的工人")), 4)
+            provider.assert_not_called()
+            for text in ("只看在画面中向左移动的蓝衣工人", "别跟住在画面中向左移动的工人",
+                         "只看在画面中向左移动的工人和汽车"):
+                with self.assertRaisesRegex(ValueError, "视觉模型"):
+                    query(text)
+
     def test_screen_segment_trims_reversal_but_follow_keeps_tracking(self):
         import json
         from unittest.mock import patch
