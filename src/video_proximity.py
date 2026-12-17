@@ -104,7 +104,17 @@ def _gap(box, reference):
     return math.hypot(max(a-right, x-c, 0), max(b-bottom, y-d, 0)) / max(1, right-x, bottom-y)
 
 
-def proximity_hits(frames, plan):
+def _subject_step(previous, reference, current, transform):
+    """Hold the old reference fixed in the new camera view to isolate subject motion."""
+    a, b, dx, dy = transform
+    def project(point):
+        x, y = point
+        return a*x + b*y + dx, -b*x + a*y + dy
+    anchor = project(reference)
+    return math.dist(current, anchor) - math.dist(project(previous), anchor)
+
+
+def proximity_hits(frames, plan, offsets=None):
     relation = plan["proximity"]
     sequence = relation["sequence"]
     previous, hits = {}, set()
@@ -119,6 +129,7 @@ def proximity_hits(frames, plan):
             label = obj.get("label", "person").lower()
             groups.setdefault(ALIASES.get(label, label), {})[str(obj["track_id"])] = obj["bbox"]
         current = {}
+        transform = (1, 0, 0, 0) if offsets is None else offsets.get(index)
         if "anchor" in relation:
             refs = {key: box for group in groups.values() for key, box in group.items()
                     if key == relation["anchor"]}
@@ -131,12 +142,19 @@ def proximity_hits(frames, plan):
                 if track == ref:
                     continue
                 gap = _gap(box, other)
+                center = ((box[0]+box[2])/2, (box[1]+box[3])/2)
+                anchor = ((other[0]+other[2])/2, (other[1]+other[3])/2)
                 last = previous.get((track, ref))
                 direction, origin, initial_gap, first = None, index, gap, None
-                if last and 0 < now - last[0] <= 2:
-                    _, old_gap, previous_direction, origin, initial_gap, first = last
+                if last and transform is not None and 0 < now - last[0] <= 2:
+                    _, old_gap, previous_direction, origin, initial_gap, first, old_center, old_anchor = last
                     delta = gap - old_gap
-                    direction = "近" if delta <= -.04 else "远" if delta >= .04 else None
+                    step = _subject_step(old_center, old_anchor, center, transform)
+                    minimum = max(1, .02 * max(box[2]-box[0], box[3]-box[1]))
+                    if delta <= -.04 and step <= -minimum:
+                        direction = "近"
+                    elif delta >= .04 and step >= minimum:
+                        direction = "远"
                     if direction != previous_direction:
                         origin, initial_gap = index-1, old_gap
                         if first == -1:
@@ -153,6 +171,6 @@ def proximity_hits(frames, plan):
                         elif first is not None and len(sequence) == 2:
                             hits.update((i, track) for i in range(first, index+1))
                             first = -1
-                current[track, ref] = now, gap, direction, origin, initial_gap, first
+                current[track, ref] = now, gap, direction, origin, initial_gap, first, center, anchor
         previous = current
     return hits

@@ -11,6 +11,30 @@ from src.video_search import search_video
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_approach_requires_subject_motion_after_vertical_pan(self):
+        import numpy as np
+        from types import SimpleNamespace
+        texture = np.random.default_rng(12).integers(0, 256, (220, 320), dtype=np.uint8)
+        def person(n, y):
+            return dict(track_id=f"1:{n}", bbox=[80, y, 100, y+40])
+        frames = [dict(time=i, persons=[person(1, 20), person(2, 110-15*i)]) for i in range(3)]
+        record = dict(id="v", frames=frames)
+        self.assertFalse(search_video(record, "找走近他的人", selected_track="1:2")[1])
+        with tempfile.TemporaryDirectory() as folder:
+            def path(i, original=True):
+                return Path(folder) / f"{i}.png"
+            for i, frame in enumerate(frames):
+                top = 20-8*i
+                Image.fromarray(texture[top:top+180]).save(path(i))
+                frame.update(original=str(path(i)), persons=[person(1, 20+8*i), person(2, 110-7*i)])
+            video = SimpleNamespace(active=False, record=record, frame_path=path)
+            def query(ref):
+                return search_video(record, "找走近他的人", selected_track=ref, video=video)[1]
+            self.assertFalse(query("1:2"))
+            self.assertEqual([k for _, k in query("1:1")], [f"v|{i}|1:2" for i in range(3)])
+            Image.new("L", (320, 180)).save(path(1))
+            self.assertFalse(query("1:1"))
+
     def test_distance_event_is_bound_to_one_selected_reference(self):
         def person(n, x):
             return dict(track_id=f"1:{n}", bbox=[x, 0, x+10, 40])

@@ -139,7 +139,7 @@ def _background_fit(previous, image, points, mask, scale, intermediate=None):
         matrix, inliers = cv2.estimateAffinePartial2D(src[keep], dst[keep], ransacReprojThreshold=2.5)
         if (matrix is not None and inliers.sum() >= max(10, .55 * keep.sum())
                 and np.ptp(src[keep][inliers.ravel() == 1, 0, 0]) >= image.shape[1] * .2):
-            return (*matrix[0, :2], matrix[0, 2] / scale)
+            return (*matrix[0, :2], matrix[0, 2] / scale, matrix[1, 2] / scale)
 
 
 def background_offsets(frames, frame_path, start, end, source_video=None):
@@ -199,7 +199,7 @@ def moving_tracks(frames, direction, start, end, offsets=None):
             step = 0
             first = None
             if last and 0 < time - last[0] <= 2 and (offsets is None or index in offsets):
-                a, b, dx = offsets[index] if offsets is not None else (1, 0, 0)
+                a, b, dx = offsets[index][:3] if offsets is not None else (1, 0, 0)
                 step = sign * (center - (a * last[1] + b * last[2] + dx))
                 threshold = max(4, .12 * (right - x))
                 first = last[4]
@@ -654,14 +654,15 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
                     lead_in.update(confirmed_wear_lead_in(record["frames"], {**plan, "checks": {key: value}}))
         elif set(plan["checks"].values()) == {"satisfied"}:
             lead_in = confirmed_wear_lead_in(record["frames"], plan)
-    nearby = video_proximity.proximity_hits(record["frames"], plan) if relation else None
+    frames = record["frames"]
+    screen_motion = re.search(r"(?:相对|在)画面|画面[里中]|(?:往|向|朝)画面", question)
+    offsets = None
+    if (relation or plan["motion"]) and not screen_motion and frame_path and any(f.get("original") for f in frames):
+        offsets = background_offsets(frames, frame_path, plan["start"], plan["end"], source_video)
+    nearby = video_proximity.proximity_hits(frames, plan, offsets) if relation else None
     changed = changed_tracks(record["frames"], change, plan["start"], plan["end"]) if change else None
-    moving = offsets = None
+    moving = None
     if plan["motion"]:
-        frames = record["frames"]
-        screen_motion = re.search(r"(?:相对|在)画面|画面[里中]|(?:往|向|朝)画面", question)
-        if not screen_motion and any(f.get("original") for f in frames):
-            offsets = background_offsets(frames, frame_path, plan["start"], plan["end"], source_video)
         timeline = source_video.with_name("tracks.jsonl") if source_video else None
         moving = moving_tracks(frames, plan["motion"], plan["start"], plan["end"], offsets)
         if screen_motion and len(plan["motion"]) == 2 and timeline and timeline.is_file():
@@ -823,7 +824,8 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
     if relation:
         order = "再".join("靠近" if step == "近" else "远离" for step in relation["sequence"])
         reference = relation.get("anchor") or relation["reference"]
-        explanation += f" · 相对同一 {reference} 轨迹{order}，按画面框间距判断，不能推算实际距离"
+        basis = "扣除背景运动后" if offsets is not None else "按画面坐标"
+        explanation += f" · 相对同一 {reference} 轨迹{order}，{basis}核对主体位移和框间距，不能推算实际距离"
     if moving is not None:
         reference = "相对背景" if offsets is not None else "相对画面"
         directions = "再".join(f"向{d}移动" for d in plan["motion"])
