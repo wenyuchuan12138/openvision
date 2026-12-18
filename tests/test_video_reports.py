@@ -66,6 +66,16 @@ class VideoReportTests(unittest.TestCase):
             self.assertEqual(data[1]['value'], 'test|0|1:1')
             self.assertEqual(data[3], '0')
             self.assertNotIn('frames', data[-3].model_dump_json())
+            with patch.object(ctrl.video, 'frame_path', return_value=str(image)):
+                group = fn.fn(ctrl, '只看工人', 'result')
+                self.assertIsNone(group[1]['value'])
+                self.assertIsNone(ctrl.selected_track)
+                self.assertEqual(len(ctrl.video_matches), 3)
+                self.assertIn('选择具体轨迹', fn.fn(ctrl, '继续跟着他', 'result')[0])
+                fn.fn(ctrl, '只看工人', 'result')
+                locate = next(f.fn for f in demo.fns.values() if f.fn.__name__ == 'locate_hit')
+                locate(ctrl, 'test|0|1:2', 'result')
+                self.assertEqual(fn.fn(ctrl, '继续跟着他', 'result')[1]['value'], 'test|0|1:2')
 
     def test_general_report_counts_object_observations(self):
         from src.video_reports import report_html

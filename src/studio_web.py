@@ -142,13 +142,13 @@ def build_studio():
         def values(p):
             return tuple(p[k] for k in ('name','checks','allowed_styles','threshold','text_threshold','use_ppe'))
         display_outputs = [picture,summary,evidence,boxes,persons,track,detail,image_review,video_review]
-        def show(ctrl, choice, mode):
+        def show(ctrl, choice, mode, *, auto_select=True):
             ctrl.select(choice)
             _, text, rows, b, p, tracks, raw = ctrl.result(mode)
             if ctrl.kind == 'video' and raw:
                 raw = raw['frames'][int(ctrl.selected)]
             stage_html = ctrl.web_stage(mode)
-            target = ctrl.selected_track if ctrl.selected_track in tracks else tracks[0] if tracks else None
+            target = ctrl.selected_track if ctrl.selected_track in tracks else tracks[0] if tracks and auto_select else None
             return stage_html,text,rows,b,p,gr.update(choices=tracks,value=target),raw,gr.update(visible=ctrl.kind=='image'),gr.update(visible=ctrl.kind=='video')
         def changed(ctrl, paths):
             if not paths and not ctrl.paths and ctrl.selected is not None:
@@ -276,9 +276,17 @@ def build_studio():
                     raise gr.Error('视觉复核未完成，请缩短查询时段或检查模型运行状态。') from error
                 except ValueError as error:
                     summary = str(error)
-            first = options[0][1] if options else None
             ctrl.video_matches = tuple(key for _, key in options)
-            result = locate_hit(ctrl, first, mode) if first else [gr.skip()] * len(location)
+            tracks = {key.split('|')[2] for key in ctrl.video_matches}
+            first = options[0][1] if len(tracks) == 1 else None
+            if len(tracks) > 1:
+                ctrl.selected_track = None
+                summary += ' 匹配多条轨迹，请先在「匹配时点」选定一条再用“他”追问。'
+                index = ctrl.video_matches[0].split('|')[1]
+                result = [index, gr.skip(), gr.update(open=True), 'result',
+                          *show(ctrl, index, 'result', auto_select=False)]
+            else:
+                result = locate_hit(ctrl, first, mode) if first else [gr.skip()] * len(location)
             retry_target = bool(ctrl.paths and ctrl.video.record and not ctrl.active and question.strip()
                                 and not options and not any(token in question for token in ('秒', '轨迹', ':', '：', '未戴', '没戴', '未穿', '没穿', '没有')))
             return (summary, gr.update(choices=options, value=first, visible=bool(options)),
@@ -294,7 +302,7 @@ def build_studio():
 
         def focus_track(ctrl, hit, all_matches=False):
             matches = ctrl.video_matches
-            if not hit or hit not in matches:
+            if not matches or (not all_matches and hit not in matches):
                 raise gr.Error('请重新查询后再回放。')
             try:
                 path = render_track(ctrl.video, matches if all_matches else hit)
@@ -305,8 +313,8 @@ def build_studio():
                 raise gr.Error(str(error)) from None
 
         def refresh_focus(ctrl, hit):
-            available = bool(hit and ctrl.paths)
-            return gr.update(visible=available), gr.update(visible=available and len(ctrl.video_matches)>1), gr.update(value=None, visible=False)
+            available = bool(ctrl.paths and ctrl.video_matches)
+            return gr.update(visible=available and hit in ctrl.video_matches), gr.update(visible=available and len(ctrl.video_matches)>1), gr.update(value=None, visible=False)
 
         hits.change(refresh_focus, [c, hits], [focus, replay_matches, focused], queue=False)
         focus.click(focus_track, [c, hits], focused)
