@@ -37,6 +37,9 @@ PPE_NAMES = {"helmet": "安全帽", "vest": "反光背心", "workwear": "工作�
 PPE_STATES = {"satisfied": "符合", "not_satisfied": "疑似缺失", "unknown": "待核实"}
 PPE_CLAUSE = re.compile(r"(没有|没|未)?(佩戴|穿戴|穿|戴)(?:着|了)?(" + "|".join(PPE_ITEMS) + ")")
 PPE_UNCERTAIN = re.compile(r"(" + "|".join(PPE_ITEMS) + r")(?:状态)?(?:还)?(?:看不清楚?|待核实|待复核|未确认|无法确认|不确定)")
+SPOKEN_UNCERTAIN = re.compile(
+    r"(安全帽|头盔|反光背心|反光马甲|背心|工作服)(?:到底)?(?:戴没戴|穿没穿|有没有戴|有没有穿)"
+    r"(?:还|我|也|都)*(?:说不准|不确定|不知道|没看清|看不出来|看不清)")
 
 
 def explicit_ppe(text, *, include_outfit=False):
@@ -142,7 +145,7 @@ def follow_intent(question, default=False):
         return False
     if re.search(NEGATED_FOLLOW, question):
         return False
-    if re.search(r"盯住|跟拍|跟住|跟着|跟上去|追踪|跟踪|别跟丢|不要跟丢", question):
+    if re.search(r"盯住|盯着|跟拍|跟住|跟着|跟上去|追踪|跟踪|别跟丢|不要跟丢", question):
         return True
     return default
 
@@ -552,6 +555,11 @@ def compile_request(model, question, record, selected_track):
     if checks and (target not in (None, "person") or record.get("scene") == "general"):
         raise QueryError("请在工地检查中识别人员穿戴。")
     if not literal and not infer_change and record.get("scene") != "general":
+        for clause in SPOKEN_UNCERTAIN.finditer(original_question):
+            key = "helmet" if clause[1] == "头盔" else PPE_ITEMS[clause[1]]
+            if target not in (None, "person") or checks.get(key, "unknown") != "unknown":
+                raise QueryError(f"模型未正确理解“{clause[0]}”，请明确穿戴状态。")
+            checks[key] = "unknown"
         verify_equipment_clauses(original_question, checks)
     if infer_change:
         change = plan["change"]

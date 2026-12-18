@@ -77,6 +77,13 @@ def distance_request(text, selected):
     text = re.sub(r"\s", "", text)
     prefix = r"(?:请|帮我|给我|找一下|找出|找|只看|只框|只显示|跟住|跟着|盯住|追踪|跟踪|逐帧)*"
     reference = r"(他|她|它|刚才那个人|刚才那个|选中的目标|(?:轨迹|编号)?\d+[:：]\d+)"
+    # The second pronoun refers to the chosen winner, not the original anchor.
+    initial = re.fullmatch(prefix + r"(?:一开始|起初|最初|刚开始)(?:离|距离)" + reference
+                           + r"(最[近远])的(?:那[个位名])?(人|工人|师傅|小哥)?[,、]?"
+                           r"(?:后面|之后|后来|接下来)(?:就|请|帮我|一直|继续)*"
+                           r"(?:盯着|盯住|跟着|跟住|跟拍|跟踪|追踪)(?:这[个位]人|那[个位]人|他|她|这个目标)", text)
+    if initial:
+        text = "离" + initial[1] + initial[2] + "的" + (initial[3] or "人")
     # Keep the entire candidate phrase for the language model. The spatial
     # predicate belongs to the track coordinates, not the appearance verifier.
     pool = re.fullmatch(prefix + r"(?:从|在)?(.+?)(?:当中|里面|里|中)[,、]?"
