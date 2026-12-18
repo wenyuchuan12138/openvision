@@ -171,6 +171,13 @@ class StudioTests(unittest.TestCase):
                 clip = render_track(studio.video, result[1]['value'])
                 with av.open(clip) as focused:
                     self.assertEqual(sum(1 for _ in focused.decode(video=0)), 20)
+                precise = search(studio, '从第零秒半开始跟他0.3秒', 'result')
+                self.assertAlmostEqual(precise[4]['playback_position'], .5)
+                self.assertIn('|clip|', precise[1]['value'])
+                with av.open(render_track(studio.video, precise[1]['value'])) as short:
+                    self.assertEqual(len(list(short.decode(video=0))), 3)
+                again = search(studio, '继续跟着他', 'result')
+                self.assertEqual(again[1]['value'], precise[1]['value'])
                 bounded = search(studio, '0到0.45秒的猫', 'result')
                 with av.open(render_track(studio.video, bounded[1]['value'])) as limited:
                     self.assertAlmostEqual(limited.duration / av.time_base, .45, places=2)

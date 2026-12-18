@@ -189,6 +189,24 @@ CONTINUE_TRACK = re.compile(
 )
 
 
+def precise_start(record, video, track, start, end, hits):
+    """Locate a confirmed track between sampled frames without inventing a box."""
+    if not video or video.active or (hits and hits[0][1] == start):
+        return None
+    timeline = video.directory / record["id"] / "tracks.jsonl"
+    if not timeline.is_file():
+        return None
+    cutoff = hits[0][1] if hits else end
+    with timeline.open(encoding="utf8") as stream:
+        for line in stream:
+            time, boxes = json.loads(line)
+            if time >= cutoff:
+                break
+            if time >= start and track in boxes:
+                return time
+    return None
+
+
 def search_video(record, question, *, video=None, selected_track=None, previous=(), selected_index=None):
     frames = (record or {}).get("frames", [])
     if not frames:
@@ -244,28 +262,38 @@ def search_video(record, question, *, video=None, selected_track=None, previous=
         text = (prefix + text[interval.end():]).strip(" ,、")
         # Bind time once. The language model should only interpret the remaining conditions.
         question = text
-    continuation = CONTINUE_TRACK.fullmatch(re.sub(r"[\s,]", "", text)) if not excluded else None
+    anchor = re.match(r"从" + TIME + r"秒(半)?(?:开始|起)?", text) if not interval else None
+    instruction = text[anchor.end():] if anchor else text
+    continuation = CONTINUE_TRACK.fullmatch(re.sub(r"[\s,]", "", instruction)) if not excluded else None
+    if anchor and not continuation:
+        start = timestamp(*anchor.groups())
+        text = question = instruction
+        interval = anchor
+    precise = bool(anchor or interval)
     if continuation:
         if not selected_track:
             raise TrackSelectionRequired("请先在匹配时点或复核区选择具体轨迹，再继续追问。")
         if interval and any(continuation.groups()):
             raise TrackSelectionRequired("请指定一个时间范围，或从选中时点开始跟随。")
         if not interval:
-            limits = {}
+            limits, starts = {}, {}
             for key in previous:
                 identity, frame_no, track, *bounds = key.split("|")
                 if identity == record["id"] and track == selected_track:
                     limits[int(frame_no)] = float(bounds[0]) if bounds else float("inf")
+                    if bounds[1:2] == ["clip"]:
+                        starts[int(frame_no)] = float(bounds[2])
             index = int(selected_index) if selected_index is not None else min(limits, default=0)
             if not 0 <= index < len(frames):
                 raise TrackSelectionRequired("当前时点已失效，请重新选择轨迹。")
-            start = frames[index]["time"]
+            start = timestamp(*anchor.groups()) if anchor else starts.get(index, frames[index]["time"])
+            precise = bool(anchor or index in starts)
             if continuation[2]:
                 duration = timestamp(None, continuation[2], continuation[3])
                 if duration <= 0:
                     raise TrackSelectionRequired("跟随时长需要大于零秒。")
                 end = start + duration
-            elif not continuation[1]:
+            elif not continuation[1] and not anchor:
                 end = limits.get(index, end)
         text = question = selected_track
     from src.video_language import explicit_ppe, follow_intent, match_plan
@@ -346,6 +374,23 @@ def search_video(record, question, *, video=None, selected_track=None, previous=
     explanation = f"检索目标为{subject_name}。" if hits else f"所选时段没有可确认的{subject_name}记录。"
     if continuation and hits:
         explanation += f" 从 {start:.2f} 秒起按同一编号跟随，不自动接续换号目标。"
+    if track_id and precise and track_id != excluded and not record.get("prior_limits"):
+        at = precise_start(record, video, track_id, start, end, hits)
+        if at is not None:
+            # The dropdown still needs a real keyframe for review. Playback
+            # uses the timeline timestamp, even for sub-second excerpts.
+            references = [i for i, frame in enumerate(frames)
+                          if any(str(o["track_id"]) == track_id and not o.get("pending_confirmation")
+                                 for o in frame.get("objects", frame.get("persons", [])))]
+            if references:
+                idx = min(references, key=lambda i: abs(frames[i]["time"] - at))
+                if hits and hits[0][0] == idx:
+                    hits = hits[1:]
+                choices = [(f"{at:.3f} 秒 · 轨迹 {track_id}", f"{record['id']}|{idx}|{track_id}|{end}|clip|{at}")]
+                choices.extend(format_hits(record, hits, sampled, end=end)[1] if hits else [])
+                limit = f"，截止 {end:g} 秒" if end < float("inf") else ""
+                return (f"轨迹 {track_id} 从逐帧记录 {at:.3f} 秒开始回放{limit}。"
+                        f"复核图取自附近的 {frames[idx]['time']:.3f} 秒关键帧。"), choices
     return format_hits(record, hits, sampled, explanation, end=end)
 
 
@@ -431,8 +476,8 @@ def render_track(video, hit):
         stop = float(limits[0]) if limits else float('inf')
         side = limits[1] if len(limits) > 1 else None
         at = frame['time']
-        if side == "join":
-            if not isinstance(hit, str):
+        if side in ("join", "clip"):
+            if side == "clip" or not isinstance(hit, str):
                 at = float(limits[2])
             side, distance = None, None
         else:

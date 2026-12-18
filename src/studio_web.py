@@ -263,11 +263,12 @@ def build_studio():
             record = ctrl.video.record
             if value not in ctrl.video_matches or not record or ctrl.active or not value.startswith(record['id'] + '|'):
                 raise gr.Error('请等待当前视频完成后重新查询。')
-            _, index, target = value.split('|')[:3]
+            _, index, target, *bounds = value.split('|')
             frame = record['frames'][int(index)]
             ctrl.select(index)
             ctrl.selected_track = target
-            seek = gr.update(playback_position=frame['time']) if ctrl.video.preview_video_path() else gr.skip()
+            at = float(bounds[2]) if bounds[1:2] == ['clip'] else frame['time']
+            seek = gr.update(playback_position=at) if ctrl.video.preview_video_path() else gr.skip()
             return index, seek, gr.update(open=True), 'result', *show(ctrl, index, 'result'), *refresh_focus(ctrl, value)
 
         location = [selected, playback, frame_panel, view] + display_outputs + controls
