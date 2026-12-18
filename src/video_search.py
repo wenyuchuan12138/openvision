@@ -1,7 +1,7 @@
 """Search sampled evidence without inferring across gaps or camera cuts."""
 import re
 
-from src.query_plan import ALIASES
+from src.query_plan import ALIASES, TrackSelectionRequired
 
 
 def seconds_value(value):
@@ -76,7 +76,7 @@ def search_video(record, question, *, video=None, selected_track=None):
         reference = re.match(r"(?:他|她|它|这位师傅|这个人|那个人)(?=什么时候|哪几秒|在哪|有没有|没|未|穿|戴|往|向|朝)", text)
     if reference:
         if not selected_track:
-            raise ValueError("请先在匹配时点或复核区选择具体轨迹，再继续追问。")
+            raise TrackSelectionRequired("请先在匹配时点或复核区选择具体轨迹，再继续追问。")
         text = text[:reference.start()] + selected_track + text[reference.end():]
         question = text
     text = re.sub(r"^(?:请|帮我|继续|跟着|跟住|跟拍|只看|只显示|盯住|追踪|跟踪|搜索|寻找|找出|查找|统计|视频中|视频里|一共|出现了|有|多少|几|所有(?!物体)|全部|辆|个|名|只|的)+", "", text.strip())

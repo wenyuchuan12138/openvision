@@ -8,6 +8,7 @@ from src.image_workbench_web import CHECKS, STYLES
 from src.video_workspace import TEXT
 from src.video_reports import EVENT_HEADERS
 from src.video_search import render_track, search_video
+from src.query_plan import TrackSelectionRequired
 from src.review_samples import load_sample, collect_sample, export_samples
 
 STUDIO_CSS = Path(__file__).with_name("workspace.css").read_text(encoding="utf-8")
@@ -272,6 +273,10 @@ def build_studio():
                                                     selected_track=ctrl.selected_track)
                     if (ctrl.video.record or {}).get('id') != record['id']:
                         raise gr.Error('视频已切换，请重新查询。')
+                except TrackSelectionRequired as error:
+                    if (ctrl.video.record or {}).get('id') != record['id']:
+                        raise gr.Error('视频已切换，请重新查询。') from error
+                    return (str(error), gr.skip(), gr.update(visible=False), *[gr.skip()] * len(location))
                 except (RuntimeError, OSError) as error:
                     raise gr.Error('视觉复核未完成，请缩短查询时段或检查模型运行状态。') from error
                 except ValueError as error:
@@ -295,9 +300,8 @@ def build_studio():
         gr.on([search.submit, find.click], search_frames, [c, search, view],
               [answer, hits, rerun] + location, queue=True, trigger_mode="once")
         hits.input(locate_hit, [c, hits, view], location, queue=False)
-        search.input(None, outputs=[answer, hits, rerun], queue=False,
-                     js="""() => ['按回车查询当前视频。',
-                         {__type__: 'update', choices: [], value: null, visible: false},
+        search.input(None, outputs=[answer, rerun], queue=False,
+                     js="""() => ['按回车查询。下方保留上次匹配，可先选定追问对象。',
                          {__type__: 'update', visible: false}]""")
 
         def focus_track(ctrl, hit, all_matches=False):

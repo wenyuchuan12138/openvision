@@ -2,7 +2,7 @@
 import math
 import re
 
-from src.query_plan import ALIASES, QueryError
+from src.query_plan import ALIASES, QueryError, TrackSelectionRequired
 from src.camera_vocabulary import NOUNS
 
 
@@ -94,7 +94,7 @@ def distance_request(text, selected):
     number = re.search(r"\d+[:：]\d+", ref)
     anchor = number[0].replace("：", ":") if number else selected
     if not anchor:
-        raise QueryError("请先选择具体轨迹作为距离参照。")
+        raise TrackSelectionRequired("请先选择具体轨迹作为距离参照。")
     return anchor, order, noun
 
 

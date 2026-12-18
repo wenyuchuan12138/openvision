@@ -7,6 +7,10 @@ class QueryError(ValueError):
     pass
 
 
+class TrackSelectionRequired(QueryError):
+    """A follow-up needs an explicit subject or reference from the current video."""
+
+
 @dataclass
 class QueryPlan:
     action: str = "detect"

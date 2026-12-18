@@ -71,8 +71,13 @@ class VideoReportTests(unittest.TestCase):
                 self.assertIsNone(group[1]['value'])
                 self.assertIsNone(ctrl.selected_track)
                 self.assertEqual(len(ctrl.video_matches), 3)
-                self.assertIn('选择具体轨迹', fn.fn(ctrl, '继续跟着他', 'result')[0])
-                fn.fn(ctrl, '只看工人', 'result')
+                previous = ctrl.video_matches
+                for question in ('继续跟着他', '找离他最近的人', '找走近他的人'):
+                    result = fn.fn(ctrl, question, 'result')
+                    self.assertIn('选择具体轨迹', result[0])
+                    self.assertEqual(result[1], gr.skip())
+                    self.assertFalse(result[2]['visible'])
+                    self.assertIs(ctrl.video_matches, previous)
                 locate = next(f.fn for f in demo.fns.values() if f.fn.__name__ == 'locate_hit')
                 locate(ctrl, 'test|0|1:2', 'result')
                 self.assertEqual(fn.fn(ctrl, '继续跟着他', 'result')[1]['value'], 'test|0|1:2')
