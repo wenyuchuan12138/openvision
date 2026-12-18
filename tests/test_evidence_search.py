@@ -375,6 +375,36 @@ class EvidenceTests(unittest.TestCase):
                 ctrl.close()
 
 class ConversationalSearchTests(unittest.TestCase):
+    def test_hand_and_negation_survive_model_omission_or_inversion(self):
+        from unittest.mock import patch
+        self.plan.update(start=0, end=None, checks={}, follow=False)
+        with patch("src.model_providers.get_vlm", return_value=self.model):
+            for phrase, wrong in [("没拿手机", "拿手机"), ("左手拿着红色杯子", None),
+                                  ("双手抱着纸箱", "手里拿着手机"), ("手里没有握着笔", "握着笔")]:
+                self.plan["visual"] = wrong
+                self.model.verify.return_value = {1: {"status": "unknown"}}
+                _, hits = search_video(self.video.record, f"只看{phrase}的人", video=self.video)
+                self.assertFalse(hits)
+                self.assertEqual(self.model.verify.call_args.args[2].attributes, [phrase])
+            self.video.record["frames"][0]["persons"].append(dict(track_id="1:2", label="cell phone"))
+            self.plan.update(target="cell phone", visual=None)
+            with self.assertRaisesRegex(ValueError, "手持物品"):
+                search_video(self.video.record, "盯住拿手机的人", video=self.video)
+            self.plan.update(target="person", checks={"helmet": "not_satisfied"})
+            with self.assertRaisesRegex(ValueError, "手持物品"):
+                search_video(self.video.record, "帮我找出拿手机的师傅里谁没戴安全帽", video=self.video)
+
+    def test_garment_only_review_cannot_approve_a_hidden_hand(self):
+        from unittest.mock import patch
+        self.plan.update(start=0, end=None, checks={}, follow=True, visual="穿蓝衣")
+        self.model.verify.return_value = {1: {"status": "unknown"}}
+        with patch("src.model_providers.get_vlm", return_value=self.model), \
+             patch("src.video_language.review_outfit", return_value="match") as review:
+            _, hits = search_video(self.video.record, "盯住穿蓝衣但没拿手机的师傅", video=self.video)
+        self.assertEqual(self.model.verify.call_args.args[2].attributes, ["穿蓝衣", "没拿手机"])
+        review.assert_not_called()
+        self.assertFalse(hits)
+
     def test_follow_again_keeps_selected_run_unless_explicitly_extended(self):
         record = self.video.record
         previous = ("v|1|1:1|2.5", "v|2|1:1|2.5", "v|3|1:1")

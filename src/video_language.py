@@ -442,6 +442,28 @@ def redundant_visual(visual, plan):
 
 
 OUTFIT = r"(?:没(?:有)?|未)?穿(?:着|了)?[^，。？！,、或和的]{0,14}?(?:上衣|衣服|外套|裤子|裤|衬衫|短袖|长袖|夹克|卫衣|裙子|T恤|t恤|毛衣|大衣|西装|[红黄蓝绿黑白灰紫橙]衣)"
+HOLDING = (r"(?:[左右双]?手[里中上]?)?(?:没(?:有)?|未|不)?(?:拿|握|举|提|抱|捧|拎|持)(?:着|了)?"
+           r"[^的，。？！、,或和]{1,16}")
+
+
+def bind_held_object(question, plan):
+    """Keep the literal object, hand and polarity when the requested subject is a person."""
+    match = re.fullmatch(
+        r"(?:请|帮我|麻烦|给我|跟住|跟踪|追踪|盯住|只看|只显示|找出|看看|找一下|那个|那位|那名|所有|的)*"
+        rf"(?:({OUTFIT})(?:而且|并且|同时|还|又|但|，|、|的)*)?({HOLDING})"
+        r"的(?:那个|那位|那名)?(?:人|工人|师傅|小哥|人员)[。？！]?", question.strip())
+    if not match:
+        # A free-form clause may also contain PPE or spatial predicates. Do
+        # not silently reduce a missing visual condition to those predicates.
+        if plan["target"] == "person" and not plan["visual"] and re.search(
+                rf"(?:^|[看找住着里中谁，]|找出|看看)({HOLDING})的(?:那个|那位)?(?:人|工人|师傅)", question):
+            raise QueryError("未能保留手持物品条件，请明确物品和手持状态。")
+        return
+    if plan["target"] != "person" or plan["track"] or plan["checks"]:
+        raise QueryError("未确认手持物品的人员条件，请明确要跟踪的人和物品。")
+    if re.search(r"或|还是|不要|除了|排除|先.+再|后来|拿掉|拿走|放下", question):
+        raise QueryError("请分开描述手持物品的条件和动作变化。")
+    plan["visual"] = validate_plan({"attributes": [part for part in match.groups() if part]})
 
 
 def bind_candidate_outfit(question):
@@ -487,6 +509,8 @@ def compile_request(model, question, record, selected_track):
     action = re.search(r"摘|脱|取下|拿掉|戴上|穿上|后来|之后|变成|一开始|原先|中途", question)
     infer_change = bool(equipment and action)
     prompt = PROMPT + (MOTION_PROMPT if infer_motion else "") + (CHANGE_PROMPT if infer_change else "")
+    if re.search(HOLDING, question):
+        prompt += '\n“只看没拿手机的人” target=person，visual=没拿手机，follow=false。手持物、左右手、否定和衣着都要保留。'
     proximity = re.search(f"{video_proximity.APPROACH}|{video_proximity.DEPART}", question)
     order = video_proximity.requested_order(question)
     if order and not selected_track:
@@ -615,6 +639,7 @@ def compile_request(model, question, record, selected_track):
         plan["visual"] = clothing[1]
     if plan["visual"] is not None:
         plan["visual"] = validate_plan({"attributes": [plan["visual"]]})
+    bind_held_object(question, plan)
     if pool_outfit:
         if target != "person":
             raise QueryError("衣着条件要求框选人员，请明确参照对象。")
@@ -818,6 +843,7 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
         return True
 
     outfit = (plan["follow"] and plan["target"] == "person" and plan["visual"]
+              and len(plan["visual"].attributes) == 1
               and re.fullmatch(OUTFIT, plan["visual"].attributes[0]))
     ordered = rank or plan.get("distance")
     distance_rules = {}
