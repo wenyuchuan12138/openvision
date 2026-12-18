@@ -79,7 +79,14 @@ def distance_request(text, selected):
     reference = r"(他|她|它|刚才那个人|刚才那个|选中的目标|(?:轨迹|编号)?\d+[:：]\d+)"
     step = r"(靠近|接近|走近|凑近|远离|离开|走远|走开|拉开距离)"
     match = re.fullmatch(prefix + r"(?:离|距离)" + reference + r"(最[近远])的?(?:那[个位名])?(.+)", text)
-    if match:
+    # A complete "who" question already supplies both roles. Bind the reference
+    # independently of whether playback ranks each frame or follows the winner.
+    who = re.fullmatch(prefix + r"(?:每一?帧|逐帧)?(?:看看|看一下|看下|查一下)?谁(?:跟|和|离|距离)"
+                       + reference + r"(?:挨得|离得|相距|靠得)?(最[近远])(?:就(?:一直)?(?:跟着|跟住|盯住|追踪)谁)?", text)
+    if who:
+        ref, order = who.groups()
+        noun = "人"
+    elif match:
         ref, order, noun = match.groups()
     else:
         match = re.fullmatch(prefix + r"(?:先)?" + step + "了?" + reference

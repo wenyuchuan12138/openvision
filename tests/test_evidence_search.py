@@ -64,6 +64,9 @@ class EvidenceTests(unittest.TestCase):
         def pairs(text):
             return [key.split("|")[1:3] for _, key in search_video(record, text, selected_track="1:1")[1]]
         self.assertEqual(pairs("只看离他最近的人"), [["1", "1:2"], ["2", "1:3"]])
+        self.assertEqual(pairs("每一帧看看谁跟他挨得最近"), pairs("只看离他最近的人"))
+        self.assertEqual(pairs("逐帧查一下谁和她离得最远"), pairs("找离轨迹1:1最远的工人"))
+        self.assertEqual(pairs("谁跟他挨得最近就一直跟着谁"), pairs("跟住离他最近的工人"))
         self.assertEqual(pairs("找离轨迹1:1最远的工人"), [["1", "1:3"], ["2", "1:2"]])
         self.assertEqual(pairs("帮我跟住离他最近的那位师傅"), [[str(i), "1:2"] for i in (1, 2, 3)])
         self.assertEqual(pairs("两秒到三秒，盯住离她最近的人"), [["2", "1:3"], ["3", "1:3"]])
