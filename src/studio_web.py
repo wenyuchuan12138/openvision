@@ -209,9 +209,9 @@ def build_studio():
                 ctrl.select_track(target)
             except ValueError as error:
                 raise gr.Error(str(error)) from None
-            return ctrl.web_stage(mode)
+            return ctrl.web_stage(mode), ctrl.result(mode)[1]
 
-        track.input(choose_track, [c, track, view], picture)
+        track.input(choose_track, [c, track, view], [picture, summary])
         view.input(lambda ctrl,mode:(ctrl.web_stage(mode), ctrl.result(mode)[1]),[c,view],[picture,summary])
         previous.click(lambda ctrl:ctrl.move(-1),c,selected).then(show,[c,selected,view],display_outputs)
         next_button.click(lambda ctrl:ctrl.move(1),c,selected).then(show,[c,selected,view],display_outputs)
@@ -300,6 +300,7 @@ def build_studio():
                 result = locate_hit(ctrl, first, mode) if first else [gr.skip()] * len(location)
                 if not first and ctrl.kind == 'video' and ctrl.selected is not None and not ctrl.active:
                     result[4] = ctrl.web_stage(mode)
+                    result[5] = ctrl.result(mode)[1]
                     result[9] = gr.update(value=None)
             retry_target = bool(not cancelled and ctrl.paths and ctrl.video.record and not ctrl.active
                                 and not options and missing_category(ctrl.video.record, question))

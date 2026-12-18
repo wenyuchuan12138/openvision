@@ -181,6 +181,14 @@ class Studio:
             return ('正在识别 · ' if self.active else '处理结束 · ')+self.images.summary()
         return f'已选 {len(self.paths)} 张图片 · 点击开始识别' if self.paths else '拖入图片或视频，即可开始'
 
+    def visible_tracks(self, index, view):
+        if view == 'result':
+            if self.selected_track:
+                return {self.selected_track}
+            if self.matched_frames is not None:
+                return self.matched_frames.get(index, set())
+        return None
+
     def result(self, view='result'):
         """picture, summary, human evidence, editable boxes/people, tracks, raw."""
         if self.selected is None:
@@ -204,12 +212,19 @@ class Studio:
                         draw.rectangle(obj['bbox'], outline=color, width=3)
                         draw.text(obj['bbox'][:2], 'T'+obj['track_id']+(' R' if review else ''), fill=color)
                 objects = frame.get('objects', [])
+                allowed = self.visible_tracks(index, view)
+                if allowed is not None:
+                    objects = [o for o in objects if str(o['track_id']) in allowed]
                 pending = sum(bool(video_object_needs_review(obj)) for obj in objects)
                 count = f'{len(objects) - pending} 个匹配目标' + (f' · {pending} 个待复核' if pending else '')
                 return (picture,
-                        f"{frame['time']:.2f} 秒 · {count} · {r.get('query', '')}",
+                        f"{frame['time']:.2f} 秒 · {count} · 原任务 {r.get('query', '')}",
                         rows, [], [], tracks, r)
-            summary = f"{r['frames'][index]['time']:.2f} 秒 · {len(rows)} 名人员 · {len(events)} 个疑似事件"
+            summary = f"{r['frames'][index]['time']:.2f} 秒 · 全帧 {len(rows)} 名人员 · {len(events)} 个疑似事件"
+            allowed = self.visible_tracks(index, view)
+            if allowed is not None:
+                total = sum(str(p['track_id']) in allowed for p in r['frames'][index]['persons'])
+                summary += f' · 当前筛选 {total} 人'
             picture = self.video.frame_path(index, view == 'original')
             if view == 'review':
                 from PIL import Image, ImageDraw
@@ -265,12 +280,7 @@ class Studio:
             latest = ({v['track_id']: v for v in r.get('reviews', []) if v['frame_index'] == index}
                       if view == 'review' else {})
             boxes = []
-            allowed = None
-            if view == 'result':
-                if self.selected_track:
-                    allowed = {self.selected_track}
-                elif self.matched_frames is not None:
-                    allowed = self.matched_frames.get(index, set())
+            allowed = self.visible_tracks(index, view)
             if r.get('scene') == 'general':
                 for obj in frame.get('objects', []):
                     if allowed is not None and str(obj['track_id']) not in allowed:
