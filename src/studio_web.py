@@ -318,7 +318,8 @@ def build_studio():
 
         def refresh_focus(ctrl, hit):
             available = bool(ctrl.paths and ctrl.video_matches)
-            return gr.update(visible=available and hit in ctrl.video_matches), gr.update(visible=available and len(ctrl.video_matches)>1), gr.update(value=None, visible=False)
+            multiple = len(ctrl.video_matches) > 1 or any(key.count('|') >= 5 for key in ctrl.video_matches)
+            return gr.update(visible=available and hit in ctrl.video_matches), gr.update(visible=available and multiple), gr.update(value=None, visible=False)
 
         hits.change(refresh_focus, [c, hits], [focus, replay_matches, focused], queue=False)
         focus.click(focus_track, [c, hits], focused)

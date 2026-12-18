@@ -1,4 +1,5 @@
 """Search sampled evidence without inferring across gaps or camera cuts."""
+import json
 import re
 
 from src.query_plan import ALIASES, TrackSelectionRequired
@@ -117,7 +118,7 @@ def search_video(record, question, *, video=None, selected_track=None):
     return format_hits(record, hits, sampled, end=end)
 
 
-def format_hits(record, hits, sampled, explanation="", end=None, continuous=False, side=None, stops=None):
+def format_hits(record, hits, sampled, explanation="", end=None, continuous=False, side=None, stops=None, distance_rules=None):
     if not sampled:
         raise ValueError("所选时间范围没有保存的关键帧。")
     count = len({hit[2] for hit in hits})
@@ -151,6 +152,8 @@ def format_hits(record, hits, sampled, explanation="", end=None, continuous=Fals
         suffix = "" if stop == float("inf") else f"|{stop}"
         if continuous and side:
             suffix = f"|{stop}|{side}"
+        if distance_rules and index in distance_rules:
+            suffix = f"|{stop}|{side or ''}|" + json.dumps(distance_rules[index], ensure_ascii=False)
         choices.append((f"{time:.2f} 秒 · {label} · 轨迹 {track}", f"{record['id']}|{index}|{track}{suffix}"))
     choices.reverse()
     return summary, choices
@@ -158,7 +161,7 @@ def format_hits(record, hits, sampled, explanation="", end=None, continuous=Fals
 
 def render_track(video, hit):
     """Render a selected track or all query matches, preserving gaps and PTS."""
-    import json
+    from src.video_proximity import by_distance
     from uuid import uuid4
     import cv2
     from src.supervision_video import H264PreviewWriter
@@ -177,7 +180,8 @@ def render_track(video, hit):
             raise ValueError('所选轨迹已失效，请重新查询。')
         stop = float(limits[0]) if limits else float('inf')
         side = limits[1] if len(limits) > 1 else None
-        schedule.setdefault(frame['time'], {})[track] = (stop, side)
+        distance = json.loads(limits[2]) if len(limits) > 2 else None
+        schedule.setdefault(frame['time'], {})[track] = (stop, side, distance)
         end = max(end, stop)
     changes = sorted(schedule.items(), reverse=True)
     start = changes[-1][0]
@@ -212,13 +216,22 @@ def render_track(video, hit):
                         active.update(additions)
                     active = {key: rule for key, rule in active.items()
                               if timestamp < rule[0] or key in schedule.get(timestamp, {})}
-                    for track, (_, side) in active.items():
+                    height, width = pixels.shape[:2]
+                    for track, (_, side, distance) in active.items():
+                        if distance:
+                            anchor, order, pool = distance
+                            objects = [dict(track_id=k, bbox=[v*s for v,s in zip(boxes[k], (width,height,width,height))])
+                                       for k in [anchor, *pool] if k in boxes
+                                       and (not side or k == anchor or (boxes[k][0]+boxes[k][2] < 1) == (side == "左"))]
+                            winner = by_distance({"objects": objects}, objects, anchor, order)
+                            if not winner or (isinstance(hit, str) and winner[0]["track_id"] != track):
+                                continue
+                            track = winner[0]["track_id"]
                         if track not in boxes:
                             continue
                         if side and (boxes[track][0] + boxes[track][2] < 1) != (side == "左"):
                             continue
                         found = True
-                        height, width = pixels.shape[:2]
                         x, y, right, bottom = [round(v * scale) for v, scale in
                                               zip(boxes[track], (width, height, width, height))]
                         cv2.rectangle(pixels, (x, y), (right, bottom), (35, 235, 175), 3)

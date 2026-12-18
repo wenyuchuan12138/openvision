@@ -706,6 +706,7 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
     outfit = (plan["follow"] and plan["target"] == "person" and plan["visual"]
               and re.fullmatch(OUTFIT, plan["visual"].attributes[0]))
     ordered = rank or plan.get("distance")
+    distance_rules = {}
     stable_outfit = (outfit and not (ordered or multiple or change or relation or plan["checks"])
                      and plan["visual"].attributes[0].startswith("穿"))
     prior = {}
@@ -809,6 +810,8 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
                     continue
             candidates = confirmed
         if plan.get("distance"):
+            if source_video and not plan["follow"]:
+                distance_rules[index] = (*plan["distance"], [str(o["track_id"]) for o in candidates])
             candidates = video_proximity.by_distance(frame, candidates, *plan["distance"])
         if rank and candidates:
             direction, position = rank
@@ -840,6 +843,8 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
     if plan.get("distance"):
         anchor, order = plan["distance"]
         explanation += f" · 离轨迹 {anchor} 最{order}，按画面框中心距离排序，不代表实际距离"
+        if distance_rules:
+            explanation += " · 全部回放按当前关键帧的候选逐帧重排，参照缺失或并列时不画框"
     if rank:
         explanation += f" · 按候选框中心从{rank[0]}数第{rank[1]}个，交叉后保留原编号"
     if plan["follow"] and multiple:
@@ -884,4 +889,4 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
     stops = {}
     if moving is not None and screen_motion and not plan["follow"] and timeline and timeline.is_file():
         stops = screen_motion_stops(hits, timeline, plan["motion"])
-    return hits, sampled, explanation, plan["end"], not plan["follow"], plan["side"], stops
+    return hits, sampled, explanation, plan["end"], not plan["follow"], plan["side"], stops, distance_rules
