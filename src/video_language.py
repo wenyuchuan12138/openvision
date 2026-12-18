@@ -72,18 +72,34 @@ NO_LOCK = r"(?:别|不要|不用|无需)(?:再|一直|老是|始终|持续)*(?:�
 NEGATED_FOLLOW = r"(?:别|不要|不用|停止|无需)(?:再|一直|继续|老是|持续)*(?:跟住|跟着|跟拍|盯住|盯着|跟踪|追踪|锁定|跟上去)"
 
 
-def normalize_follow(question):
+def normalize_follow(question, selected_track):
     """Remove only standalone playback instructions, preserving subject restrictions."""
     text = question.strip()
+    excluded = None
+    # Bind the rejected identity before interpreting the replacement. Keep it
+    # available as a spatial reference, but never as a candidate.
+    switch = re.fullmatch(
+        rf"(?:请)?(?:{NEGATED_FOLLOW}|(?:别|不要|不用)(?:再)?跟)"
+        r"(他|她|它|这个人|刚才那个人|选中的目标|(?:轨迹|编号)?\d+[:：]\d+)了?"
+        r"(?:[，,。；;\s]+(?:改为|改成|改|换成|换)?|改为|改成|改|换成|换)"
+        r"((?:跟住|跟着|跟踪|追踪|盯住|只看|只显示|只框|跟).+)", text)
+    if switch:
+        number = re.search(r"\d+[:：]\d+", switch[1])
+        excluded = number[0].replace("：", ":") if number else selected_track
+        if not excluded:
+            raise TrackSelectionRequired("请先选择要排除的轨迹，再指定新目标。")
+        text = re.sub(r"^跟(?!住|着|踪|拍)", "跟住", switch[2])
+        if re.fullmatch(r"(?:跟住|跟着|跟踪|追踪|盯住|只看|只显示|只框)(?:他|她|它)?旁边的?(?:那[个位名])?(?:工人|人|师傅)?[。！!]*", text):
+            raise QueryError("旁边可能有多人，请指定左侧、右侧或离他最近的人。")
     mode = r"(?:每一?帧|逐帧|只看|只显示|只框|只在)"
     text = re.sub(rf"^(?:请)?{NO_LOCK}[，,、\s]*(?={mode})", "", text)
     if re.match(rf"^(?:请|帮我)?{mode}", text):
         text = re.sub(rf"[，,、\s]*{NO_LOCK}[。！!？?]*$", "", text)
-    if re.search(NEGATED_FOLLOW, text):
+    if re.search(NEGATED_FOLLOW, text) or re.fullmatch(r"(?:别|不要|不用)(?:再)?跟(?:他|她|它)了?[。！!]*", text):
         raise FollowCancelled("已取消本次跟随检索。若要逐帧筛选，请说明要显示的目标，例如“只看离他最近的人”。")
     if re.match(r"^(?:请|帮我)?(?:跟住|跟着|盯住|追踪|跟踪)", text):
         text = re.sub(r"[，,、\s]*(?:别|不要)跟丢(?:了)?[。！!]*$", "", text)
-    return text
+    return text, excluded
 
 
 def follow_intent(question, default=False):
@@ -739,7 +755,7 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
         candidates = []
         for obj in frame.get("objects", frame.get("persons", [])):
             track = str(obj["track_id"])
-            if obj.get("pending_confirmation") or (plan["track"] and track != plan["track"]):
+            if track == record.get("excluded_track") or obj.get("pending_confirmation") or (plan["track"] and track != plan["track"]):
                 continue
             label = obj.get("label", "person").lower()
             if plan["target"] and ALIASES.get(label, label) != plan["target"]:
@@ -831,7 +847,8 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
             candidates = confirmed
         if plan.get("distance"):
             if source_video and not plan["follow"]:
-                unrestricted = (not plan["track"] and not plan["checks"] and not plan["visual"]
+                unrestricted = (record.get("excluded_track") in (None, plan["distance"][0])
+                                and not plan["track"] and not plan["checks"] and not plan["visual"]
                                 and not rank and moving is None and nearby is None and changed is None)
                 pool = ({"start": plan["start"], "end": plan["end"], "target": plan["target"]} if unrestricted
                         else [str(o["track_id"]) for o in candidates])

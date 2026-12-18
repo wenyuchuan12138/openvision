@@ -33,7 +33,13 @@ def search_video(record, question, *, video=None, selected_track=None):
     if not frames:
         raise ValueError("当前视频还没有可检索的关键帧。")
     from src.video_language import normalize_follow
-    question = normalize_follow(question)
+    question, excluded = normalize_follow(question, selected_track)
+    if excluded:
+        if not any(str(obj["track_id"]) == excluded for frame in frames
+                   for obj in frame.get("objects", frame.get("persons", []))):
+            raise TrackSelectionRequired("当前视频找不到要排除的轨迹，请重新选择。")
+        record = dict(record, excluded_track=excluded)
+        selected_track = excluded
     text = re.sub(r"[，。？?！!]", "", question.lower())
     start, end = 0, float("inf")
     interval = INTERVAL.search(text)
@@ -108,7 +114,7 @@ def search_video(record, question, *, video=None, selected_track=None):
             continue
         sampled += 1
         for obj in frame.get("objects", frame.get("persons", [])):
-            if obj.get("pending_confirmation"):
+            if obj.get("pending_confirmation") or str(obj["track_id"]) == excluded:
                 continue
             label = obj.get("label", "person").lower()
             if track_id:

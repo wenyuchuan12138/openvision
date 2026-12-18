@@ -11,6 +11,29 @@ from src.video_search import search_video
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_switch_excludes_old_subject_before_ranking_and_retains_reference(self):
+        from types import SimpleNamespace
+        people = [dict(track_id=f"1:{n}", bbox=[x, 0, x+10, 10])
+                  for n, x in enumerate((10, 30, 90), 1)]
+        record = dict(id="v", frames=[dict(time=0, persons=people)])
+
+        def query(text, selected="1:1"):
+            return [key.split("|")[2] for _, key in search_video(
+                record, text, selected_track=selected, video=SimpleNamespace(record=record, active=False))[1]]
+
+        self.assertEqual(query("别跟他了，改跟最左边的工人"), ["1:2"])
+        self.assertEqual(query("不要跟着他，跟住离他最近的人"), ["1:2"])
+        self.assertEqual(query("别追踪编号1：3了换成只看离他最远的人"), ["1:1"])
+        self.assertEqual(query("别跟他了，改跟轨迹1:3"), ["1:3"])
+        self.assertFalse(query("别跟他了，改跟轨迹1:1"))
+        with self.assertRaisesRegex(ValueError, "旁边"):
+            query("别跟他，跟旁边那个人")
+        with self.assertRaisesRegex(ValueError, "排除"):
+            query("别跟着他，跟住最左边的人", None)
+        with self.assertRaisesRegex(ValueError, "找不到"):
+            query("别跟轨迹9:9，改跟最右边的人")
+        self.assertEqual(query("跟住最左边的人"), ["1:1"])
+
     def test_approach_requires_subject_motion_after_vertical_pan(self):
         import numpy as np
         from types import SimpleNamespace
