@@ -130,7 +130,9 @@ def format_hits(record, hits, sampled, explanation="", end=None, continuous=Fals
     limit = float(end) if end is not None else float("inf")
     if limit != float("inf"):
         summary += f" 回放最晚截止 {limit:g} 秒。"
-    if continuous and hits:
+    if hits and distance_rules and all(isinstance(rule[2], dict) for rule in distance_rules.values()):
+        summary += " 全部回放覆盖查询时段，参照人重新出现时自动恢复排序。"
+    elif continuous and hits:
         summary += " 每段回放到首个不再匹配或无法确认的关键帧前为止。"
         if stops:
             summary += " 画面轨迹提前折返或中断时会提前停止标框。"
@@ -170,6 +172,8 @@ def render_track(video, hit):
     if not hit or not record or video.active:
         raise ValueError('请先查询并选择当前视频中的目标。')
     schedule = {}
+    full_distance = None
+    interval = None
     end = 0
     for key in ([hit] if isinstance(hit, str) else hit):
         if not key.startswith(record['id'] + '|'):
@@ -181,8 +185,30 @@ def render_track(video, hit):
         stop = float(limits[0]) if limits else float('inf')
         side = limits[1] if len(limits) > 1 else None
         distance = json.loads(limits[2]) if len(limits) > 2 else None
+        if distance and isinstance(distance[2], dict):
+            interval = distance[2]
+            distance[2] = None
+            # A single selection retains its keyframe run. Full playback has
+            # one rule for the whole interval, even across missing keyframes.
+            if not isinstance(hit, str):
+                full_distance = interval, track, side, distance
         schedule.setdefault(frame['time'], {})[track] = (stop, side, distance)
         end = max(end, stop)
+    if interval:
+        if record.get("scene") != "construction":
+            from src.video_language import ALIASES
+            labels = {}
+            for frame in record["frames"]:
+                for obj in frame.get("objects", frame.get("persons", [])):
+                    if not obj.get("pending_confirmation"):
+                        label = obj.get("label", "person").lower()
+                        labels.setdefault(str(obj["track_id"]), set()).add(ALIASES.get(label, label))
+            distance[2] = [key for key, names in labels.items() if key != distance[0]
+                           and (not interval["target"] or names == {interval["target"]})]
+    if full_distance:
+        interval, track, side, distance = full_distance
+        end = float(interval["end"]) if interval["end"] is not None else float("inf")
+        schedule = {interval["start"]: {track: (float("inf"), side, distance)}}
     changes = sorted(schedule.items(), reverse=True)
     start = changes[-1][0]
     active = {}
@@ -202,7 +228,7 @@ def render_track(video, hit):
                 for line in stream:
                     timestamp, boxes = json.loads(line)
                     # A target can first match exactly at the inclusive query endpoint.
-                    if timestamp > end or (timestamp == end and timestamp not in schedule):
+                    if timestamp > end or (timestamp == end and not full_distance and timestamp not in schedule):
                         break
                     if not capture.grab():
                         raise ValueError('原视频读取中断，请重新上传。')

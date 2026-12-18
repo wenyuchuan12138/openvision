@@ -811,12 +811,10 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
             candidates = confirmed
         if plan.get("distance"):
             if source_video and not plan["follow"]:
-                # Only construction timelines guarantee every box represents a person.
-                all_people = (record.get("scene") == "construction" and "persons" in frame
-                              and plan["target"] in (None, "person") and not plan["track"]
-                              and not plan["checks"] and not plan["visual"] and not rank
-                              and moving is None and nearby is None and changed is None)
-                pool = None if all_people else [str(o["track_id"]) for o in candidates]
+                unrestricted = (not plan["track"] and not plan["checks"] and not plan["visual"]
+                                and not rank and moving is None and nearby is None and changed is None)
+                pool = ({"start": plan["start"], "end": plan["end"], "target": plan["target"]} if unrestricted
+                        else [str(o["track_id"]) for o in candidates])
                 distance_rules[index] = (*plan["distance"], pool)
             candidates = video_proximity.by_distance(frame, candidates, *plan["distance"])
         if rank and candidates:
