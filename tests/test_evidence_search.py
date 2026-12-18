@@ -11,6 +11,32 @@ from src.video_search import search_video
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_recovery_abstains_on_competition_changed_color_and_overlap(self):
+        import json
+        import numpy as np
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp, patch("src.video_handoff.cv2.VideoCapture") as cap:
+            video = SimpleNamespace(active=False, directory=Path(tmp))
+            root = video.directory / "v"
+            root.mkdir()
+            (root / "source.mp4").touch()
+            box = [.1, .1, .8, .8]
+            record = dict(id="v", frames=[dict(time=i, persons=[dict(track_id=k)])
+                          for i, k in enumerate(("1:1", "1:2", "1:3"))])
+            def probe(other=None, color=50):
+                rows = [{("1:1" if i < 6 else "1:2"): box} for i in range(12)]
+                if other:
+                    rows[5 if other == "1:2" else 6][other] = box
+                (root / "tracks.jsonl").write_text("".join(json.dumps([i/10, b])+"\n" for i,b in enumerate(rows)))
+                cap.return_value.read.side_effect = [(True, np.full((80, 80, 3), c, np.uint8))
+                                                    for c in [50]*3 + [color]*3]
+                return search_video(record, "帮我找回他", video=video, selected_track="1:1")
+            self.assertIn("待复核候选", probe()[0])
+            self.assertFalse(probe("1:3")[1])
+            self.assertFalse(probe("1:2")[1])
+            self.assertFalse(probe(color=210)[1])
+
     def test_explicit_handoff_rejects_overlapping_tracks_and_cuts(self):
         import json
         from types import SimpleNamespace

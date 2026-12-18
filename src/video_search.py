@@ -28,8 +28,8 @@ def timestamp(minutes, seconds, half):
     return (60 * seconds_value(minutes) if minutes else 0) + value + (0.5 if half else 0)
 
 
-def linked_tracks(record, video, first, second):
-    """Replay a user-confirmed ID change only for disjoint tracks in one shot."""
+def linked_tracks(record, video, first, second, *, review=False):
+    """Replay disjoint tracks in one shot, distinguishing suggestions from confirmed links."""
     if first.split(":")[0] != second.split(":")[0] or first == second:
         raise ValueError("请指定同一镜头内前后两个不同的轨迹号。")
     if not video or video.active:
@@ -59,7 +59,11 @@ def linked_tracks(record, video, first, second):
     if len(labels) != 1 or len({h[2] for h in hits}) != 2:
         raise ValueError("两段轨迹需有同类别的已确认关键帧。")
     summary, options = format_hits(record, hits, len(record["frames"]))
-    summary += f" 按指定编号接续 {first} → {second}，身份由你确认。点击「回放全部匹配目标」，空档不补框。"
+    if review:
+        summary += f" 待复核候选 {first} → {second}，位置和多帧颜色相似，无法确认是同一目标。"
+    else:
+        summary += f" 按指定编号接续 {first} → {second}，身份由你确认。"
+    summary += " 点击「回放全部匹配目标」，空档不补框。"
     return summary, [(label, key + f"|inf|join|{starts[key.split('|')[2]]}") for label, key in options]
 
 
@@ -77,6 +81,19 @@ def search_video(record, question, *, video=None, selected_track=None):
         selected_track = excluded
     text = re.sub(r"[，。？?！!]", "", question.lower())
     number = r"(?:轨迹|编号)?(\d+[:：]\d+)"
+    recover = re.fullmatch(r"(?:请|帮我)?(?:遮挡后|换号后|重新)?(?:找回|找回一下|接着找)(?:"
+                           + number + r"|他|她|它|刚才那个人)", re.sub(r"\s", "", text))
+    if recover:
+        from src.video_handoff import suggest
+        first = recover[1].replace("：", ":") if recover[1] else selected_track
+        if not first:
+            raise TrackSelectionRequired("请先选择要找回的轨迹。")
+        if not video or video.active:
+            raise ValueError("请先完成视频识别。")
+        second = suggest(record, video.directory / record["id"], first)
+        if second:
+            return linked_tracks(record, video, first, second, review=True)
+        return "没有找到唯一且证据充分的接续候选，保留原轨迹。", []
     link = re.fullmatch(r"(?:请|帮我)?(?:跟住|跟踪|追踪)?" + number
                         + r"(?:换号后|换号了|后来|然后)(?:接着|继续)?(?:跟住|跟踪|追踪|跟|变成)"
                         + number, re.sub(r"\s", "", text))
@@ -177,7 +194,7 @@ def format_hits(record, hits, sampled, explanation="", end=None, continuous=Fals
     if explanation:
         summary += " " + explanation
     if count == 1 and "锁定" in explanation and hits[-1][0] < len(record["frames"]) - 1 and end is None:
-        summary += f" 如已确认目标换号，可输入「跟住轨迹{hits[0][2]}，换号后接着跟新编号」，将新编号替换为实际轨迹号。"
+        summary += f" 可输入「找回轨迹{hits[0][2]}」复核换号候选。"
     limit = float(end) if end is not None else float("inf")
     if limit != float("inf"):
         summary += f" 回放最晚截止 {limit:g} 秒。"
