@@ -66,6 +66,7 @@ def build_studio():
                                 search = gr.Textbox(label='视频检索与追踪', interactive=True, scale=4, min_width=160,
                                     placeholder='帮我盯住左边穿蓝衣服的师傅，或追踪 1:2')
                                 find = gr.Button('查询并定位', variant='primary', min_width=110)
+                                clear_search = gr.Button('清除筛选', min_width=90)
                             answer = gr.Markdown('识别完成后，输入目标或轨迹编号，按回车定位。')
                             hits = gr.Dropdown([], label='匹配时点 · 选择后跳转', interactive=True, visible=False)
                             with gr.Row():
@@ -73,7 +74,7 @@ def build_studio():
                                 focus = gr.Button('从所选时点回放该轨迹', visible=False)
                             focused = gr.Video(label='检索回放', interactive=False, visible=False)
                             rerun = gr.Button('用新目标重新识别原视频', visible=False)
-                        playback = gr.Video(label='标注视频', visible=False, interactive=False, buttons=[])
+                        playback = gr.Video(label='完整标注视频（含全部目标）', visible=False, interactive=False, buttons=[])
                         video_download = gr.DownloadButton('下载标注视频（MP4）', visible=False)
                         with gr.Accordion('图片查看', open=True) as frame_panel:
                             with gr.Row(elem_id='studio-result-nav'):
@@ -285,17 +286,21 @@ def build_studio():
                     raise gr.Error('视觉复核未完成，请缩短查询时段或检查模型运行状态。') from error
                 except ValueError as error:
                     summary = str(error)
-            ctrl.video_matches = tuple(key for _, key in options)
+            ctrl.set_video_matches(None if cancelled else options)
             tracks = {key.split('|')[2] for key in ctrl.video_matches}
             first = options[0][1] if len(tracks) == 1 else None
             if len(tracks) > 1:
                 ctrl.selected_track = None
                 summary += ' 匹配多条轨迹，请先在「匹配时点」选定一条再用“他”追问。'
                 index = ctrl.video_matches[0].split('|')[1]
-                result = [index, gr.skip(), gr.update(open=True), 'result',
+                seek = gr.update(playback_position=record['frames'][int(index)]['time']) if ctrl.video.preview_video_path() else gr.skip()
+                result = [index, seek, gr.update(open=True), 'result',
                           *show(ctrl, index, 'result', auto_select=False)]
             else:
                 result = locate_hit(ctrl, first, mode) if first else [gr.skip()] * len(location)
+                if not first and ctrl.kind == 'video' and ctrl.selected is not None and not ctrl.active:
+                    result[4] = ctrl.web_stage(mode)
+                    result[9] = gr.update(value=None)
             retry_target = bool(not cancelled and ctrl.paths and ctrl.video.record and not ctrl.active
                                 and not options and missing_category(ctrl.video.record, question))
             if retry_target:
@@ -303,9 +308,16 @@ def build_studio():
             return (summary, gr.update(choices=options, value=first, visible=bool(options)),
                     gr.update(visible=retry_target), *result)
 
-        gr.on([search.submit, find.click], search_frames, [c, search, view],
-              [answer, hits, rerun] + location, queue=True, trigger_mode="once")
-        hits.input(locate_hit, [c, hits, view], location, queue=False)
+        searched = gr.on([search.submit, find.click], search_frames, [c, search, view],
+                         [answer, hits, rerun] + location, queue=True, trigger_mode="once")
+        def reset_search(ctrl, mode):
+            ctrl.set_video_matches()
+            return ('', '筛选已清除。', gr.update(choices=[], value=None, visible=False),
+                    gr.update(visible=False), gr.update(value=None, visible=False),
+                    *show(ctrl, ctrl.selected, mode, auto_select=False))
+
+        cleared = clear_search.click(reset_search, [c, view], [search, answer, hits, rerun, focused] + display_outputs)
+        picked = hits.input(locate_hit, [c, hits, view], location, queue=False)
         search.input(None, outputs=[answer, rerun], queue=False,
                      js="""() => ['按回车查询。下方保留上次匹配，可先选定追问对象。',
                          {__type__: 'update', visible: false}]""")
@@ -327,7 +339,9 @@ def build_studio():
             multiple = len(ctrl.video_matches) > 1 or any(key.count('|') >= 5 for key in ctrl.video_matches)
             return gr.update(visible=available and hit in ctrl.video_matches), gr.update(visible=available and multiple), gr.update(value=None, visible=False)
 
-        hits.change(refresh_focus, [c, hits], [focus, replay_matches, focused], queue=False)
+        # Two different multi-track queries can both leave the dropdown unselected.
+        for event in (searched, cleared, picked):
+            event.success(refresh_focus, [c, hits], [focus, replay_matches, focused], queue=False)
         focus.click(focus_track, [c, hits], focused)
         replay_matches.click(lambda ctrl, hit: focus_track(ctrl, hit, True), [c, hits], focused)
 

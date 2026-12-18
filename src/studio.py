@@ -21,6 +21,7 @@ class Studio:
         self.selected = None
         self.selected_track = None
         self.video_matches = ()
+        self.matched_frames = None
         self.worker = None
         self.profile = copy.deepcopy(DEFAULT_PROFILE)
         self.error = ''
@@ -58,6 +59,15 @@ class Studio:
         self.images.workspace.cancel()
         self.video.cancel()
 
+    def set_video_matches(self, options=None):
+        """None clears the filter. An empty query result must show no boxes."""
+        self.video_matches = tuple(key for _, key in (options or ()))
+        self.matched_frames = {} if options is not None else None
+        self.selected_track = None
+        for key in self.video_matches:
+            _, index, track, *_ = key.split('|')
+            self.matched_frames.setdefault(int(index), set()).add(track)
+
     def upload(self, paths):
         if self.active:
             raise ValueError('请先停止当前任务，再更换素材。')
@@ -68,7 +78,7 @@ class Studio:
         if len(paths) > 20 or sum(Path(p).stat().st_size for p in paths) > 200*1024**2:
             raise ValueError('最多 20 张图片或一个视频，总大小不超过 200 MB。')
         self.paths, self.selected, self.error = paths, None, ''
-        self.selected_track = None
+        self.set_video_matches()
         self.kind = 'video' if videos else 'image'
         self.images.ids = []
         # Uploaded media is distinct from the previous video's completed result.
@@ -86,7 +96,7 @@ class Studio:
             self.profile = validate_profile(profile)
             self.error = ''
             self.selected = None
-            self.selected_track = None
+            self.set_video_matches()
             if self.kind == 'video':
                 self.video.start(self.paths[0], self.profile, fps, evidence_fps, seconds,
                                  small_objects=small_objects, scene=scene, query=query)
@@ -255,9 +265,15 @@ class Studio:
             latest = ({v['track_id']: v for v in r.get('reviews', []) if v['frame_index'] == index}
                       if view == 'review' else {})
             boxes = []
+            allowed = None
+            if view == 'result':
+                if self.selected_track:
+                    allowed = {self.selected_track}
+                elif self.matched_frames is not None:
+                    allowed = self.matched_frames.get(index, set())
             if r.get('scene') == 'general':
                 for obj in frame.get('objects', []):
-                    if view == 'result' and self.selected_track and obj['track_id'] != self.selected_track:
+                    if allowed is not None and str(obj['track_id']) not in allowed:
                         continue
                     rev = latest.get(obj['track_id'])
                     decision = (rev['decision'] if rev else
@@ -270,7 +286,7 @@ class Studio:
                     })
             else:
                 for p in frame.get('persons', []):
-                    if view == 'result' and self.selected_track and p['track_id'] != self.selected_track:
+                    if allowed is not None and str(p['track_id']) not in allowed:
                         continue
                     rev = latest.get(p['track_id'])
                     decision = rev['decision'] if rev else p['decision']['status']
@@ -423,7 +439,7 @@ class Studio:
         if not key:
             raise ValueError('请选择历史记录。')
         self.paths = []
-        self.selected_track = None
+        self.set_video_matches()
         if key.startswith('i:'):
             self.kind = 'image'
             self.selected = self.images.open_history(key[2:])

@@ -255,6 +255,22 @@ class StudioTests(unittest.TestCase):
                 absent = search(studio, '汽车', 'result')
                 self.assertFalse(absent[1]['visible'])
                 self.assertTrue(absent[2]['visible'])
+                reset_search = next(fn.fn for fn in demo.fns.values() if fn.fn.__name__ == 'reset_search')
+                with patch('src.interactive_preview.interactive_boxes_html', side_effect=lambda im, boxes, **kw: boxes):
+                    self.assertEqual(studio.web_stage('result'), [])
+                    self.assertTrue(studio.web_stage('review'))
+                    reset_search(studio, 'result')
+                    self.assertTrue(studio.web_stage('result'))
+                    objects = studio.video.record['frames'][0]['objects']
+                    objects.extend([dict(objects[0], track_id='1:77'), dict(objects[0], track_id='1:88', label='dog')])
+                    multiple = search(studio, '猫', 'result')
+                    self.assertEqual(multiple[4]['playback_position'], 0)
+                    self.assertEqual(len(multiple[7]), 2)
+                    self.assertTrue(all('cat' in b['label'] for b in multiple[7]))
+                    self.assertEqual(len(studio.web_stage('review')), 3)
+                    self.assertIsNone(studio.selected_track)
+                    reset_search(studio, 'result')
+                    self.assertEqual(len(studio.web_stage('result')), 3)
                 with av.open(ready[0]['value']) as container:
                     self.assertEqual(container.streams.video[0].codec_context.name, 'h264')
                     self.assertEqual(sum(1 for _ in container.decode(video=0)), 20)

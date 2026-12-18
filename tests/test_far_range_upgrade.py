@@ -594,7 +594,7 @@ class FarRangeUpgradeTests(unittest.TestCase):
             self.assertTrue(Path(preview_mp4).is_file())
             from app import demo
             players = [component for component in demo.config['components']
-                       if component['type'] == 'video' and component['props'].get('label') == '标注视频']
+                       if component['type'] == 'video' and component['props'].get('label') == '完整标注视频（含全部目标）']
             self.assertEqual(len(players), 1)
             self.assertIn('ovp-stage', studio.web_stage('result'))
             studio.close()
