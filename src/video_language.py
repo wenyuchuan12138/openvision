@@ -620,7 +620,9 @@ def conversational_hits(record, question, frame_path, selected_track, interval, 
     if distance:
         anchor, order, _ = distance
         plan["follow"] = follow_intent(question)
-        if order.startswith("最"):
+        if order.startswith(("左", "右")):
+            plan["distance"] = (anchor, order)
+        elif order.startswith("最"):
             plan["distance"] = (anchor, order[1])
         else:
             plan["proximity"] = dict(anchor=anchor, sequence=order)
@@ -883,7 +885,11 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
         explanation = recovery
     if plan.get("distance"):
         anchor, order = plan["distance"]
-        explanation += f" · 离轨迹 {anchor} 最{order}，按画面框中心距离排序，不代表实际距离"
+        if order[0] in "左右":
+            criterion = order[1:] or "唯一匹配"
+            explanation += f" · 按画面框中心选取轨迹 {anchor} {order[0]}侧{criterion}的目标"
+        else:
+            explanation += f" · 离轨迹 {anchor} 最{order}，按画面框中心距离排序，不代表实际距离"
         if distance_rules:
             explanation += " · 全部回放逐帧重排符合条件的候选，参照缺失或并列时不画框"
     if rank:

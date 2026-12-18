@@ -22,6 +22,11 @@ class EvidenceTests(unittest.TestCase):
                 record, text, selected_track=selected, video=SimpleNamespace(record=record, active=False))[1]]
 
         self.assertEqual(query("别跟他了，改跟最左边的工人"), ["1:2"])
+        self.assertEqual(query("别跟他，改跟他左边那个人", "1:2"), ["1:1"])
+        self.assertEqual(query("只看他右侧的工人", "1:2"), ["1:3"])
+        self.assertFalse(query("跟住他右边的那位师傅"))
+        self.assertEqual(query("跟住他右边最近的那个人"), ["1:2"])
+        self.assertEqual(query("跟住轨迹1:3左边最远的人"), ["1:1"])
         self.assertEqual(query("不要跟着他，跟住离他最近的人"), ["1:2"])
         self.assertEqual(query("别追踪编号1：3了换成只看离他最远的人"), ["1:1"])
         self.assertEqual(query("别跟他了，改跟轨迹1:3"), ["1:3"])

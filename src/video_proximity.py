@@ -77,6 +77,15 @@ def distance_request(text, selected):
     text = re.sub(r"\s", "", text)
     prefix = r"(?:请|帮我|给我|找一下|找出|找|只看|只框|只显示|跟住|跟着|盯住|追踪|跟踪|逐帧)*"
     reference = r"(他|她|它|刚才那个人|刚才那个|选中的目标|(?:轨迹|编号)?\d+[:：]\d+)"
+    relative = re.fullmatch(prefix + r"(?:在|站在)?" + reference
+                            + r"的?([左右])(?:边|侧|手边)(?:离[他她它])?(最近|最远)?的?(?:那[个位名])?(.+)", text)
+    if relative:
+        ref, side, order, noun = relative.groups()
+        number = re.search(r"\d+[:：]\d+", ref)
+        anchor = number[0].replace("：", ":") if number else selected
+        if not anchor:
+            raise TrackSelectionRequired("请先选择左右位置的参照轨迹。")
+        return anchor, side + (order or ""), noun
     step = r"(靠近|接近|走近|凑近|远离|离开|走远|走开|拉开距离)"
     match = re.fullmatch(prefix + r"(?:离|距离)" + reference + r"(最[近远])的?(?:那[个位名])?(.+)", text)
     # A complete "who" question already supplies both roles. Bind the reference
@@ -116,6 +125,13 @@ def by_distance(frame, candidates, anchor, order):
     if not reference:
         return []
     origin = center(reference)
+    if order[0] in "左右":
+        sign = -1 if order[0] == "左" else 1
+        candidates = [obj for obj in candidates if obj.get("bbox")
+                      and sign * (center(obj)[0] - origin[0]) >= 1]
+        if len(order) == 1:
+            return candidates if len(candidates) == 1 else []
+        order = order[-1]
     ranked = sorted(((math.dist(origin, center(obj)), obj) for obj in candidates
                      if str(obj["track_id"]) != anchor and obj.get("bbox")),
                     key=lambda pair: pair[0], reverse=order == "远")
