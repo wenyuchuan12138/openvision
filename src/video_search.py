@@ -182,7 +182,14 @@ def narrow_group(record, text, previous, video):
     raise TrackSelectionRequired("上一轮没有足够的目标同时出现，无法按左右排序。请在匹配时点中选择轨迹。")
 
 
-def search_video(record, question, *, video=None, selected_track=None, previous=()):
+CONTINUE_TRACK = re.compile(
+    r"(?:请|帮我|麻烦你|从这里|从这儿|从现在|从这帧|从这一帧|开始|继续|接着|一直|再)*"
+    r"(?:跟着|跟住|跟拍|盯住|追踪|跟踪|跟|盯)(?:他|她|它|刚才那个(?:人)?|这位|这个人|那个人|选中的目标)"
+    rf"(?:一直)?(?:(到(?:视频|片子)?(?:结束|最后|结尾|片尾)|到底)|({NUMBER})秒(半)?)?[吧啊]?"
+)
+
+
+def search_video(record, question, *, video=None, selected_track=None, previous=(), selected_index=None):
     frames = (record or {}).get("frames", [])
     if not frames:
         raise ValueError("当前视频还没有可检索的关键帧。")
@@ -237,6 +244,30 @@ def search_video(record, question, *, video=None, selected_track=None, previous=
         text = (prefix + text[interval.end():]).strip(" ,、")
         # Bind time once. The language model should only interpret the remaining conditions.
         question = text
+    continuation = CONTINUE_TRACK.fullmatch(re.sub(r"[\s,]", "", text)) if not excluded else None
+    if continuation:
+        if not selected_track:
+            raise TrackSelectionRequired("请先在匹配时点或复核区选择具体轨迹，再继续追问。")
+        if interval and any(continuation.groups()):
+            raise TrackSelectionRequired("请指定一个时间范围，或从选中时点开始跟随。")
+        if not interval:
+            limits = {}
+            for key in previous:
+                identity, frame_no, track, *bounds = key.split("|")
+                if identity == record["id"] and track == selected_track:
+                    limits[int(frame_no)] = float(bounds[0]) if bounds else float("inf")
+            index = int(selected_index) if selected_index is not None else min(limits, default=0)
+            if not 0 <= index < len(frames):
+                raise TrackSelectionRequired("当前时点已失效，请重新选择轨迹。")
+            start = frames[index]["time"]
+            if continuation[2]:
+                duration = timestamp(None, continuation[2], continuation[3])
+                if duration <= 0:
+                    raise TrackSelectionRequired("跟随时长需要大于零秒。")
+                end = start + duration
+            elif not continuation[1]:
+                end = limits.get(index, end)
+        text = question = selected_track
     from src.video_language import explicit_ppe, follow_intent, match_plan
     from src.video_proximity import distance_request
     distance = distance_request(text, selected_track)
@@ -313,6 +344,8 @@ def search_video(record, question, *, video=None, selected_track=None, previous=
             hits.append((index, frame["time"], str(obj["track_id"]), label))
     subject_name = f"轨迹 {track_id}" if track_id else text
     explanation = f"检索目标为{subject_name}。" if hits else f"所选时段没有可确认的{subject_name}记录。"
+    if continuation and hits:
+        explanation += f" 从 {start:.2f} 秒起按同一编号跟随，不自动接续换号目标。"
     return format_hits(record, hits, sampled, explanation, end=end)
 
 

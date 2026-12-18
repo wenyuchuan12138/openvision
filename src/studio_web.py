@@ -281,7 +281,8 @@ def build_studio():
                 try:
                     record = ctrl.video.snapshot()
                     summary, options = search_video(record, question, video=ctrl.video,
-                                                    selected_track=ctrl.selected_track, previous=ctrl.video_matches)
+                                                    selected_track=ctrl.selected_track, previous=ctrl.video_matches,
+                                                    selected_index=ctrl.selected)
                     if (ctrl.video.record or {}).get('id') != record['id']:
                         raise gr.Error('视频已切换，请重新查询。')
                 except FollowCancelled as error:

@@ -375,6 +375,22 @@ class EvidenceTests(unittest.TestCase):
                 ctrl.close()
 
 class ConversationalSearchTests(unittest.TestCase):
+    def test_follow_again_keeps_selected_run_unless_explicitly_extended(self):
+        record = self.video.record
+        previous = ("v|1|1:1|2.5", "v|2|1:1|2.5", "v|3|1:1")
+        def query(text, index="1"):
+            return [key for _, key in search_video(record, text, selected_track="1:1",
+                                                   previous=previous, selected_index=index)[1]]
+        self.assertEqual(query("继续跟着他"), list(previous[:2]))
+        self.assertEqual(query("接着盯住她", "2"), [previous[1]])
+        self.assertEqual(query("帮我跟着他到视频结束", "2"), ["v|2|1:1", "v|3|1:1"])
+        self.assertEqual(query("从这儿开始，再跟他一秒半"), list(previous[:2]))
+        self.assertEqual(query("零到一秒继续跟着他", "2"), ["v|0|1:1|1.0", "v|1|1:1|1.0"])
+        with self.assertRaisesRegex(ValueError, "时间范围"):
+            query("一到两秒跟他到最后")
+        with self.assertRaisesRegex(ValueError, "大于零"):
+            query("再跟他零秒")
+
     def test_scene_group_with_selected_reference_and_locked_crossing(self):
         from src.video_search import format_hits
         from unittest.mock import patch
