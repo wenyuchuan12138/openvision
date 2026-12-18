@@ -93,6 +93,31 @@ class ColabTests(unittest.TestCase):
             QwenVisionLanguage("mock-model")
             self.assertEqual(loader.call_args.kwargs["dtype"], torch.float16)
 
+    def test_offline_language_probe_checks_inputs_and_keeps_original_answers(self):
+        import runpy
+        from src import model_providers
+        replay = runpy.run_path("tests/language_replay.py")["run_suite"]
+        model = object.__new__(QwenVisionLanguage)
+        model.generate = lambda *args: {"visual": "穿蓝衣"}
+        image = Image.new("RGB", (5, 5))
+        def exercise(rows):
+            response = model_providers.get_vlm().generate("prompt", {"id": 1}, [image])
+            self.assertEqual(response.pop("visual"), "穿蓝衣")
+            return False
+        data = {}
+        with patch("runpy.run_path", return_value={"main": exercise}):
+            with self.assertRaisesRegex(AssertionError, "未全部通过"):
+                replay(data, model=model)
+            saved = json.loads(json.dumps(data))
+            self.assertEqual(saved["calls"][0]["answer"], {"visual": "穿蓝衣"})
+            with self.assertRaisesRegex(AssertionError, "未全部通过"):
+                replay({}, recorded=saved)
+            image.putpixel((0, 0), (1, 0, 0))
+            with self.assertRaisesRegex(AssertionError, "输入已变化"):
+                replay({}, recorded=saved)
+            with self.assertRaisesRegex(ValueError, "旧报告"):
+                replay({}, recorded={"cases": []})
+
 
 if __name__ == "__main__":
     unittest.main()
