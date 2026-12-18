@@ -71,7 +71,7 @@ def explicit_ppe(text):
 def follow_intent(question, default=False):
     if re.search(r"每一?帧|逐帧|只在.*时|只看|只显示|只框", question):
         return False
-    if re.search(r"盯住|跟拍|跟住|跟着|追踪|跟踪", question) and not re.search(r"别|不要|不用|停止", question):
+    if re.search(r"盯住|跟拍|跟住|跟着|跟上去|追踪|跟踪", question) and not re.search(r"别|不要|不用|停止", question):
         return True
     return default
 

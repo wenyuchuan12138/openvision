@@ -49,7 +49,9 @@ def check_motion(failed=None, check=check_case):
                               for n, x in enumerate(xs, 1)])
         for i, xs in enumerate([(0, 20, 60), (0, 60, 20)])]))
     for question, expected in [
-        ("他附近谁离得最近？", ["order|0|1:2|1.0", "order|1|1:3"]),
+        ("每一帧看看谁跟他挨得最近", ["order|0|1:2|1.0", "order|1|1:3"]),
+        ("谁跟他挨得最近就一直跟着谁", ["order|0|1:2", "order|1|1:2"]),
+        ("这些工人里哪个离他最远，每一帧都看一下", ["order|0|1:3|1.0", "order|1|1:2"]),
         ("这些工人里哪个离他最远，帮我跟住", ["order|0|1:3", "order|1|1:3"]),
     ]:
         if not check(ordered, question, expected, selected_track="1:1"):

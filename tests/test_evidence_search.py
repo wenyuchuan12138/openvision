@@ -488,6 +488,10 @@ class ConversationalSearchTests(unittest.TestCase):
                 self.video.record, text, selected_track="1:1", video=self.video)[1]]
         with patch("src.model_providers.get_vlm", return_value=self.model):
             self.assertEqual(query("他附近谁离得最近？"), ["1:2", "1:3", "1:3", "1:3"])
+            self.assertEqual(query("谁跟他挨得最近就一直跟着谁"), ["1:2"]*4)
+            self.assertEqual(query("谁离他最近就跟上去"), ["1:2"]*4)
+            self.plan["follow"] = True
+            self.assertEqual(query("每一帧看看谁跟他挨得最近"), ["1:2", "1:3", "1:3", "1:3"])
             self.assertEqual(query("哪个工人离轨迹1:2最近，跟住他"), ["1:1"]*4)
             self.assertIn("distance", self.model.generate.call_args.args[0])
             with self.assertRaisesRegex(ValueError, "排序"):
