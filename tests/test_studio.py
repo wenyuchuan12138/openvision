@@ -207,13 +207,20 @@ class StudioTests(unittest.TestCase):
                     for k,x in [('1:1', 10), ('1:2', 70), ('1:3', 20)]])]
                 timeline.write_text(''.join(json.dumps([t, {
                     '1:1': [.05,.3,.3,.9], '1:2': [.7,.3,.95,.9],
-                    **({'1:3': [.2,.3,.3,.9] if t < .5 else [.75,.3,.85,.9]} if t < 1 else {})
+                    **({'1:3': [.2,.3,.3,.9] if t < .5 else [.75,.3,.85,.9]} if t < 1 else {}),
+                    **({'1:3': [.45,.3,.55,.9], '1:4': [.42,.3,.58,.9]} if t >= 1.6 else {})
                 }])+'\n' for t,_ in rows))
                 _, matches = search_video(two, '每一帧看看谁跟他挨得最近', video=video, selected_track='1:3')
                 with av.open(render_track(video, [matches[0][1]])) as movie:
                     dynamic = [f.to_ndarray(format='rgb24') for f in movie.decode(video=0)]
                 for i, expected in [(2,(True,False)), (8,(False,True)), (14,(False,False))]:
                     self.assertEqual(tuple(part.max()>150 for part in np.hsplit(dynamic[i][36:70],2)), expected)
+                self.assertLess(dynamic[18][36:70,36:60].max(), 100)
+                _, matches = search_video(dict(two, scene='construction'), '每一帧看看谁跟他挨得最近',
+                                          video=video, selected_track='1:3')
+                with av.open(render_track(video, [matches[0][1]])) as movie:
+                    late = list(movie.decode(video=0))[-1].to_ndarray(format='rgb24')
+                    self.assertGreater(late[36:70,36:60].max(), 150)
                 two['frames'] = original_frames
                 timeline.write_text(''.join(json.dumps([t, {'1:1': [.05,.3,.3,.9] if t < 1.8 else [.7,.3,.95,.9]}])
                                             + '\n' for t, _ in rows))

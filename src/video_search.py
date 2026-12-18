@@ -221,7 +221,7 @@ def render_track(video, hit):
                         if distance:
                             anchor, order, pool = distance
                             objects = [dict(track_id=k, bbox=[v*s for v,s in zip(boxes[k], (width,height,width,height))])
-                                       for k in [anchor, *pool] if k in boxes
+                                       for k in (boxes if pool is None else [anchor, *pool]) if k in boxes
                                        and (not side or k == anchor or (boxes[k][0]+boxes[k][2] < 1) == (side == "左"))]
                             winner = by_distance({"objects": objects}, objects, anchor, order)
                             if not winner or (isinstance(hit, str) and winner[0]["track_id"] != track):

@@ -811,7 +811,13 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
             candidates = confirmed
         if plan.get("distance"):
             if source_video and not plan["follow"]:
-                distance_rules[index] = (*plan["distance"], [str(o["track_id"]) for o in candidates])
+                # Only construction timelines guarantee every box represents a person.
+                all_people = (record.get("scene") == "construction" and "persons" in frame
+                              and plan["target"] in (None, "person") and not plan["track"]
+                              and not plan["checks"] and not plan["visual"] and not rank
+                              and moving is None and nearby is None and changed is None)
+                pool = None if all_people else [str(o["track_id"]) for o in candidates]
+                distance_rules[index] = (*plan["distance"], pool)
             candidates = video_proximity.by_distance(frame, candidates, *plan["distance"])
         if rank and candidates:
             direction, position = rank
@@ -844,7 +850,7 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
         anchor, order = plan["distance"]
         explanation += f" · 离轨迹 {anchor} 最{order}，按画面框中心距离排序，不代表实际距离"
         if distance_rules:
-            explanation += " · 全部回放按当前关键帧的候选逐帧重排，参照缺失或并列时不画框"
+            explanation += " · 全部回放逐帧重排符合条件的候选，参照缺失或并列时不画框"
     if rank:
         explanation += f" · 按候选框中心从{rank[0]}数第{rank[1]}个，交叉后保留原编号"
     if plan["follow"] and multiple:
