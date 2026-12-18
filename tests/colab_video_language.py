@@ -13,7 +13,7 @@ def no_image(index, original):
     raise ValueError(f"纯轨迹条件意外请求视觉复核，关键帧 {index}")
 
 
-def check_case(video, question, expected, selected_track=None, *, results=None, previous=()):
+def check_case(video, question, expected, selected_track=None, *, results=None, previous=(), uncertain=None):
     if not hasattr(video, "frame_path"):
         video.frame_path = no_image
     row = dict(question=question, selected=selected_track, expected=expected, passed=False)
@@ -30,6 +30,9 @@ def check_case(video, question, expected, selected_track=None, *, results=None, 
         return False
     actual = [key for _, key in hits]
     passed = actual == expected
+    if uncertain is not None:
+        row["expected_uncertain"] = uncertain
+        passed = passed and (f"{uncertain} 个候选无法确认" in summary if uncertain else "个候选无法确认" not in summary)
     row.update(actual=actual, passed=passed, summary=summary)
     print("通过" if passed else "未通过", question, summary, actual, flush=True)
     if not passed:
@@ -140,6 +143,18 @@ def main(results=None):
             ("这些人里，只看穿黑西装的人", pair[1::2], pair[1::2]),
         ]:
             if not check(video, question, expected, previous=previous):
+                failed.append(question)
+        # The beige coat obscures the hands. The other person holds a small
+        # item, but its identity is not sufficiently clear to assert a phone.
+        people = [dict(track_id="1:1", label="person", bbox=[48, 395, 246, 905]),
+                  dict(track_id="1:2", label="person", bbox=[218, 401, 349, 862])]
+        bus = SimpleNamespace(active=False, frame_path=lambda index, original: source.with_name("bus.jpg"),
+                              record=dict(id="bus", scene="general", frames=[dict(time=0, objects=people)]))
+        for question, expected, previous in [
+            ("只看拿着东西的人", ["bus|0|1:2"], ()),
+            ("这些人里，只看没拿东西的人", [], ("bus|0|1:1",)),
+        ]:
+            if not check(bus, question, expected, previous=previous, uncertain=1):
                 failed.append(question)
         if failed:
             raise AssertionError(failed)

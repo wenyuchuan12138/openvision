@@ -2,6 +2,9 @@
 import re
 from dataclasses import dataclass, field, asdict
 
+HOLDING = (r"(?:[左右双]?手[里中上]?)?(?:没(?:有)?|未|不)?(?:拿|握|举|提|抱|捧|拎|持)(?:着|了)?"
+           r"[^的，。？！、,或和]{1,16}")
+
 
 class QueryError(ValueError):
     pass

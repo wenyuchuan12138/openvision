@@ -153,6 +153,20 @@ class AssistantTests(unittest.TestCase):
             with self.subTest(data=data), self.assertRaises(QueryError):
                 validate_plan(data)
 
+    def test_holding_requires_consistent_visible_evidence(self):
+        vlm = object.__new__(QwenVisionLanguage)
+        objects = [dict(object_id=1, label="person", bbox=[0, 0, 50, 70])]
+        for phrase, observation, expected in [
+            ("没拿手机", "holding", "unknown"), ("没拿手机", "absent", "match"),
+            ("手里没有握着笔", None, "unknown"), ("左手拿着杯子", "unknown", "unknown"),
+            ("拿着不锈钢杯", "holding", "match"), ("举着牌子", "absent", "unknown"),
+        ]:
+            row = dict(object_id=1, status="match", reason="test", hand_evidence=observation)
+            vlm.generate = lambda *args: {"results": [row]}
+            plan = validate_plan({"attributes": ["穿黑衣", phrase]})
+            with self.subTest(phrase=phrase, observation=observation):
+                self.assertEqual(vlm.verify(Image.new("RGB", (60, 80)), objects, plan)[1]["status"], expected)
+
     def test_vlm_cannot_return_new_or_duplicate_ids(self):
         vlm = object.__new__(QwenVisionLanguage)
         objects = [{"object_id": 1, "label": "cup", "bbox": [1, 1, 20, 20]}]
