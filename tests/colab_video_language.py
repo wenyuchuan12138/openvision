@@ -120,6 +120,9 @@ def main(results=None):
             ("找一下穿红色外套的人", []),
             ("穿红色外套的人里，谁离他最近？", []),
             ("穿黑西装的人里，谁离他最近？", ["probe|0|1:1", "probe|1|1:1"]),
+            ("只看他右边穿黑西装的人", ["probe|1|1:1"]),
+            ("穿黑西装的人里，在他右边的是谁？", ["probe|1|1:1"]),
+            ("穿红色外套的人当中谁站在他左侧", []),
         ]:
             if not check(video, question, expected, selected_track="1:2"):
                 failed.append(question)

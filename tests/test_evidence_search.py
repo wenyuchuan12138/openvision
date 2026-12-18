@@ -561,6 +561,23 @@ class ConversationalSearchTests(unittest.TestCase):
                 self.assertIn(outfit, summary)
                 self.assertEqual([key for _, key in hits], [f"v|{i}|1:2" for i in range(4)])
 
+    def test_relative_side_filters_before_visual_verification_in_both_word_orders(self):
+        from unittest.mock import patch
+        self.plan.update(start=0, end=None, checks={}, follow=False, visual=None)
+        for frame in self.video.record["frames"]:
+            frame["persons"].extend([dict(track_id="1:2", bbox=[11, 0, 16, 10]),
+                                     dict(track_id="1:3", bbox=[18, 0, 28, 10])])
+        with patch("src.model_providers.get_vlm", return_value=self.model):
+            for text in ("只看他右边穿蓝衣的人", "穿蓝衣的人里，在他右边的是谁？",
+                         "穿蓝衣的人当中谁站在他右侧"):
+                summary, hits = search_video(self.video.record, text, video=self.video, selected_track="1:2")
+                self.assertEqual(self.model.generate.call_args.args[1]["question"], "只看穿蓝衣的人")
+                _, candidates, plan = self.model.verify.call_args.args
+                self.assertEqual(plan.attributes, ["穿蓝衣"])
+                self.assertEqual([c["track_id"] for c in candidates], ["1:3"])
+                self.assertIn("右侧", summary)
+                self.assertEqual([key.split("|")[2] for _, key in hits], ["1:3"] * 4)
+
     def test_distance_orders_verified_candidates_without_reference(self):
         from unittest.mock import patch
         self.plan.update(start=0, end=None, checks={}, follow=False)

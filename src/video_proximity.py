@@ -77,6 +77,14 @@ def distance_request(text, selected):
     text = re.sub(r"\s", "", text)
     prefix = r"(?:请|帮我|给我|找一下|找出|找|只看|只框|只显示|跟住|跟着|盯住|追踪|跟踪|逐帧)*"
     reference = r"(他|她|它|刚才那个人|刚才那个|选中的目标|(?:轨迹|编号)?\d+[:：]\d+)"
+    # Keep the entire candidate phrase for the language model. The spatial
+    # predicate belongs to the track coordinates, not the appearance verifier.
+    pool = re.fullmatch(prefix + r"(?:从|在)?(.+?)(?:当中|里面|里|中)[,、]?"
+                        r"(?:谁|哪个|哪位)?(?:站)?在" + reference
+                        + r"的?([左右])(?:边|侧|手边)(?:的?是?(?:谁|哪个|哪位))?", text)
+    if pool:
+        noun, ref, side = pool.groups()
+        text = ref + side + "边的" + noun
     relative = re.fullmatch(prefix + r"(?:在|站在)?" + reference
                             + r"的?([左右])(?:边|侧|手边)(?:离[他她它])?(最近|最远)?的?(?:那[个位名])?(.+)", text)
     if relative:
@@ -114,21 +122,29 @@ def distance_request(text, selected):
     return anchor, order, noun
 
 
-def by_distance(frame, candidates, anchor, order):
-    def center(obj):
-        x, y, right, bottom = obj["bbox"]
-        return (x + right) / 2, (y + bottom) / 2
+def center(obj):
+    x, y, right, bottom = obj["bbox"]
+    return (x + right) / 2, (y + bottom) / 2
 
-    reference = next((obj for obj in frame.get("objects", frame.get("persons", []))
+
+def reference_box(frame, anchor):
+    return next((obj for obj in frame.get("objects", frame.get("persons", []))
                       if str(obj["track_id"]) == anchor and obj.get("bbox")
                       and not obj.get("pending_confirmation")), None)
+
+
+def on_side(obj, reference, side):
+    sign = -1 if side == "左" else 1
+    return reference and obj.get("bbox") and sign * (center(obj)[0] - center(reference)[0]) >= 1
+
+
+def by_distance(frame, candidates, anchor, order):
+    reference = reference_box(frame, anchor)
     if not reference:
         return []
     origin = center(reference)
     if order[0] in "左右":
-        sign = -1 if order[0] == "左" else 1
-        candidates = [obj for obj in candidates if obj.get("bbox")
-                      and sign * (center(obj)[0] - origin[0]) >= 1]
+        candidates = [obj for obj in candidates if on_side(obj, reference, order[0])]
         if len(order) == 1:
             return candidates if len(candidates) == 1 else []
         order = order[-1]

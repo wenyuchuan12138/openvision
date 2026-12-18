@@ -755,6 +755,10 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
             continue
         sampled += 1
         candidates = []
+        relative_side = plan["visual"] and plan.get("distance") and plan["distance"][1][0] in "左右"
+        if relative_side:
+            anchor, order = plan["distance"]
+            reference = video_proximity.reference_box(frame, anchor)
         for obj in frame.get("objects", frame.get("persons", [])):
             track = str(obj["track_id"])
             if track == record.get("excluded_track") or obj.get("pending_confirmation") or (plan["track"] and track != plan["track"]):
@@ -768,6 +772,8 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
             if locked and not multiple:
                 continue
             if plan.get("distance") and track == plan["distance"][0]:
+                continue
+            if relative_side and not video_proximity.on_side(obj, reference, order[0]):
                 continue
             if moving is not None and (index, track) not in moving:
                 continue
