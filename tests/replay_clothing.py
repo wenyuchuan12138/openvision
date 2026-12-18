@@ -37,7 +37,7 @@ def check_overlay(path, boxes, track):
     return count, missed
 
 
-def main(source, folder, *, rank_only=False):
+def frozen_record(source, folder):
     raw = (folder / "record.json").read_bytes()
     if hashlib.sha256(raw).hexdigest() != "9f3cafc527d3cca2d0ec3b60517472335acac2495a696d0760f748439ea5ad38":
         raise ValueError("需要冻结的 T4 关键帧记录")
@@ -48,6 +48,11 @@ def main(source, folder, *, rank_only=False):
         raise ValueError("需要原始 04 室内交叉遮挡样片")
     if hashlib.sha256(timeline.read_bytes()).hexdigest() != "9281f29d8370e6ca885630c5fb3ca5a687cf69c1e59f510e5b699355a13258f6":
         raise ValueError("轨迹编号仅适用于冻结的 T4 记录")
+    return record, timeline
+
+
+def main(source, folder, *, rank_only=False):
+    record, timeline = frozen_record(source, folder)
     boxes = [row for t, row in map(json.loads, timeline.read_text().splitlines())
              if record["frames"][3]["time"] <= t <= 5.5]
     if len(boxes) != 38:
