@@ -19,7 +19,7 @@ def compatible(a, b):
     return True
 
 
-def suggest(record, folder, track):
+def suggest(record, folder, track, *, max_gap=6):
     source = next(folder.glob("source.*"), None)
     timeline = folder / "tracks.jsonl"
     if not source or not timeline.is_file():
@@ -47,7 +47,7 @@ def suggest(record, folder, track):
         return None
     _, end, last = prior[-1]
     nearby = [(key, seq) for key, seq in candidates.items() if seq
-              and 0 < seq[0][1] - end <= 6 and compatible(last, seq[0][2])]
+              and 0 < seq[0][1] - end <= max_gap + 1e-9 and compatible(last, seq[0][2])]
     # Even a short competing arrival makes the handoff ambiguous.
     if len(nearby) != 1 or len(nearby[0][1]) < 6:
         return None

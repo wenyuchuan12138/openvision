@@ -27,8 +27,14 @@ def audit(source, folder, annotation):
         root.mkdir()
         shutil.copyfile(source, root / "source.mp4")
         shutil.copyfile(timeline, root / "tracks.jsonl")
-        for query in ("只看他右侧的工人", "跟住他右侧的工人", "跟住轨迹1:3，换号后接着跟1:4", "找回轨迹1:3"):
-            summary, choices = search_video(record, query, selected_track="1:2", video=video)
+        short = "遮挡后重新找回他，最多断四秒"
+        summary, choices = search_video(record, short, selected_track="1:3", video=video)
+        assert not choices and "最长中断 4 秒" in summary
+        results[short] = dict(summary=summary, samples=[])
+        for query in ("只看他右侧的工人", "跟住他右侧的工人", "跟住轨迹1:3，换号后接着跟1:4",
+                      "遮挡后重新找回他，最多断四秒半"):
+            anchor = "1:3" if "找回" in query else "1:2"
+            summary, choices = search_video(record, query, selected_track=anchor, video=video)
             keys = [key for _, key in choices]
             start = 0 if query.startswith("只看") else record["frames"][int(keys[0].split("|")[1])]["time"]
             if "换号" in query or "找回" in query:

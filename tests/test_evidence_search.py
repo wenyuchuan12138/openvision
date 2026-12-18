@@ -11,6 +11,16 @@ from src.video_search import search_video
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_spoken_recovery_keeps_reference_and_maximum_gap(self):
+        from src.video_search import recovery_request
+        for text in ("遮挡后重新找回他", "被挡住了帮我把他找回来", "帮我找回刚才那个目标"):
+            self.assertEqual(recovery_request(text, "1:3"), ("1:3", 6))
+        self.assertEqual(recovery_request("找回编号2：4最多断两秒半", "1:3"), ("2:4", 2.5))
+        self.assertEqual(recovery_request("间隔不超过0.5秒帮我找回它", "1:3"), ("1:3", .5))
+        for text in ("不要找回他", "找回他最多断两秒最多断三秒", "找回他只要蓝衣服的", "找回他最多断零秒"):
+            with self.assertRaises(ValueError):
+                recovery_request(text, "1:3")
+
     def test_recovery_abstains_on_competition_changed_color_and_overlap(self):
         import json
         import numpy as np

@@ -28,6 +28,35 @@ def timestamp(minutes, seconds, half):
     return (60 * seconds_value(minutes) if minutes else 0) + value + (0.5 if half else 0)
 
 
+def recovery_request(text, selected_track):
+    """Bind the subject and maximum interruption before general video search."""
+    text = re.sub(r"[\s,、]", "", text)
+    if not re.search(r"找回|接着找|重新找", text):
+        return None
+    limit = re.compile(rf"(?:最多断(?:开)?|(?:间隔|空档|中断|断开)(?:最多|不超过|别超过))({NUMBER})秒(半)?")
+    gaps = list(limit.finditer(text))
+    if len(gaps) > 1:
+        raise ValueError("请只指定一个最长中断时间。")
+    gap = timestamp(None, *gaps[0].groups()) if gaps else 6
+    if gap <= 0:
+        raise ValueError("最长中断时间应大于零。")
+    text = limit.sub("", text)
+    subject = r"(?:轨迹|编号)?\d+[:：]\d+|他|她|它|刚才那个人|刚才那个目标"
+    context = r"(?:(?:被)?(?:遮挡|挡住|换号|跟丢)(?:了|之后|后)?)?"
+    action = r"(?:重新|再)?(?:找回(?:来|一下)?|接着找|重新找)"
+    match = re.fullmatch(rf"(?:请|麻烦)?(?:帮我)?{context}(?:帮我)?(?:{action}({subject})|把({subject}){action})[吧啊]?", text)
+    if not match:
+        if gaps or re.search(r"找回|接着找", text):
+            raise ValueError("无法完整确认找回条件，请指定轨迹和可选的最长间隔，例如“找回轨迹1:3，最多断两秒”。")
+        return None
+    ref = match[1] or match[2]
+    number = re.search(r"\d+[:：]\d+", ref)
+    first = number[0].replace("：", ":") if number else selected_track
+    if not first:
+        raise TrackSelectionRequired("请先选择要找回的轨迹。")
+    return first, gap
+
+
 def linked_tracks(record, video, first, second, *, review=False):
     """Replay disjoint tracks in one shot, distinguishing suggestions from confirmed links."""
     if first.split(":")[0] != second.split(":")[0] or first == second:
@@ -81,19 +110,17 @@ def search_video(record, question, *, video=None, selected_track=None):
         selected_track = excluded
     text = re.sub(r"[，。？?！!]", "", question.lower())
     number = r"(?:轨迹|编号)?(\d+[:：]\d+)"
-    recover = re.fullmatch(r"(?:请|帮我)?(?:遮挡后|换号后|重新)?(?:找回|找回一下|接着找)(?:"
-                           + number + r"|他|她|它|刚才那个人)", re.sub(r"\s", "", text))
+    recover = recovery_request(text, selected_track)
     if recover:
         from src.video_handoff import suggest
-        first = recover[1].replace("：", ":") if recover[1] else selected_track
-        if not first:
-            raise TrackSelectionRequired("请先选择要找回的轨迹。")
+        first, gap = recover
         if not video or video.active:
             raise ValueError("请先完成视频识别。")
-        second = suggest(record, video.directory / record["id"], first)
+        second = suggest(record, video.directory / record["id"], first, max_gap=gap)
         if second:
-            return linked_tracks(record, video, first, second, review=True)
-        return "没有找到唯一且证据充分的接续候选，保留原轨迹。", []
+            summary, options = linked_tracks(record, video, first, second, review=True)
+            return f"最长中断 {gap:g} 秒。{summary}", options
+        return f"最长中断 {gap:g} 秒内没有找到唯一且证据充分的接续候选，保留原轨迹。", []
     link = re.fullmatch(r"(?:请|帮我)?(?:跟住|跟踪|追踪)?" + number
                         + r"(?:换号后|换号了|后来|然后)(?:接着|继续)?(?:跟住|跟踪|追踪|跟|变成)"
                         + number, re.sub(r"\s", "", text))
