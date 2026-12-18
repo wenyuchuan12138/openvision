@@ -600,6 +600,41 @@ class ConversationalSearchTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "参照"):
                 query("他附近谁离得最近")
 
+    def test_construction_outfit_and_equipment_are_bound_before_visual_review(self):
+        from unittest.mock import patch
+        for frame in self.video.record["frames"]:
+            checks = frame["persons"][0]["decision"]["checks"]
+            checks["vest"] = "satisfied"
+            frame["persons"].append(dict(track_id="1:2", bbox=[12, 0, 20, 10],
+                decision={"checks": {"helmet": "not_satisfied", "vest": "unknown"}}))
+        with patch("src.model_providers.get_vlm", return_value=self.model):
+            def query(text):
+                return search_video(self.video.record, text, video=self.video)
+            for text in ("只看穿蓝衣、没戴安全帽但穿了反光背心的人",
+                         "只看没戴安全帽且穿反光背心又穿蓝衣的师傅",
+                         "只看穿反光背心穿蓝衣没戴安全帽的工人"):
+                summary, choices = query(text)
+                self.assertEqual([key for _, key in choices], ["v|1|1:1|2.0"])
+                self.assertIn("穿蓝衣", summary)
+                _, candidates, visual = self.model.verify.call_args.args
+                self.assertEqual(visual.attributes, ["穿蓝衣"])
+                self.assertEqual([obj["track_id"] for obj in candidates], ["1:1"])
+            self.model.verify.return_value = {1: {"status": "no_match"}}
+            self.assertFalse(query("只看穿蓝衣没戴安全帽的人")[1])
+            with self.assertRaisesRegex(ValueError, "分开"):
+                query("穿蓝衣或者没戴安全帽的人")
+            self.model.generate.assert_not_called()
+
+    def test_model_cannot_drop_or_invert_equipment_inside_free_speech(self):
+        from unittest.mock import patch
+        with patch("src.model_providers.get_vlm", return_value=self.model):
+            question = "帮我瞧瞧拿手机的师傅里谁没戴安全帽"
+            for checks in ({}, {"helmet": "satisfied"}, {"helmet": "unknown"}):
+                self.plan["checks"] = checks
+                with self.assertRaisesRegex(ValueError, "没戴安全帽"):
+                    search_video(self.video.record, question, video=self.video)
+            self.model.verify.assert_not_called()
+
     def test_candidate_pool_outfit_is_verified_even_when_model_omits_it(self):
         from unittest.mock import patch
         self.plan.update(start=0, end=None, checks={}, follow=True, visual=None,

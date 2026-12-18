@@ -38,34 +38,59 @@ PPE_STATES = {"satisfied": "符合", "not_satisfied": "疑似缺失", "unknown":
 PPE_CLAUSE = re.compile(r"(没有|没|未)?(佩戴|穿戴|穿|戴)(?:着|了)?(" + "|".join(PPE_ITEMS) + ")")
 
 
-def explicit_ppe(text):
+def explicit_ppe(text, *, include_outfit=False):
     """Bind complete, unambiguous lists of equipment checks."""
     rest = re.sub(r"[，、,\s]", "", text)
     rest = re.sub(r"^(?:请|帮我|给我|麻烦|找一下|找出|只看|只显示|跟住|盯住|跟着|追踪|跟踪|所有|全部|那些|那个)+", "", rest)
     checks = {}
+    outfit = None
     operator = None
-    while match := PPE_CLAUSE.match(rest):
-        negative, verb, item = match.groups()
-        key = PPE_ITEMS[item]
-        if (key == "helmet" and verb == "穿") or (key != "helmet" and verb == "戴"):
+    while rest:
+        if match := PPE_CLAUSE.match(rest):
+            negative, verb, item = match.groups()
+            key = PPE_ITEMS[item]
+            if (key == "helmet" and verb == "穿") or (key != "helmet" and verb == "戴"):
+                return None
+            value = "not_satisfied" if negative else "satisfied"
+            if key in checks and checks[key] != value:
+                if operator == "any":
+                    raise QueryError(f"请明确要检查{item}的哪种状态。")
+                raise QueryError(f"{item}的穿戴条件相互矛盾，请分开查询。")
+            checks[key] = value
+        elif include_outfit and not outfit and (match := re.match(OUTFIT, rest)):
+            outfit = match[0]
+        else:
             return None
-        value = "not_satisfied" if negative else "satisfied"
-        if key in checks and checks[key] != value:
-            if operator == "any":
-                raise QueryError(f"请明确要检查{item}的哪种状态。")
-            raise QueryError(f"{item}的穿戴条件相互矛盾，请分开查询。")
-        checks[key] = value
         rest = rest[match.end():]
         if re.fullmatch(r"的?(?:那[个位名]|那些)?(?:工人|人|人员|师傅|小哥)?", rest):
-            return dict(checks=checks, any_check=operator == "any")
+            if not checks:
+                return None
+            if outfit and operator == "any":
+                raise QueryError("衣着与装备之间的“或”条件请分开查询。")
+            result = dict(checks=checks, any_check=operator == "any")
+            if outfit:
+                result["visual"] = outfit
+            return result
         join = re.match(r"^(?:或者是|或者|或是|或|但是|但|而且|同时|并且|并|又|也|却|还|且)", rest)
         mode = "any" if join and join[0].startswith("或") else "all"
         if join:
             rest = rest[join.end():]
-        if operator and mode != operator and PPE_CLAUSE.match(rest):
+        if operator and mode != operator and (PPE_CLAUSE.match(rest) or include_outfit and re.match(OUTFIT, rest)):
             raise QueryError("同时出现“且”和“或”，请拆成两次查询，明确条件范围。")
         operator = mode
     return None
+
+
+def verify_equipment_clauses(question, checks):
+    """Reject omissions and polarity changes in model-parsed construction requests."""
+    for clause in PPE_CLAUSE.finditer(question):
+        negative, _, item = clause.groups()
+        prefix = question[:clause.start()]
+        if re.search(r"排除|除了|并非|不是|(?:没(?:有)?|未|不|别)(?:要|正确|按规定|规范)?$", prefix):
+            raise QueryError("穿戴条件含有排除或否定，请直接说明需要哪种穿戴状态。")
+        expected = "not_satisfied" if negative else "satisfied"
+        if checks.get(PPE_ITEMS[item]) != expected:
+            raise QueryError(f"未能确认原句中的“{clause[0]}”，请明确装备和穿戴状态。")
 
 
 NO_LOCK = r"(?:别|不要|不用|无需)(?:再|一直|老是|始终|持续)*(?:跟着|盯着|锁定|跟踪|追踪|跟住)(?:同一[个位名条]|固定[一那]个)(?:人|目标|工人|师傅|轨迹)"
@@ -471,7 +496,7 @@ def compile_request(model, question, record, selected_track):
         prompt += video_proximity.PROMPT
         schema["proximity"] = None
     prompt += "\n完整格式（按输入填写，保留所有字段）：" + json.dumps(schema, separators=(",", ":"))
-    literal = explicit_ppe(question) if record.get("scene") != "general" and not infer_change else None
+    literal = explicit_ppe(question, include_outfit=True) if record.get("scene") != "general" and not infer_change else None
     if literal:
         plan = {**schema, **literal}
     else:
@@ -516,6 +541,8 @@ def compile_request(model, question, record, selected_track):
         raise QueryError("无法解析穿戴条件。")
     if checks and (target not in (None, "person") or record.get("scene") == "general"):
         raise QueryError("请在工地检查中识别人员穿戴。")
+    if not literal and not infer_change and record.get("scene") != "general":
+        verify_equipment_clauses(original_question, checks)
     if infer_change:
         change = plan["change"]
         removing = re.search(r"摘|脱|取下|拿掉", question)
