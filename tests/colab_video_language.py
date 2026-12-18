@@ -13,14 +13,17 @@ def no_image(index, original):
     raise ValueError(f"纯轨迹条件意外请求视觉复核，关键帧 {index}")
 
 
-def check_case(video, question, expected, selected_track=None, *, results=None):
+def check_case(video, question, expected, selected_track=None, *, results=None, previous=()):
     if not hasattr(video, "frame_path"):
         video.frame_path = no_image
     row = dict(question=question, selected=selected_track, expected=expected, passed=False)
+    if previous:
+        row["previous"] = list(previous)
     if results is not None:
         results.append(row)
     try:
-        summary, hits = search_video(video.record, question, video=video, selected_track=selected_track)
+        summary, hits = search_video(video.record, question, video=video, selected_track=selected_track,
+                                     previous=previous)
     except ValueError as error:
         row["error"] = str(error)
         print("未通过", question, error, flush=True)
@@ -125,6 +128,18 @@ def main(results=None):
             ("穿红色外套的人当中谁站在他左侧", []),
         ]:
             if not check(video, question, expected, selected_track="1:2"):
+                failed.append(question)
+        # Both people wear black. Constrain by identity, time and position before
+        # visual review so a correct outfit alone cannot pass the test.
+        limited = ["probe|0|1:2|0.75"]
+        pair = [f"probe|{i}|1:{n}" for i in range(2) for n in (1, 2)]
+        for question, previous, expected in [
+            ("这些人里，只看穿黑西装的人", limited, limited),
+            ("他们中，只看穿红色外套的人", limited, []),
+            ("刚才那几个人里，帮我盯住左边那个穿黑西装的人", pair, pair[::2]),
+            ("这些人里，只看穿黑西装的人", pair[1::2], pair[1::2]),
+        ]:
+            if not check(video, question, expected, previous=previous):
                 failed.append(question)
         if failed:
             raise AssertionError(failed)

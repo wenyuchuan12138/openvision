@@ -186,9 +186,13 @@ def search_video(record, question, *, video=None, selected_track=None, previous=
     frames = (record or {}).get("frames", [])
     if not frames:
         raise ValueError("当前视频还没有可检索的关键帧。")
-    narrowed = narrow_group(record, question.strip().rstrip("。？！!?"), previous, video)
-    if narrowed:
-        return narrowed
+    text = question.strip().rstrip("。？！!?")
+    # With a reference selected directly on the frame, “这些工人” can refer
+    # to the scene even before the first search.
+    if previous or not (selected_track and text.startswith("这些")):
+        narrowed = narrow_group(record, text, previous, video)
+        if narrowed:
+            return narrowed
     from src.video_language import normalize_follow
     question, excluded = normalize_follow(question, selected_track)
     if excluded:
@@ -317,6 +321,8 @@ def format_hits(record, hits, sampled, explanation="", end=None, continuous=Fals
     if prior:
         if distance_rules:
             raise TrackSelectionRequired("逐帧距离排序需要重新指定参照轨迹。")
+        if not continuous:
+            side = None  # A locked identity may cross the screen after selection.
         continuous = True
         hits = [hit for hit in hits if (hit[0], hit[2]) in prior]
         cutoff = max(prior.values())

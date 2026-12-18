@@ -375,6 +375,24 @@ class EvidenceTests(unittest.TestCase):
                 ctrl.close()
 
 class ConversationalSearchTests(unittest.TestCase):
+    def test_scene_group_with_selected_reference_and_locked_crossing(self):
+        from src.video_search import format_hits
+        from unittest.mock import patch
+        self.plan.update(start=0, end=None, checks={}, visual=None,
+                         distance=dict(reference="selected", order="远"))
+        record = self.video.record
+        for frame in record["frames"]:
+            frame["persons"].append(dict(track_id="1:2", bbox=[20, 0, 30, 10]))
+        with patch("src.model_providers.get_vlm", return_value=self.model):
+            _, hits = search_video(record, "这些工人里哪个离他最远，帮我跟住",
+                                   video=self.video, selected_track="1:1")
+        self.assertEqual([k for _, k in hits], [f"v|{i}|1:2" for i in range(4)])
+        scoped = dict(record, prior_limits={(0, "1:1"): 0.75})
+        for continuous, suffix in [(False, ""), (True, "|左")]:
+            _, hits = format_hits(scoped, [(0, 0, "1:1", "person")], 1,
+                                  continuous=continuous, side="左")
+            self.assertEqual(hits[0][1], "v|0|1:1|0.75" + suffix)
+
     def test_group_conditions_keep_source_limits_and_ignore_other_workers(self):
         from unittest.mock import patch
         record = self.video.record
