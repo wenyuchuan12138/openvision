@@ -3,6 +3,22 @@ import json
 import re
 
 from src.query_plan import ALIASES, TrackSelectionRequired
+from src.camera_vocabulary import NOUNS, COMMON_CLASSES, ALL_OBJECT_EXTRAS
+
+
+def missing_category(record, question):
+    """Only offer a fresh detection run for an identifiable, absent object class."""
+    noun = re.sub(r"^(?:请|帮我|寻找|找出|查找|识别|检测|搜索|追踪|跟踪)+", "",
+                  question.strip().lower().rstrip("。？！!?")).strip()
+    target = NOUNS.get(noun, noun)
+    if noun not in NOUNS and target not in (*COMMON_CLASSES, *ALL_OBJECT_EXTRAS, *NOUNS.values()):
+        return None
+    for frame in record["frames"]:
+        for obj in frame.get("objects", frame.get("persons", [])):
+            label = obj.get("label", "person").lower()
+            if NOUNS.get(label, label) == target:
+                return None
+    return target
 
 
 def seconds_value(value):
@@ -184,9 +200,9 @@ def search_video(record, question, *, video=None, selected_track=None):
     ppe = explicit_ppe(condition) if record.get("scene") != "general" else None
     track = re.fullmatch(r"(?:轨迹|编号)?\s*[t#]?\s*(\d+)\s*[:：]\s*(\d+)", text)
     track_id = f"{track[1]}:{track[2]}" if track else None
-    target = ALIASES.get(text, text)
+    target = NOUNS.get(text, text)
     labels = {obj["label"].lower() for frame in frames for obj in frame.get("objects", [])}
-    if not track_id and not ppe and text not in ALIASES and target not in labels and target not in ALIASES.values() and text != "所有物体":
+    if not track_id and not ppe and text not in NOUNS and target not in labels and target not in NOUNS.values() and text != "所有物体":
         if video is None:
             raise ValueError("请使用已识别的类别或穿戴条件，可加时间范围。")
         return interpret()
@@ -209,10 +225,12 @@ def search_video(record, question, *, video=None, selected_track=None):
             if track_id:
                 if str(obj["track_id"]) != track_id:
                     continue
-            elif text != "所有物体" and ALIASES.get(label, label) != target:
+            elif text != "所有物体" and NOUNS.get(label, label) != target:
                 continue
             hits.append((index, frame["time"], str(obj["track_id"]), label))
-    return format_hits(record, hits, sampled, end=end)
+    subject_name = f"轨迹 {track_id}" if track_id else text
+    explanation = f"检索目标为{subject_name}。" if hits else f"所选时段没有可确认的{subject_name}记录。"
+    return format_hits(record, hits, sampled, explanation, end=end)
 
 
 def format_hits(record, hits, sampled, explanation="", end=None, continuous=False, side=None, stops=None, distance_rules=None):

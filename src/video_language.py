@@ -781,6 +781,7 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
                 moving.update(screen_turns(frames, timeline, image.width, plan["motion"], plan["start"], plan["end"]))
     hits = []
     locked = set()
+    subject_count = eligible_count = verified_count = 0
     sampled = 0
     uncertain = 0
     unresolved = set()
@@ -835,6 +836,7 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
                 continue
             if plan.get("distance") and track == plan["distance"][0]:
                 continue
+            subject_count += 1
             if relative_side and not video_proximity.on_side(obj, reference, order[0]):
                 continue
             if moving is not None and (index, track) not in moving:
@@ -853,6 +855,7 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
                 width = source.width
             candidates = [obj for obj in candidates
                           if (obj["bbox"][0] + obj["bbox"][2] < width) == (plan["side"] == "左")]
+        eligible_count += len(candidates)
         if plan["visual"] and candidates:
             with Image.open(frame_path(index)) as source:
                 image = source.convert("RGB")
@@ -914,6 +917,7 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
                     unresolved.update(matched | unknown)
                     continue
             candidates = confirmed
+        verified_count += len(candidates)
         if plan.get("distance"):
             if source_video and not plan["follow"]:
                 unrestricted = (record.get("excluded_track") in (None, plan["distance"][0])
@@ -1003,6 +1007,22 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
         explanation += f" · {uncertain} 个候选无法确认"
     if reviewed:
         explanation += f" · {reviewed} 个候选结合相邻帧复核衣着"
+    subject = plan["target"] or "任意类别"
+    if plan["track"]:
+        subject += f" · 轨迹 {plan['track']}"
+    if plan["start"]:
+        subject += f" · 从 {plan['start']:g} 秒起"
+    explanation = f"{subject} · {explanation}"
+    if not hits:
+        if not subject_count:
+            reason = "所选时段缺少该目标的已确认轨迹"
+        elif not eligible_count:
+            reason = "已有目标，但没有候选通过位置、运动或装备条件筛选"
+        elif not verified_count:
+            reason = "没有候选通过外观复核"
+        else:
+            reason = "无法按参照轨迹或指定名次唯一选定目标"
+        explanation += f"。{reason}。"
     stops = {}
     if moving is not None and screen_motion and not plan["follow"] and timeline and timeline.is_file():
         stops = screen_motion_stops(hits, timeline, plan["motion"])

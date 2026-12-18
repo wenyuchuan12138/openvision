@@ -11,6 +11,20 @@ from src.video_search import search_video
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_empty_results_distinguish_absent_categories_and_unmatched_conditions(self):
+        from src.video_search import missing_category
+        record = dict(id="v", frames=[dict(time=0, persons=[
+            dict(track_id="1:1", decision={"checks": {"helmet": "unknown"}})])])
+        self.assertIsNone(missing_category(record, "工人"))
+        self.assertIsNone(missing_category(record, "帮我找回他"))
+        self.assertIsNone(missing_category(record, "找出穿蓝衣的师傅"))
+        self.assertEqual(missing_category(record, "帮我找出门把手"), "door handle")
+        self.assertIn("装备条件", search_video(record, "没戴安全帽的人")[0])
+        self.assertIn("没有可确认的轨迹", search_video(record, "追踪1:7")[0])
+        record["frames"][0]["objects"] = [dict(track_id="1:2", label="door handle")]
+        self.assertIsNone(missing_category(record, "门把手"))
+        self.assertEqual(search_video(record, "门把手")[1][0][1], "v|0|1:2")
+
     def test_spoken_recovery_keeps_reference_and_maximum_gap(self):
         from src.video_search import recovery_request
         for text in ("遮挡后重新找回他", "被挡住了帮我把他找回来", "帮我找回刚才那个目标"):

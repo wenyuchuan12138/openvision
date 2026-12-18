@@ -7,7 +7,7 @@ from src.site_profiles import DEFAULT_PROFILE
 from src.image_workbench_web import CHECKS, STYLES
 from src.video_workspace import TEXT
 from src.video_reports import EVENT_HEADERS
-from src.video_search import render_track, search_video
+from src.video_search import missing_category, render_track, search_video
 from src.query_plan import FollowCancelled, TrackSelectionRequired
 from src.review_samples import load_sample, collect_sample, export_samples
 
@@ -296,8 +296,10 @@ def build_studio():
                           *show(ctrl, index, 'result', auto_select=False)]
             else:
                 result = locate_hit(ctrl, first, mode) if first else [gr.skip()] * len(location)
-            retry_target = bool(not cancelled and ctrl.paths and ctrl.video.record and not ctrl.active and question.strip()
-                                and not options and not any(token in question for token in ('秒', '轨迹', ':', '：', '未戴', '没戴', '未穿', '没穿', '没有')))
+            retry_target = bool(not cancelled and ctrl.paths and ctrl.video.record and not ctrl.active
+                                and not options and missing_category(ctrl.video.record, question))
+            if retry_target:
+                summary += ' 当前视频没有该类别记录，可用新目标重新识别原视频。'
             return (summary, gr.update(choices=options, value=first, visible=bool(options)),
                     gr.update(visible=retry_target), *result)
 
