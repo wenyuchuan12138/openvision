@@ -112,10 +112,56 @@ def linked_tracks(record, video, first, second, *, review=False):
     return summary, [(label, key + f"|inf|join|{starts[key.split('|')[2]]}") for label, key in options]
 
 
-def search_video(record, question, *, video=None, selected_track=None):
+def narrow_group(record, text, previous):
+    """Resolve a plural reference against prior hits, retaining their playback limits."""
+    from src.video_language import ranked_candidate
+    group = re.match(r"(?:请|帮我|麻烦)*(?:从|在)?(?:刚才|上次|上一轮|前面)?(?:找到的|选出的|匹配的)?"
+                     r"(?:[这那](?:几[个位名]?|些)|他们|她们|它们)(工人|师傅|人|目标)?(?:当中|里面|里|中)", text)
+    if not group:
+        return None
+    rank = re.fullmatch(r"(?:帮我|给我|就|再)*(?:只看|只要|选出|跟住|跟着|追踪|盯住|跟踪)?"
+                        r"(?:最?([左右])(?:边|侧)?|从([左右])(?:边|侧)?数?第([一二两三四五六七八九十]|[1-9]\d?))"
+                        r"的?那?[个位名]?的?(工人|师傅|人|目标)?", text[group.end():])
+    if not rank or not previous:
+        raise TrackSelectionRequired("请先查询多个目标，再说“刚才那几个人里，跟住最左边那个”，或直接选择轨迹。")
+    direction = rank[1] or rank[2]
+    n = (rank[3] or "一").replace("两", "二")
+    position = int(n) if n.isdigit() else "零一二三四五六七八九十".index(n)
+    people = any(noun and noun != "目标" for noun in (group[1], rank[4]))
+    pool = {}
+    for key in previous:
+        identity, index, track, *limits = key.split("|")
+        if identity != record["id"] or len(limits) > 2:
+            raise TrackSelectionRequired("请在当前视频的匹配时点中选定一条轨迹后继续。")
+        pool.setdefault(int(index), {})[track] = key
+    for i in sorted(pool):
+        frame = record["frames"][i]
+        candidates = [o for o in frame.get("objects", frame.get("persons", []))
+                      if str(o["track_id"]) in pool[i] and not o.get("pending_confirmation")
+                      and (not people or o.get("label", "person").lower() == "person")]
+        if len(candidates) < max(2, position):
+            continue
+        if rank[1] and "最" not in rank[0] and len(candidates) > 2:
+            raise TrackSelectionRequired("有多个候选，请说明最左、最右或从哪边数第几个。")
+        try:
+            chosen = ranked_candidate(candidates, direction, position)
+        except ValueError as error:
+            raise TrackSelectionRequired(str(error)) from error
+        track = str(chosen["track_id"])
+        choices = [(f"{record['frames'][j]['time']:.2f} 秒 · 轨迹 {track}", pool[j][track])
+                   for j in sorted(pool) if j >= i and track in pool[j]]
+        return (f"在上一轮首次满足人数的关键帧（{frame['time']:.2f} 秒），从{direction}数第{position}个"
+                f"是轨迹 {track}。仅保留该轨迹从此处开始的原匹配时段。", choices)
+    raise TrackSelectionRequired("上一轮没有足够的目标同时出现，无法按左右排序。请在匹配时点中选择轨迹。")
+
+
+def search_video(record, question, *, video=None, selected_track=None, previous=()):
     frames = (record or {}).get("frames", [])
     if not frames:
         raise ValueError("当前视频还没有可检索的关键帧。")
+    narrowed = narrow_group(record, re.sub(r"[\s，,。？！!?]", "", question), previous)
+    if narrowed:
+        return narrowed
     from src.video_language import normalize_follow
     question, excluded = normalize_follow(question, selected_track)
     if excluded:

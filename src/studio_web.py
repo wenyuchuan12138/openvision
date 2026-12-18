@@ -281,7 +281,7 @@ def build_studio():
                 try:
                     record = ctrl.video.snapshot()
                     summary, options = search_video(record, question, video=ctrl.video,
-                                                    selected_track=ctrl.selected_track)
+                                                    selected_track=ctrl.selected_track, previous=ctrl.video_matches)
                     if (ctrl.video.record or {}).get('id') != record['id']:
                         raise gr.Error('视频已切换，请重新查询。')
                 except FollowCancelled as error:
@@ -301,6 +301,8 @@ def build_studio():
             if len(tracks) > 1:
                 ctrl.selected_track = None
                 summary += ' 匹配多条轨迹，请先在「匹配时点」选定一条再用“他”追问。'
+                if all(key.count('|') <= 4 for key in ctrl.video_matches):
+                    summary += ' 也可追问“这些目标里，跟住最左边那个”。'
                 index = ctrl.video_matches[0].split('|')[1]
                 seek = gr.update(playback_position=record['frames'][int(index)]['time']) if ctrl.video.preview_video_path() else gr.skip()
                 result = [index, seek, gr.update(open=True), 'result',

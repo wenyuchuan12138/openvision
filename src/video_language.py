@@ -631,6 +631,19 @@ RANKED_FOLLOW = re.compile(
 )
 
 
+def ranked_candidate(candidates, direction, position):
+    if len(candidates) < position:
+        return None
+
+    def center(obj):
+        return (obj["bbox"][0] + obj["bbox"][2]) / 2
+
+    chosen = sorted(candidates, key=center, reverse=direction == "右")[position - 1]
+    if any(abs(center(obj) - center(chosen)) < 1 for obj in candidates if obj is not chosen):
+        raise QueryError("候选框中心重合，无法可靠排序，请指定轨迹号。")
+    return chosen
+
+
 def conversational_hits(record, question, frame_path, selected_track, interval, source_video=None, *, distance=None):
     from src.model_providers import get_vlm
     # Complete screen-motion requests need only the existing timeline.
@@ -928,15 +941,9 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
                 distance_rules[index] = (*plan["distance"], pool)
             candidates = video_proximity.by_distance(frame, candidates, *plan["distance"])
         if rank and candidates:
-            direction, position = rank
-            if len(candidates) < position:
+            chosen = ranked_candidate(candidates, *rank)
+            if chosen is None:
                 continue
-            def center(obj):
-                return (obj["bbox"][0] + obj["bbox"][2]) / 2
-            candidates.sort(key=center, reverse=direction == "右")
-            chosen = candidates[position - 1]
-            if any(abs(center(obj) - center(chosen)) < 1 for obj in candidates if obj is not chosen):
-                raise QueryError("候选框中心重合，无法可靠排序，请指定轨迹号。")
             candidates = [chosen]
         if plan["follow"] and candidates:
             if not multiple and len(candidates) != 1:

@@ -375,6 +375,25 @@ class EvidenceTests(unittest.TestCase):
                 ctrl.close()
 
 class ConversationalSearchTests(unittest.TestCase):
+    def test_rank_within_previous_matches(self):
+        from src.query_plan import TrackSelectionRequired
+        record = self.video.record
+        for frame, x in zip(record["frames"], (1, 6, 13, 20)):
+            frame["persons"] = [dict(track_id=f"1:{i}", bbox=[p, 0, p+4, 10])
+                                for i, p in enumerate((0, x, 12), 1)]
+        previous = ("v|0|1:3|2.5", "v|1|1:2|2.5", "v|1|1:3|2.5",
+                    "v|2|1:2|2.5", "v|2|1:3|2.5")
+        def query(text, keys=previous):
+            return [key for _, key in search_video(record, text, previous=keys)[1]]
+        self.assertEqual(query("刚才那几个人里，只看左边那个"), list(previous[1::2]))
+        self.assertEqual(query("他们当中，跟住从左数第二位师傅"), list(previous[2::2]))
+        with self.assertRaises(TrackSelectionRequired):
+            query("这些人里，跟住最右边的", previous[:2])
+        with self.assertRaises(TrackSelectionRequired):
+            query("这些人里，只看最左边那个穿蓝衣服的人")
+        with self.assertRaises(TrackSelectionRequired):
+            query("他们里面，跟住最左侧的", ())
+
     def test_rank_selects_once_instead_of_switching_at_crossing(self):
         from unittest.mock import patch
         for frame, x in zip(self.video.record["frames"], (1, 6, 13, 20)):
