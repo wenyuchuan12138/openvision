@@ -162,12 +162,16 @@ def search_video(record, question, *, video=None, selected_track=None):
 
     if distance:
         return interpret()
+    # Keep the original question for playback semantics and strip the mode
+    # only from the literal equipment predicate.
+    text = re.sub(r"^(?:请|帮我)?只看(?:已经|已)确认的?", "只看", text)
+    text = re.sub(r"(?:不要|不用|别)回溯$", "", text)
     reference = re.search(r"刚才(?:选中|选|看到|说)?的?(?:那|这)(?:一)?(?:个|位|辆)(?:人|工人|师傅|车|目标)?|刚才的目标|选中的目标", text)
     if not reference:
         reference = re.fullmatch(r"(?:请|帮我|继续|接着|再)*(?:跟着|跟住|跟拍|盯住|追踪|跟踪)(?:他|她|它|刚才那个|这位|这个人|那个人)", text)
     if not reference:
         # Bind only the subject. In “找靠近他的人” the pronoun is a reference object.
-        reference = re.match(r"(?:他|她|它|这位师傅|这个人|那个人)(?=什么时候|哪几秒|在哪|有没有|没|未|穿|戴|往|向|朝)", text)
+        reference = re.match(r"(?:他|她|它|这位师傅|这个人|那个人)(?=什么时候|哪几秒|在哪|有没有|没|未|穿|戴|往|向|朝|安全帽|反光背心|工作服)", text)
     if reference:
         if not selected_track:
             raise TrackSelectionRequired("请先在匹配时点或复核区选择具体轨迹，再继续追问。")

@@ -36,6 +36,7 @@ PPE_ITEMS = {"安全帽": "helmet", "反光背心": "vest", "反光马甲": "ves
 PPE_NAMES = {"helmet": "安全帽", "vest": "反光背心", "workwear": "工作服"}
 PPE_STATES = {"satisfied": "符合", "not_satisfied": "疑似缺失", "unknown": "待核实"}
 PPE_CLAUSE = re.compile(r"(没有|没|未)?(佩戴|穿戴|穿|戴)(?:着|了)?(" + "|".join(PPE_ITEMS) + ")")
+PPE_UNCERTAIN = re.compile(r"(" + "|".join(PPE_ITEMS) + r")(?:状态)?(?:还)?(?:看不清楚?|待核实|待复核|未确认|无法确认|不确定)")
 
 
 def explicit_ppe(text, *, include_outfit=False):
@@ -46,21 +47,26 @@ def explicit_ppe(text, *, include_outfit=False):
     outfit = None
     operator = None
     while rest:
-        if match := PPE_CLAUSE.match(rest):
+        if match := PPE_UNCERTAIN.match(rest):
+            item, value = match[1], "unknown"
+        elif match := PPE_CLAUSE.match(rest):
             negative, verb, item = match.groups()
             key = PPE_ITEMS[item]
             if (key == "helmet" and verb == "穿") or (key != "helmet" and verb == "戴"):
                 return None
             value = "not_satisfied" if negative else "satisfied"
+        elif include_outfit and not outfit and (match := re.match(OUTFIT, rest)):
+            item = None
+            outfit = match[0]
+        else:
+            return None
+        if item:
+            key = PPE_ITEMS[item]
             if key in checks and checks[key] != value:
                 if operator == "any":
                     raise QueryError(f"请明确要检查{item}的哪种状态。")
                 raise QueryError(f"{item}的穿戴条件相互矛盾，请分开查询。")
             checks[key] = value
-        elif include_outfit and not outfit and (match := re.match(OUTFIT, rest)):
-            outfit = match[0]
-        else:
-            return None
         rest = rest[match.end():]
         if re.fullmatch(r"的?(?:那[个位名]|那些)?(?:工人|人|人员|师傅|小哥)?", rest):
             if not checks:
@@ -75,7 +81,8 @@ def explicit_ppe(text, *, include_outfit=False):
         mode = "any" if join and join[0].startswith("或") else "all"
         if join:
             rest = rest[join.end():]
-        if operator and mode != operator and (PPE_CLAUSE.match(rest) or include_outfit and re.match(OUTFIT, rest)):
+        if operator and mode != operator and (PPE_CLAUSE.match(rest) or PPE_UNCERTAIN.match(rest)
+                                             or include_outfit and re.match(OUTFIT, rest)):
             raise QueryError("同时出现“且”和“或”，请拆成两次查询，明确条件范围。")
         operator = mode
     return None
@@ -83,6 +90,9 @@ def explicit_ppe(text, *, include_outfit=False):
 
 def verify_equipment_clauses(question, checks):
     """Reject omissions and polarity changes in model-parsed construction requests."""
+    for clause in PPE_UNCERTAIN.finditer(question):
+        if checks.get(PPE_ITEMS[clause[1]]) != "unknown":
+            raise QueryError(f"未保留“{clause[0]}”的待核实条件，请重新描述。")
     for clause in PPE_CLAUSE.finditer(question):
         negative, _, item = clause.groups()
         prefix = question[:clause.start()]
@@ -739,7 +749,8 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
     change = plan.get("change")
     relation = plan.get("proximity")
     lead_in = set()
-    if not (change or relation or plan["visual"] or plan["motion"] or plan["side"] or plan.get("rank")):
+    strict = re.search(r"只看(?:已经|已)确认|(?:不要|不用|别)回溯", question)
+    if not (strict or change or relation or plan["visual"] or plan["motion"] or plan["side"] or plan.get("rank")):
         if plan.get("any_check"):
             for key, value in plan["checks"].items():
                 if value == "satisfied":
@@ -954,6 +965,8 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
         explanation += f" · 框中心在画面{plan['side']}半区"
     if plan["checks"]:
         operator = "或" if plan.get("any_check") else "且"
+        if strict:
+            explanation += " · 按当时判定筛选，不回溯"
         explanation += " · " + operator.join(name + PPE_STATES[plan["checks"][key]]
                                               for key, name in PPE_NAMES.items() if key in plan["checks"])
         if any((i, key) in lead_in for i, _, key, _ in hits):

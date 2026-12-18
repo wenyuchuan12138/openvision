@@ -305,6 +305,15 @@ class EvidenceTests(unittest.TestCase):
         _, hits = search_video(record, question)
         self.assertEqual(len(hits), 3)
         self.assertIn("穿戴回溯", hits[0][0])
+        for strict in ("只看已确认戴安全帽且穿背心的人", question + "，不要回溯"):
+            summary, confirmed = search_video(record, strict)
+            self.assertEqual([k for _, k in confirmed], ["v|2|1:1"])
+            self.assertIn("不回溯", summary)
+        for phrase in ("安全帽看不清", "安全帽待复核", "安全帽状态无法确认"):
+            _, unknown = search_video(record, f"穿背心但{phrase}的人")
+            self.assertEqual([k for _, k in unknown], ["v|0|1:1|2.0", "v|1|1:1|2.0"])
+        with self.assertRaisesRegex(ValueError, "矛盾"):
+            search_video(record, "安全帽待核实且没戴安全帽的人")
         self.assertEqual(record, original)
         self.assertFalse(search_video(record, "零到一秒" + question)[1])
         self.assertFalse(search_video(record, "只看没戴安全帽且穿背心的人")[1])
