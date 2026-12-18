@@ -8,7 +8,7 @@ from src.image_workbench_web import CHECKS, STYLES
 from src.video_workspace import TEXT
 from src.video_reports import EVENT_HEADERS
 from src.video_search import render_track, search_video
-from src.query_plan import TrackSelectionRequired
+from src.query_plan import FollowCancelled, TrackSelectionRequired
 from src.review_samples import load_sample, collect_sample, export_samples
 
 STUDIO_CSS = Path(__file__).with_name("workspace.css").read_text(encoding="utf-8")
@@ -264,6 +264,7 @@ def build_studio():
 
         def search_frames(ctrl, question, mode):
             options = []
+            cancelled = False
             if ctrl.active or not ctrl.video.record:
                 summary = '请先完成视频识别。'
             else:
@@ -273,6 +274,9 @@ def build_studio():
                                                     selected_track=ctrl.selected_track)
                     if (ctrl.video.record or {}).get('id') != record['id']:
                         raise gr.Error('视频已切换，请重新查询。')
+                except FollowCancelled as error:
+                    cancelled = True
+                    summary = str(error)
                 except TrackSelectionRequired as error:
                     if (ctrl.video.record or {}).get('id') != record['id']:
                         raise gr.Error('视频已切换，请重新查询。') from error
@@ -292,7 +296,7 @@ def build_studio():
                           *show(ctrl, index, 'result', auto_select=False)]
             else:
                 result = locate_hit(ctrl, first, mode) if first else [gr.skip()] * len(location)
-            retry_target = bool(ctrl.paths and ctrl.video.record and not ctrl.active and question.strip()
+            retry_target = bool(not cancelled and ctrl.paths and ctrl.video.record and not ctrl.active and question.strip()
                                 and not options and not any(token in question for token in ('秒', '轨迹', ':', '：', '未戴', '没戴', '未穿', '没穿', '没有')))
             return (summary, gr.update(choices=options, value=first, visible=bool(options)),
                     gr.update(visible=retry_target), *result)

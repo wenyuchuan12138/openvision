@@ -32,7 +32,9 @@ def search_video(record, question, *, video=None, selected_track=None):
     frames = (record or {}).get("frames", [])
     if not frames:
         raise ValueError("当前视频还没有可检索的关键帧。")
-    text = re.sub(r"[，。？?！!]", "", question.strip().lower())
+    from src.video_language import normalize_follow
+    question = normalize_follow(question)
+    text = re.sub(r"[，。？?！!]", "", question.lower())
     start, end = 0, float("inf")
     interval = INTERVAL.search(text)
     if interval and interval.start() and text[interval.start()-1] in "百千万分点.：:":

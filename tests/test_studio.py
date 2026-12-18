@@ -249,6 +249,9 @@ class StudioTests(unittest.TestCase):
                 target = studio.selected_track
                 self.assertTrue(target)
                 self.assertTrue(search(studio, '追踪 ' + target, 'result')[1]['visible'])
+                cancelled = search(studio, '别再跟着他', 'result')
+                self.assertFalse(cancelled[2]['visible'])
+                self.assertFalse(studio.video_matches)
                 absent = search(studio, '汽车', 'result')
                 self.assertFalse(absent[1]['visible'])
                 self.assertTrue(absent[2]['visible'])

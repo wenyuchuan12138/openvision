@@ -65,8 +65,15 @@ class EvidenceTests(unittest.TestCase):
             return [key.split("|")[1:3] for _, key in search_video(record, text, selected_track="1:1")[1]]
         self.assertEqual(pairs("只看离他最近的人"), [["1", "1:2"], ["2", "1:3"]])
         self.assertEqual(pairs("每一帧看看谁跟他挨得最近"), pairs("只看离他最近的人"))
+        for text in ("别一直跟着同一个人，每帧看看谁跟他挨得最近",
+                     "只看离他最近的人，不要锁定同一个目标"):
+            self.assertEqual(pairs(text), [["1", "1:2"], ["2", "1:3"]])
+        for text in ("不要跟着他", "别再追踪离他最近的人", "只看离他最近的人，别跟着穿蓝衣的人"):
+            with self.assertRaisesRegex(ValueError, "取消"):
+                pairs(text)
         self.assertEqual(pairs("逐帧查一下谁和她离得最远"), pairs("找离轨迹1:1最远的工人"))
         self.assertEqual(pairs("谁跟他挨得最近就一直跟着谁"), pairs("跟住离他最近的工人"))
+        self.assertEqual(pairs("跟住离他最近的工人，别跟丢了！"), [["1", "1:2"], ["2", "1:2"], ["3", "1:2"]])
         self.assertEqual(pairs("找离轨迹1:1最远的工人"), [["1", "1:3"], ["2", "1:2"]])
         self.assertEqual(pairs("帮我跟住离他最近的那位师傅"), [[str(i), "1:2"] for i in (1, 2, 3)])
         self.assertEqual(pairs("两秒到三秒，盯住离她最近的人"), [["2", "1:3"], ["3", "1:3"]])
@@ -282,7 +289,10 @@ class ConversationalSearchTests(unittest.TestCase):
             self.assertEqual(len(query("只看在画面中向左移动的工人")), 3)
             self.assertEqual(len(query("跟住所有在画面中向左移动的工人")), 4)
             provider.assert_not_called()
-            for text in ("只看在画面中向左移动的蓝衣工人", "别跟住在画面中向左移动的工人",
+            with self.assertRaisesRegex(ValueError, "取消"):
+                query("别跟住在画面中向左移动的工人")
+            provider.assert_not_called()
+            for text in ("只看在画面中向左移动的蓝衣工人",
                          "只看在画面中向左移动的工人和汽车"):
                 with self.assertRaisesRegex(ValueError, "视觉模型"):
                     query(text)

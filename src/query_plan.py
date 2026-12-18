@@ -7,6 +7,10 @@ class QueryError(ValueError):
     pass
 
 
+class FollowCancelled(QueryError):
+    """A negative playback command is not a new detection target."""
+
+
 class TrackSelectionRequired(QueryError):
     """A follow-up needs an explicit subject or reference from the current video."""
 
