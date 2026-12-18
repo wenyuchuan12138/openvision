@@ -11,6 +11,29 @@ from src.video_search import search_video
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_explicit_handoff_rejects_overlapping_tracks_and_cuts(self):
+        import json
+        from types import SimpleNamespace
+        record = dict(id="v", frames=[dict(time=i, persons=[dict(track_id=f"1:{i+1}")]) for i in range(2)])
+        with tempfile.TemporaryDirectory() as tmp:
+            video = SimpleNamespace(active=False, directory=Path(tmp))
+            folder = video.directory / "v"
+            folder.mkdir()
+            path = folder / "tracks.jsonl"
+            def query(text):
+                return search_video(record, text, video=video)[1]
+            text = "跟住轨迹1:1，换号后接着跟1:2"
+            path.write_text(json.dumps([0, {"1:1": [], "1:2": []}]))
+            with self.assertRaisesRegex(ValueError, "重叠"):
+                query(text)
+            with self.assertRaisesRegex(ValueError, "镜头"):
+                query("跟住1:1然后跟2:1")
+            path.write_text('[0,{"1:1":[]}]\n[0.8,{"1:2":[]}]')
+            self.assertEqual(query(text)[1][1], "v|1|1:2|inf|join|0.8")
+            record["frames"][1]["persons"][0]["label"] = "car"
+            with self.assertRaisesRegex(ValueError, "类别"):
+                query(text)
+
     def test_switch_excludes_old_subject_before_ranking_and_retains_reference(self):
         from types import SimpleNamespace
         people = [dict(track_id=f"1:{n}", bbox=[x, 0, x+10, 10])

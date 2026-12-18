@@ -28,6 +28,41 @@ def timestamp(minutes, seconds, half):
     return (60 * seconds_value(minutes) if minutes else 0) + value + (0.5 if half else 0)
 
 
+def linked_tracks(record, video, first, second):
+    """Replay a user-confirmed ID change only for disjoint tracks in one shot."""
+    if first.split(":")[0] != second.split(":")[0] or first == second:
+        raise ValueError("请指定同一镜头内前后两个不同的轨迹号。")
+    if not video or video.active:
+        raise ValueError("请打开已完成识别的视频再接续轨迹。")
+    timeline = video.directory / record["id"] / "tracks.jsonl"
+    if not timeline.is_file():
+        raise ValueError("缺少逐帧轨迹，无法核对换号时间。")
+    starts, ends = {}, {}
+    with timeline.open(encoding="utf8") as stream:
+        for line in stream:
+            time, boxes = json.loads(line)
+            for track in (first, second):
+                if track in boxes:
+                    starts.setdefault(track, time)
+                    ends[track] = time
+    if len(starts) != 2 or ends[first] >= starts[second]:
+        raise ValueError("轨迹缺失、重叠或顺序不符，无法接续。")
+    labels = set()
+    hits = []
+    for i, frame in enumerate(record["frames"]):
+        for obj in frame.get("objects", frame.get("persons", [])):
+            track = str(obj["track_id"])
+            if track in starts and not obj.get("pending_confirmation"):
+                label = obj.get("label", "person").lower()
+                labels.add(ALIASES.get(label, label))
+                hits.append((i, frame["time"], track, label))
+    if len(labels) != 1 or len({h[2] for h in hits}) != 2:
+        raise ValueError("两段轨迹需有同类别的已确认关键帧。")
+    summary, options = format_hits(record, hits, len(record["frames"]))
+    summary += f" 按指定编号接续 {first} → {second}，身份由你确认。点击「回放全部匹配目标」，空档不补框。"
+    return summary, [(label, key + f"|inf|join|{starts[key.split('|')[2]]}") for label, key in options]
+
+
 def search_video(record, question, *, video=None, selected_track=None):
     frames = (record or {}).get("frames", [])
     if not frames:
@@ -41,6 +76,12 @@ def search_video(record, question, *, video=None, selected_track=None):
         record = dict(record, excluded_track=excluded)
         selected_track = excluded
     text = re.sub(r"[，。？?！!]", "", question.lower())
+    number = r"(?:轨迹|编号)?(\d+[:：]\d+)"
+    link = re.fullmatch(r"(?:请|帮我)?(?:跟住|跟踪|追踪)?" + number
+                        + r"(?:换号后|换号了|后来|然后)(?:接着|继续)?(?:跟住|跟踪|追踪|跟|变成)"
+                        + number, re.sub(r"\s", "", text))
+    if link:
+        return linked_tracks(record, video, *(n.replace("：", ":") for n in link.groups()))
     start, end = 0, float("inf")
     interval = INTERVAL.search(text)
     if interval and interval.start() and text[interval.start()-1] in "百千万分点.：:":
@@ -135,6 +176,8 @@ def format_hits(record, hits, sampled, explanation="", end=None, continuous=Fals
         summary += f" 首个回放关键帧 {hits[0][1]:.2f} 秒，末个回放关键帧 {hits[-1][1]:.2f} 秒。"
     if explanation:
         summary += " " + explanation
+    if count == 1 and "锁定" in explanation and hits[-1][0] < len(record["frames"]) - 1 and end is None:
+        summary += f" 如已确认目标换号，可输入「跟住轨迹{hits[0][2]}，换号后接着跟新编号」，将新编号替换为实际轨迹号。"
     limit = float(end) if end is not None else float("inf")
     if limit != float("inf"):
         summary += f" 回放最晚截止 {limit:g} 秒。"
@@ -192,7 +235,13 @@ def render_track(video, hit):
             raise ValueError('所选轨迹已失效，请重新查询。')
         stop = float(limits[0]) if limits else float('inf')
         side = limits[1] if len(limits) > 1 else None
-        distance = json.loads(limits[2]) if len(limits) > 2 else None
+        at = frame['time']
+        if side == "join":
+            if not isinstance(hit, str):
+                at = float(limits[2])
+            side, distance = None, None
+        else:
+            distance = json.loads(limits[2]) if len(limits) > 2 else None
         if distance and isinstance(distance[2], dict):
             interval = distance[2]
             distance[2] = None
@@ -200,7 +249,7 @@ def render_track(video, hit):
             # one rule for the whole interval, even across missing keyframes.
             if not isinstance(hit, str):
                 full_distance = interval, track, side, distance
-        schedule.setdefault(frame['time'], {})[track] = (stop, side, distance)
+        schedule.setdefault(at, {})[track] = (stop, side, distance)
         end = max(end, stop)
     if interval:
         if record.get("scene") != "construction":
