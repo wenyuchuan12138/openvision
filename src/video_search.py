@@ -112,28 +112,55 @@ def linked_tracks(record, video, first, second, *, review=False):
     return summary, [(label, key + f"|inf|join|{starts[key.split('|')[2]]}") for label, key in options]
 
 
-def narrow_group(record, text, previous):
+def narrow_group(record, text, previous, video):
     """Resolve a plural reference against prior hits, retaining their playback limits."""
     from src.video_language import ranked_candidate
     group = re.match(r"(?:请|帮我|麻烦)*(?:从|在)?(?:刚才|上次|上一轮|前面)?(?:找到的|选出的|匹配的)?"
                      r"(?:[这那](?:几[个位名]?|些)|他们|她们|它们)(工人|师傅|人|目标)?(?:当中|里面|里|中)", text)
     if not group:
         return None
+    request = text[group.end():].lstrip("，, ").strip()
     rank = re.fullmatch(r"(?:帮我|给我|就|再)*(?:只看|只要|选出|跟住|跟着|追踪|盯住|跟踪)?"
                         r"(?:最?([左右])(?:边|侧)?|从([左右])(?:边|侧)?数?第([一二两三四五六七八九十]|[1-9]\d?))"
-                        r"的?那?[个位名]?的?(工人|师傅|人|目标)?", text[group.end():])
-    if not rank or not previous:
+                        r"的?那?[个位名]?的?(工人|师傅|人|目标)?", request)
+    if not request or not previous:
         raise TrackSelectionRequired("请先查询多个目标，再说“刚才那几个人里，跟住最左边那个”，或直接选择轨迹。")
-    direction = rank[1] or rank[2]
-    n = (rank[3] or "一").replace("两", "二")
-    position = int(n) if n.isdigit() else "零一二三四五六七八九十".index(n)
-    people = any(noun and noun != "目标" for noun in (group[1], rank[4]))
+    people = any(noun and noun != "目标" for noun in (group[1], rank and rank[4]))
     pool = {}
     for key in previous:
         identity, index, track, *limits = key.split("|")
         if identity != record["id"] or len(limits) > 2:
             raise TrackSelectionRequired("请在当前视频的匹配时点中选定一条轨迹后继续。")
         pool.setdefault(int(index), {})[track] = key
+    if not rank:
+        # Filter before planning, motion analysis and visual verification. Keep
+        # frame indices intact so crops and timestamps still refer to the source.
+        frames, limits = [], {}
+        for i, frame in enumerate(record["frames"]):
+            field = "objects" if "objects" in frame else "persons"
+            selected = []
+            for obj in frame.get(field, []):
+                track = str(obj["track_id"])
+                key = pool.get(i, {}).get(track)
+                if not key or (people and obj.get("label", "person").lower() != "person"):
+                    continue
+                parts = key.split("|")
+                if len(parts) > 4:
+                    raise TrackSelectionRequired("上一轮含逐帧位置限制，请选择轨迹后再查询。")
+                limits[i, track] = float(parts[3]) if len(parts) == 4 else float("inf")
+                selected.append(obj)
+            frames.append({**frame, field: selected})
+        if not limits:
+            raise TrackSelectionRequired("请在上一轮匹配时点中选定轨迹后再查询。")
+        try:
+            summary, options = search_video(dict(record, frames=frames, prior_limits=limits),
+                                            request, video=video)
+        except ValueError as error:
+            raise TrackSelectionRequired(str(error)) from error
+        return "仅在上一轮匹配的目标和时段内筛选。" + summary, options
+    direction = rank[1] or rank[2]
+    n = (rank[3] or "一").replace("两", "二")
+    position = int(n) if n.isdigit() else "零一二三四五六七八九十".index(n)
     for i in sorted(pool):
         frame = record["frames"][i]
         candidates = [o for o in frame.get("objects", frame.get("persons", []))
@@ -159,7 +186,7 @@ def search_video(record, question, *, video=None, selected_track=None, previous=
     frames = (record or {}).get("frames", [])
     if not frames:
         raise ValueError("当前视频还没有可检索的关键帧。")
-    narrowed = narrow_group(record, re.sub(r"[\s，,。？！!?]", "", question), previous)
+    narrowed = narrow_group(record, question.strip().rstrip("。？！!?"), previous, video)
     if narrowed:
         return narrowed
     from src.video_language import normalize_follow
@@ -174,6 +201,8 @@ def search_video(record, question, *, video=None, selected_track=None, previous=
     number = r"(?:轨迹|编号)?(\d+[:：]\d+)"
     recover = recovery_request(text, selected_track)
     if recover:
+        if record.get("prior_limits"):
+            raise TrackSelectionRequired("请先选定一条轨迹再找回目标。")
         from src.video_handoff import suggest
         first, gap = recover
         if not video or video.active:
@@ -187,6 +216,8 @@ def search_video(record, question, *, video=None, selected_track=None, previous=
                         + r"(?:换号后|换号了|后来|然后)(?:接着|继续)?(?:跟住|跟踪|追踪|跟|变成)"
                         + number, re.sub(r"\s", "", text))
     if link:
+        if record.get("prior_limits"):
+            raise TrackSelectionRequired("请单独指定需要接续的两条轨迹。")
         return linked_tracks(record, video, *(n.replace("：", ":") for n in link.groups()))
     start, end = 0, float("inf")
     interval = INTERVAL.search(text)
@@ -263,6 +294,8 @@ def search_video(record, question, *, video=None, selected_track=None, previous=
     for index, frame in enumerate(frames):
         if not start <= frame["time"] <= end:
             continue
+        if record.get("prior_limits") and not frame.get("objects", frame.get("persons")):
+            continue
         sampled += 1
         for obj in frame.get("objects", frame.get("persons", [])):
             if obj.get("pending_confirmation") or str(obj["track_id"]) == excluded:
@@ -280,6 +313,15 @@ def search_video(record, question, *, video=None, selected_track=None, previous=
 
 
 def format_hits(record, hits, sampled, explanation="", end=None, continuous=False, side=None, stops=None, distance_rules=None):
+    prior = record.get("prior_limits")
+    if prior:
+        if distance_rules:
+            raise TrackSelectionRequired("逐帧距离排序需要重新指定参照轨迹。")
+        continuous = True
+        hits = [hit for hit in hits if (hit[0], hit[2]) in prior]
+        cutoff = max(prior.values())
+        if cutoff < float("inf"):
+            end = min(end, cutoff) if end is not None else cutoff
     if not sampled:
         raise ValueError("所选时间范围没有保存的关键帧。")
     count = len({hit[2] for hit in hits})
@@ -313,6 +355,8 @@ def format_hits(record, hits, sampled, explanation="", end=None, continuous=Fals
                 stop = min(limit, float(frames[index + 1]["time"]))
             if stops:
                 stop = min(stop, stops.get((index, track), limit))
+            if prior:
+                stop = min(stop, prior[index, track])
         runs[track] = index, stop
         suffix = "" if stop == float("inf") else f"|{stop}"
         if continuous and side:

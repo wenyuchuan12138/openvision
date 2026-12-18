@@ -375,6 +375,28 @@ class EvidenceTests(unittest.TestCase):
                 ctrl.close()
 
 class ConversationalSearchTests(unittest.TestCase):
+    def test_group_conditions_keep_source_limits_and_ignore_other_workers(self):
+        from unittest.mock import patch
+        record = self.video.record
+        for i, frame in enumerate(record["frames"]):
+            first = frame["persons"][0]
+            first["bbox"] = [i*6, 0, i*6+8, 10]
+            frame["persons"].append(dict(first, track_id="1:2"))
+        previous = tuple(f"v|{i}|1:1|2.5" for i in range(3))
+        def query(text, keys=previous):
+            return [k for _, k in search_video(record, text, video=self.video, previous=keys)[1]]
+        self.assertEqual(query("这些人里，只看没戴安全帽的工人"), ["v|1|1:1|2.0"])
+        self.assertEqual(query("他们中，只看在画面中向右移动的人"), list(previous))
+        summary, _ = search_video(record, "他们中，只看在画面中向右移动的人", video=self.video, previous=previous)
+        self.assertIn("检索了 3 个关键帧", summary)
+        self.assertIn("截止 2.5 秒", summary)
+        self.assertFalse(query("他们中，只看在画面中向右移动的人", previous[1:]))
+        with patch("src.model_providers.get_vlm", return_value=self.model):
+            result = query("刚才那几个人里，一到两秒帮我盯住没戴帽子穿蓝衣服那位")
+        self.assertEqual(result, ["v|1|1:1|2.0", "v|2|1:1|2.0"])
+        self.model.verify.assert_called_once()
+        self.assertEqual(len(record["frames"][1]["persons"]), 2)
+
     def test_rank_within_previous_matches(self):
         from src.query_plan import TrackSelectionRequired
         record = self.video.record

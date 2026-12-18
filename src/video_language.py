@@ -829,6 +829,8 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
         time = frame["time"]
         if time < plan["start"] or (plan["end"] is not None and time > plan["end"]):
             continue
+        if record.get("prior_limits") and not frame.get("objects", frame.get("persons")):
+            continue
         sampled += 1
         candidates = []
         relative_side = plan["visual"] and plan.get("distance") and plan["distance"][1][0] in "左右"
