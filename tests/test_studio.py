@@ -256,6 +256,8 @@ class StudioTests(unittest.TestCase):
                 self.assertFalse(absent[1]['visible'])
                 self.assertTrue(absent[2]['visible'])
                 self.assertIn('0 个匹配目标', absent[8])
+                self.assertFalse(any(update['visible'] for update in absent[-3:]))
+                self.assertIsNone(absent[-1]['value'])
                 reset_search = next(fn.fn for fn in demo.fns.values() if fn.fn.__name__ == 'reset_search')
                 with patch('src.interactive_preview.interactive_boxes_html', side_effect=lambda im, boxes, **kw: boxes):
                     self.assertEqual(studio.web_stage('result'), [])
@@ -268,6 +270,7 @@ class StudioTests(unittest.TestCase):
                     self.assertEqual(multiple[4]['playback_position'], 0)
                     self.assertEqual(len(multiple[7]), 2)
                     self.assertIn('2 个匹配目标', multiple[8])
+                    self.assertEqual([update['visible'] for update in multiple[-3:]], [False, True, False])
                     self.assertTrue(all('cat' in b['label'] for b in multiple[7]))
                     self.assertEqual(len(studio.web_stage('review')), 3)
                     self.assertIsNone(studio.selected_track)

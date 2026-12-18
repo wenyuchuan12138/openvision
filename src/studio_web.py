@@ -250,18 +250,27 @@ def build_studio():
             return choice,gr.update(selected='review'),*updates
         event_open.click(locate_event,[c,event_pick,view],[selected,panels]+display_outputs)
 
+        # Preserve conversational order and update playback controls with each answer.
+        video_queue = dict(concurrency_id='video-conversation', concurrency_limit=1)
+        controls = [focus, replay_matches, focused]
+
+        def refresh_focus(ctrl, hit):
+            available = bool(ctrl.paths and ctrl.video_matches)
+            multiple = len(ctrl.video_matches) > 1 or any(key.count('|') >= 5 for key in ctrl.video_matches)
+            return gr.update(visible=available and hit in ctrl.video_matches), gr.update(visible=available and multiple), gr.update(value=None, visible=False)
+
         def locate_hit(ctrl, value, mode):
             record = ctrl.video.record
-            if not value or not record or ctrl.active or not value.startswith(record['id'] + '|'):
+            if value not in ctrl.video_matches or not record or ctrl.active or not value.startswith(record['id'] + '|'):
                 raise gr.Error('请等待当前视频完成后重新查询。')
             _, index, target = value.split('|')[:3]
             frame = record['frames'][int(index)]
             ctrl.select(index)
             ctrl.selected_track = target
             seek = gr.update(playback_position=frame['time']) if ctrl.video.preview_video_path() else gr.skip()
-            return index, seek, gr.update(open=True), 'result', *show(ctrl, index, 'result')
+            return index, seek, gr.update(open=True), 'result', *show(ctrl, index, 'result'), *refresh_focus(ctrl, value)
 
-        location = [selected, playback, frame_panel, view] + display_outputs
+        location = [selected, playback, frame_panel, view] + display_outputs + controls
 
         def search_frames(ctrl, question, mode):
             options = []
@@ -295,9 +304,11 @@ def build_studio():
                 index = ctrl.video_matches[0].split('|')[1]
                 seek = gr.update(playback_position=record['frames'][int(index)]['time']) if ctrl.video.preview_video_path() else gr.skip()
                 result = [index, seek, gr.update(open=True), 'result',
-                          *show(ctrl, index, 'result', auto_select=False)]
+                          *show(ctrl, index, 'result', auto_select=False), *refresh_focus(ctrl, None)]
             else:
                 result = locate_hit(ctrl, first, mode) if first else [gr.skip()] * len(location)
+                if not first:
+                    result[-len(controls):] = refresh_focus(ctrl, None)
                 if not first and ctrl.kind == 'video' and ctrl.selected is not None and not ctrl.active:
                     result[4] = ctrl.web_stage(mode)
                     result[5] = ctrl.result(mode)[1]
@@ -309,16 +320,26 @@ def build_studio():
             return (summary, gr.update(choices=options, value=first, visible=bool(options)),
                     gr.update(visible=retry_target), *result)
 
+        # Block edits before the network round trip. Release on both success and failure.
         searched = gr.on([search.submit, find.click], search_frames, [c, search, view],
-                         [answer, hits, rerun] + location, queue=True, trigger_mode="once")
+                         [answer, hits, rerun] + location, trigger_mode="once", **video_queue,
+                         js="""(...args) => {
+                             const panel = document.getElementById('video-search');
+                             if (panel) panel.inert = true;
+                             return args;
+                         }""")
         def reset_search(ctrl, mode):
             ctrl.set_video_matches()
             return ('', '筛选已清除。', gr.update(choices=[], value=None, visible=False),
-                    gr.update(visible=False), gr.update(value=None, visible=False),
-                    *show(ctrl, ctrl.selected, mode, auto_select=False))
+                    gr.update(visible=False), *show(ctrl, ctrl.selected, mode, auto_select=False),
+                    *refresh_focus(ctrl, None))
 
-        cleared = clear_search.click(reset_search, [c, view], [search, answer, hits, rerun, focused] + display_outputs)
-        picked = hits.input(locate_hit, [c, hits, view], location, queue=False)
+        clear_search.click(reset_search, [c, view], [search, answer, hits, rerun] + display_outputs + controls, **video_queue)
+        hits.input(locate_hit, [c, hits, view], location, **video_queue)
+        searched.then(None, queue=False, js="""() => {
+            const panel = document.getElementById('video-search');
+            if (panel) panel.inert = false;
+        }""")
         search.input(None, outputs=[answer, rerun], queue=False,
                      js="""() => ['按回车查询。下方保留上次匹配，可先选定追问对象。',
                          {__type__: 'update', visible: false}]""")
@@ -335,16 +356,8 @@ def build_studio():
             except ValueError as error:
                 raise gr.Error(str(error)) from None
 
-        def refresh_focus(ctrl, hit):
-            available = bool(ctrl.paths and ctrl.video_matches)
-            multiple = len(ctrl.video_matches) > 1 or any(key.count('|') >= 5 for key in ctrl.video_matches)
-            return gr.update(visible=available and hit in ctrl.video_matches), gr.update(visible=available and multiple), gr.update(value=None, visible=False)
-
-        # Two different multi-track queries can both leave the dropdown unselected.
-        for event in (searched, cleared, picked):
-            event.success(refresh_focus, [c, hits], [focus, replay_matches, focused], queue=False)
-        focus.click(focus_track, [c, hits], focused)
-        replay_matches.click(lambda ctrl, hit: focus_track(ctrl, hit, True), [c, hits], focused)
+        focus.click(focus_track, [c, hits], focused, **video_queue)
+        replay_matches.click(lambda ctrl, hit: focus_track(ctrl, hit, True), [c, hits], focused, **video_queue)
 
         def repeat_video(ctrl, text, *args):
             if ctrl.kind != 'video' or not ctrl.paths or not text.strip():

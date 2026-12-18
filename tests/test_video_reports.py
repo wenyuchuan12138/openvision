@@ -65,7 +65,13 @@ class VideoReportTests(unittest.TestCase):
             data = response['data']
             self.assertEqual(data[1]['value'], 'test|0|1:1')
             self.assertEqual(data[3], '0')
-            self.assertNotIn('frames', data[-3].model_dump_json())
+            self.assertNotIn('frames', data[-6].model_dump_json())
+            self.assertEqual(fn.trigger_mode, 'once')
+            self.assertIn('inert = true', fn.js)
+            for event in demo.fns.values():
+                if getattr(event.fn, '__name__', '') in {'focus_track', 'locate_hit', 'reset_search'}:
+                    self.assertEqual(event.concurrency_id, fn.concurrency_id)
+                    self.assertEqual(event.concurrency_limit, 1)
             with patch.object(ctrl.video, 'frame_path', return_value=str(image)):
                 group = fn.fn(ctrl, '只看工人', 'result')
                 self.assertIsNone(group[1]['value'])
@@ -79,6 +85,8 @@ class VideoReportTests(unittest.TestCase):
                     self.assertFalse(result[2]['visible'])
                     self.assertIs(ctrl.video_matches, previous)
                 locate = next(f.fn for f in demo.fns.values() if f.fn.__name__ == 'locate_hit')
+                with self.assertRaises(gr.Error):
+                    locate(ctrl, 'test|0|1:99', 'result')
                 locate(ctrl, 'test|0|1:2', 'result')
                 self.assertEqual(fn.fn(ctrl, '继续跟着他', 'result')[1]['value'], 'test|0|1:2')
 
