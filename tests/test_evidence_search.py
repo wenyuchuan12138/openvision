@@ -309,7 +309,12 @@ class EvidenceTests(unittest.TestCase):
             summary, confirmed = search_video(record, strict)
             self.assertEqual([k for _, k in confirmed], ["v|2|1:1"])
             self.assertIn("不回溯", summary)
-        for phrase in ("安全帽看不清", "安全帽待复核", "安全帽状态无法确认"):
+        self.assertFalse(search_video(record, "穿背心但安全帽看不清的人")[1])
+        partial = copy.deepcopy(record)
+        partial["frames"][0]["persons"][0]["evidence"].update(
+            helmet_reason="geometric_match", regions={"head_reliable": False})
+        self.assertEqual([k for _, k in search_video(partial, "安全帽看不清的人")[1]], ["v|0|1:1|1.0"])
+        for phrase in ("安全帽待复核", "安全帽状态无法确认"):
             _, unknown = search_video(record, f"穿背心但{phrase}的人")
             self.assertEqual([k for _, k in unknown], ["v|0|1:1|2.0", "v|1|1:1|2.0"])
         with self.assertRaisesRegex(ValueError, "矛盾"):

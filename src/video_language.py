@@ -779,6 +779,22 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
     rank = plan.get("rank")
     reviewed = attempts = 0
     matches_checks = any if plan.get("any_check") else all
+    unclear = {PPE_ITEMS[m[1]] for m in PPE_UNCERTAIN.finditer(question) if "看不清" in m[0]}
+
+    def matches_item(obj, key, value):
+        state = obj.get("decision", {}).get("checks", {}).get(key)
+        if state != value:
+            return False
+        if key in unclear and value == "unknown":
+            # A pending temporal decision can already have clear single-frame evidence.
+            evidence = obj.get("evidence") or {}
+            region = {"helmet": "head_reliable", "vest": "body_reliable"}.get(key)
+            if (region and evidence.get(key + "_reason") == "geometric_match"
+                    and (evidence.get("regions") or {}).get(region) is False):
+                return True
+            return not obj.get("association_reliable") or evidence.get(key + "_status") not in ("present", "absent")
+        return True
+
     outfit = (plan["follow"] and plan["target"] == "person" and plan["visual"]
               and re.fullmatch(OUTFIT, plan["visual"].attributes[0]))
     ordered = rank or plan.get("distance")
@@ -819,8 +835,7 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
                 continue
             if nearby is not None and (index, track) not in nearby:
                 continue
-            checks = obj.get("decision", {}).get("checks", {})
-            if (index, track) not in lead_in and not matches_checks(checks.get(k) == v for k, v in plan["checks"].items()):
+            if (index, track) not in lead_in and not matches_checks(matches_item(obj, k, v) for k, v in plan["checks"].items()):
                 continue
             candidates.append(dict(obj, label=label, object_id=len(candidates)+1))
         if not candidates:
@@ -918,9 +933,8 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
         for obj in candidates:
             label = obj["label"]
             if plan.get("any_check"):
-                states = obj["decision"]["checks"]
                 label = "、".join(PPE_NAMES[k] + PPE_STATES[v] for k, v in plan["checks"].items()
-                                 if states.get(k) == v) or label
+                                 if matches_item(obj, k, v)) or label
             hits.append((index, time, str(obj["track_id"]), label))
     if unresolved and not locked:
         raise QueryError("无法唯一确定跟踪对象，请补充位置、衣着或轨迹号。")
@@ -967,6 +981,8 @@ def match_plan(record, question, plan, model=None, frame_path=None, source_video
         operator = "或" if plan.get("any_check") else "且"
         if strict:
             explanation += " · 按当时判定筛选，不回溯"
+        if unclear:
+            explanation += " · 看不清按单帧证据不足筛选，排除已有明确证据的待复核项"
         explanation += " · " + operator.join(name + PPE_STATES[plan["checks"][key]]
                                               for key, name in PPE_NAMES.items() if key in plan["checks"])
         if any((i, key) in lead_in for i, _, key, _ in hits):
