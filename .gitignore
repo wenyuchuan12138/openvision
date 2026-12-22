@@ -9,6 +9,7 @@ venv/
 # Model files
 *.pth
 *.pt
+!src/mm_hmm/best_neural_hmm.pt
 *.ckpt
 /mobileclip_blt.ts
 /mobileclip_blt.ts.parts/

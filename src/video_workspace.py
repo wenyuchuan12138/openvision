@@ -13,7 +13,7 @@ from uuid import uuid4
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw
-from src.execution_context import MODEL_LOCK, OUTPUT_ROOT
+from src.execution_context import MODEL_LOCK, OUTPUT_ROOT, VIDEO_FAST_DETECT
 from src.image_workspace import now
 from src.postprocess import calculate_iou, label_key
 from src.query_plan import QueryError, basic_plan, validate_plan
@@ -166,6 +166,7 @@ class VideoWorkspace:
         waiting_frames = []
         waiting_spool = None
         calls = 0
+        fast_token = VIDEO_FAST_DETECT.set(True)
         try:
             r['status'] = 'running'
             fps, count = cap.get(cv2.CAP_PROP_FPS), cap.get(cv2.CAP_PROP_FRAME_COUNT)
@@ -501,6 +502,7 @@ class VideoWorkspace:
             torch = sys.modules.get('torch')
             r['process_cuda_peak_allocated_mb'] = (torch.cuda.max_memory_allocated()/1024**2
                 if torch and torch.cuda.is_available() else None)
+            VIDEO_FAST_DETECT.reset(fast_token)
             # No credentials, model weights or intermediate inference directories enter exports.
 
     def _frame_source(self, image, jobdir):

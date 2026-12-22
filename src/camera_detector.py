@@ -426,9 +426,26 @@ class CameraDetector:
         labels = requested if (list(targets) == ['__all__'] or not compete_default) else tuple(dict.fromkeys(
             (*requested, *prompts_for(list(self.default_classes)))))
         detections = []
+        use_hmm = (
+            hasattr(self.detector, 'predict_fast_hmm')
+            and getattr(self.detector, 'neural_hmm', None) is not None
+        )
         with MODEL_LOCK, torch.inference_mode():
             for group, text, spans in self._batches(labels):
                 if not any(label in requested for label in group):
+                    continue
+                if use_hmm:
+                    batch_found = self.detector.predict_fast_hmm(
+                        image, group, threshold=float(conf),
+                        shortest_edge=shortest_edge, longest_edge=int(longest_edge),
+                    )
+                    for item in batch_found:
+                        if item['label'] in requested:
+                            detections.append(dict(
+                                bbox=item['bbox'],
+                                score=item['score'],
+                                label=canonical_label(item['label'], targets),
+                            ))
                     continue
                 inputs = self.processor(images=image, text=text, return_tensors='pt',
                     size={'shortest_edge': shortest_edge, 'longest_edge': int(longest_edge)}).to(self.detector.device)
