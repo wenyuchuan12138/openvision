@@ -450,6 +450,14 @@ class ConversationalSearchTests(unittest.TestCase):
         def query(text, keys=previous):
             return [k for _, k in search_video(record, text, video=self.video, previous=keys)[1]]
         self.assertEqual(query("这些人里，只看没戴安全帽的工人"), ["v|1|1:1|2.0"])
+        left = tuple(key + "|左" for key in previous)
+        self.assertEqual(query("这些人里，只看没戴安全帽的工人", left), ["v|1|1:1|2.0|左"])
+        self.assertEqual(query("他们中，只看在画面中向右移动的人", left), list(left))
+        self.plan.update(start=0, end=None, visual=None, checks={}, follow=False)
+        with patch("src.model_providers.get_vlm", return_value=self.model):
+            with self.assertRaisesRegex(ValueError, "区域相反"):
+                query("他们中，只看画面右边的人", left)
+        self.plan.update(start=1, end=2, visual="穿蓝色衣服", checks={"helmet": "not_satisfied"}, follow=True)
         self.assertEqual(query("他们中，只看在画面中向右移动的人"), list(previous))
         summary, _ = search_video(record, "他们中，只看在画面中向右移动的人", video=self.video, previous=previous)
         self.assertIn("检索了 3 个关键帧", summary)

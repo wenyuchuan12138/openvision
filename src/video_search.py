@@ -135,7 +135,7 @@ def narrow_group(record, text, previous, video):
     if not rank:
         # Filter before planning, motion analysis and visual verification. Keep
         # frame indices intact so crops and timestamps still refer to the source.
-        frames, limits = [], {}
+        frames, limits, sides = [], {}, set()
         for i, frame in enumerate(record["frames"]):
             field = "objects" if "objects" in frame else "persons"
             selected = []
@@ -145,19 +145,21 @@ def narrow_group(record, text, previous, video):
                 if not key or (people and obj.get("label", "person").lower() != "person"):
                     continue
                 parts = key.split("|")
-                if len(parts) > 4:
-                    raise TrackSelectionRequired("上一轮含逐帧位置限制，请选择轨迹后再查询。")
-                limits[i, track] = float(parts[3]) if len(parts) == 4 else float("inf")
+                sides.add(parts[4] if len(parts) == 5 else None)
+                limits[i, track] = float(parts[3]) if len(parts) >= 4 else float("inf")
                 selected.append(obj)
             frames.append({**frame, field: selected})
         if not limits:
             raise TrackSelectionRequired("请在上一轮匹配时点中选定轨迹后再查询。")
+        if len(sides) != 1 or not sides <= {None, "左", "右"}:
+            raise TrackSelectionRequired("上一轮位置条件不一致，请先选择一条轨迹。")
+        scoped = dict(record, frames=frames, prior_limits=limits, prior_side=sides.pop())
         try:
-            summary, options = search_video(dict(record, frames=frames, prior_limits=limits),
-                                            request, video=video)
+            summary, options = search_video(scoped, request, video=video)
         except ValueError as error:
             raise TrackSelectionRequired(str(error)) from error
-        return "仅在上一轮匹配的目标和时段内筛选。" + summary, options
+        region = f"回放仍限画面{scoped['prior_side']}半区。" if scoped["prior_side"] else ""
+        return "仅在上一轮匹配的目标和时段内筛选。" + region + summary, options
     direction = rank[1] or rank[2]
     n = (rank[3] or "一").replace("两", "二")
     position = int(n) if n.isdigit() else "零一二三四五六七八九十".index(n)
@@ -399,8 +401,12 @@ def format_hits(record, hits, sampled, explanation="", end=None, continuous=Fals
     if prior:
         if distance_rules:
             raise TrackSelectionRequired("逐帧距离排序需要重新指定参照轨迹。")
+        inherited = record.get("prior_side")
+        if inherited and side and inherited != side:
+            raise TrackSelectionRequired("两次指定的画面区域相反，请清除筛选后重新查询。")
         if not continuous:
             side = None  # A locked identity may cross the screen after selection.
+        side = inherited or side
         continuous = True
         hits = [hit for hit in hits if (hit[0], hit[2]) in prior]
         cutoff = max(prior.values())

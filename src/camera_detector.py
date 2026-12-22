@@ -2,7 +2,6 @@
 from functools import lru_cache
 import os
 from pathlib import Path
-from PIL import Image
 from src.execution_context import MODEL_LOCK
 from src.camera_vocabulary import COMMON_CLASSES, prompts_for, canonical_label
 from src.focus_enhancer import (

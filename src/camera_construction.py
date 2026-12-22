@@ -4,8 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from PIL import Image
 from src.execution_context import OUTPUT_ROOT
-from src.focus_enhancer import calculate_ios, enhance_focus_crop
-from src.postprocess import duplicate_box
+from src.focus_enhancer import enhance_focus_crop
 from src.spatial_analyzer import STATUS_TEXT
 
 

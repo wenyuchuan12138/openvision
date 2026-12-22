@@ -1,12 +1,11 @@
 """UI-neutral operations for local and notebook image workbenches."""
-import copy
 import json
 import tempfile
 from pathlib import Path
 from uuid import uuid4
 from src.image_workspace import ImageWorkspace, STATUS_TEXT
 from src.workspace_store import WorkspaceStore
-from src.site_profiles import DEFAULT_PROFILE, load_profile, validate_profile
+from src.site_profiles import load_profile, validate_profile
 
 
 class ImageWorkbench:

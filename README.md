@@ -1,52 +1,44 @@
-# OpenVision 智能图片识别
+# OpenVision 智能视觉识别工作台
 
-默认进入统一识别工作台，支持图片、视频、工地检查、复核与项目备份。视频事件可直接定位人员关键帧，并下载运行报告；见 [工作台使用说明](STUDIO_GUIDE.md)。
+统一网页工作台包含 **「图片与视频识别」** 与 **「摄像头识别」** 两个核心板块，支持通用开放词汇识别、工地安全穿戴检查、视频连续追踪与检索回放、摄像头实时框选超分增强、人工复核及项目导出。
 
-## 结构
+## 快速开始
 
-- `app.py` / `src/web_ui.py`：本地网页及事件适配。
-- `src/recognition_service.py`：共享识别服务与模型复用，不依赖网页入口。
-- `src/recognition_api.py`：统一结果格式和可扩展场景注册。
-- `src/scenes.py`：统一场景名称和能力定义；`src/model_providers.py`：集中管理模型创建与复用。
-- `src/colab_runner.py`：Notebook 会话 API 与旧启动单元兼容入口，旧单元直接打开统一工作台。
-- `src/studio.py`：统一素材、任务、事件定位和报告导出；两个前端只做交互适配。
-- `src/video_presenter.py` / `src/video_reports.py`：共享展示数据、事件导航和运行指标，不依赖 Gradio 或 Notebook 控件。
+- **本地启动**：安装 `requirements.txt`，运行 `python app.py`（默认仅监听本机，不生成公网链接）。
+- **Colab 免费 GPU**：打开 [notebooks/openvision_colab.ipynb](notebooks/openvision_colab.ipynb)，按步骤从 GitHub 拉取代码并启动统一 HTTPS 网页，无需上传代码包。详见 [Colab 使用说明](COLAB_GUIDE.md)。
+- **模型准备**：
+  - 通用检测模型：`python download_evaluation_models.py`
+  - 工地 PPE 模型：`python download_ppe_evaluation.py`
 
-Colab 导出的报告增加 `schema_version` 和 `scene`，保留原有图片、文字、details、query 和 mode 字段。
+## 核心功能
 
-## 使用
+- **图片与视频识别**：
+  - 支持单图/批量图片（最多 20 张）及单个视频（≤200 MB）识别，支持通用识别与工地检查两种模式。
+  - **图片**：支持中文/英文开放词汇目标定位、画面半区筛选、计数、对象编号追问（可选 Qwen3-VL 复核）、人工复核与纠错样本导出。
+  - **视频**：基于连续跟踪输出带检测框与轨迹的完整标注 MP4，支持视频自然语言检索与轨迹回放、工地穿戴事件定位、关键帧复核及运行报告导出。
+- **摄像头识别**：
+  - 浏览器端实时取景与目标跟踪（支持框选区域超分 + SAHI 分块增强、小目标放大视窗、工地逐人穿戴状态合并展示）。
 
-- 本地：安装 requirements.txt，运行 `python app.py`。
-- Colab 免费 GPU：按 [Colab 使用说明](COLAB_GUIDE.md) 打开 [Notebook](notebooks/openvision_colab.ipynb)。
-- Colab 从 GitHub 拉取代码，随后打开统一 HTTPS 网页；不再需要上传代码包。
-- 本地准备检测模型：`python download_evaluation_models.py`；工地专用模型：`python download_ppe_evaluation.py`。
+## 项目结构
 
-## 能力与边界
+- `app.py` / `src/web_ui.py` / `src/web_launch.py`：本地与 Colab 统一网页入口与启动器。
+- `src/studio_web.py` / `src/studio.py`：图片与视频识别工作台前端及任务会话管理。
+- `src/camera_workbench.py` / `src/camera_detector.py` / `src/camera_construction.py` / `src/focus_enhancer.py`：摄像头实时检测、框选超分增强与工地状态聚合；前端交互位于 `src/camera_browser.js` 与 `src/camera_tracking.js`。
+- `src/recognition_service.py` / `src/recognition_api.py` / `src/scenes.py` / `src/model_providers.py`：共享识别服务、统一结果协议、场景注册与模型复用。
+- `src/video_workspace.py` / `src/supervision_video.py` / `src/video_tracking.py` / `src/video_search.py` / `src/video_presenter.py` / `src/video_reports.py`：视频连续检测、Supervision 追踪渲染、检索回放与运行报告。
+- `src/image_workspace.py` / `src/image_workbench.py` / `src/spatial_analyzer.py`：图片任务生命周期与工地空间穿戴判定。
 
-支持常见中文物体、英文类别、画面半区筛选、计数和对象编号追问。复杂属性与关系通过可选 Qwen3-VL 开源模型复核；未配置模型时明确提示能力限制。工地功能保留人员、安全帽、背心、空间归属和可选 SAM 分割。
+## 验证与测试
 
-各会话独立，换图重置上下文。未检出不等于不存在或未佩戴。真实 Colab GPU 上的 Qwen 效果仍待验收；本地功能测试不代表复杂场景准确率。
+- 单元测试：`python -m unittest discover -s tests -q`
+- 前端跟踪逻辑测试：`node tests/test_camera_tracking.cjs`
+- 本地真实模型回归：
+  - `python smoke_visual_assistant.py`（工地回归）
+  - `python smoke_general_scene.py`（通用场景及追问）
+  - `python smoke_full_upgrade.py`（规则、参考样本与合成视频集成测试）
 
-## 验证
+## 文档导航与边界说明
 
-- `python -m unittest discover -s tests -q`
-- `python smoke_visual_assistant.py`：本地真实模型与工地回归。
-- `python smoke_general_scene.py`：非工地图片及追问测试。
-- `python smoke_full_upgrade.py`：规则、固定参考样本和合成视频的真实模型集成测试。
-
-## 本次整体升级
-
-工作台提供「图片与视频识别」和「摄像头识别」两个板块。场景规则、复核和验收集中在图片与视频板块。视频输出连续标注成片，并保留用于复核的关键帧和事件。历史验收记录见 [整体升级验收说明](UPGRADE_ACCEPTANCE.md)。
-
-模型、虚拟环境和 outputs 不应上传 GitHub。SH17 按研究用途使用，商业许可需另行确认。主要升级见 [修改记录](CHANGELOG.md)。
-## 自定义检查模板
-
-本地与 Colab 网页均可在「规则与验收 → 检查模板」为当前图片配置多条检查，依次执行并下载结果。使用方法见 [Colab 使用说明](COLAB_GUIDE.md)。
-
-## 图片工作台升级（2026-11-14）
-
-支持单图或最多 20 张批量处理、工地配置、人工复核、历史和项目恢复。操作流程见 [工作台使用说明](STUDIO_GUIDE.md)。
-
-## 视频工作台
-
-视频支持通用目标和工地人员的连续跟踪。工地任务可查看穿戴事件、复核关键帧，并保存标注 MP4 和项目备份。使用方法见 [视频工作台说明](VIDEO_WORKBENCH_GUIDE.md)。
+- 详细说明：[工作台使用说明](STUDIO_GUIDE.md) · [Colab 使用说明](COLAB_GUIDE.md) · [视频工作台说明](VIDEO_WORKBENCH_GUIDE.md) · [图片工作台说明](IMAGE_WORKBENCH_GUIDE.md) · [整体升级验收说明](UPGRADE_ACCEPTANCE.md) · [修改记录](CHANGELOG.md)。
+- 各会话独立，换图重置上下文；未检出不等于不存在或未佩戴；未配置 Qwen3-VL 时复杂属性与关系会明确提示能力限制。
+- 模型权重、虚拟环境与 `outputs/` 不应提交至 GitHub；SH17 权重按研究用途使用，商业许可需另行确认。

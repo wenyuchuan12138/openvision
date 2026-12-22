@@ -50,7 +50,7 @@ Notebook 内的摄像头入口与上述命令使用同一独立网页，已移�
 指定目标使用 Grounding DINO 文本定位，并保留常见类别参与区分，最后只显示请求的类别；“所有物体”按模型文本长度限制分批扫描常见类别，不会截掉末尾类别。结果按完整类别名称解码、统一同义词并去重；未知英文类别也可加入开放词汇检测。中文名称支持常见日用品、工具和工地设备，可中英文混合输入，例如“螺丝刀、hammer”。支持输入不等于已验证该类别的识别准确率。
 
 
-代码包可重新生成：`.venv\Scripts\python.exe build_colab_bundle.py`。Notebook 来源脚本为 `deployment/build_notebook.py`，正常使用不必重新生成。
+Notebook 来源脚本为 `deployment/build_notebook.py`，正常使用不必重新生成。
 
 ## 自定义检查模板
 
