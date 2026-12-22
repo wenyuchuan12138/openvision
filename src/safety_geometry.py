@@ -28,13 +28,13 @@ def is_center_inside_box(p, b):
 def get_head_region(b):
     x1, y1, x2, y2 = b
     w, h = x2-x1, y2-y1
-    return [x1, y1-.12*h, x2, y1+.35*h]
+    return [x1-.06*w, y1-.12*h, x2+.06*w, y1+.40*h]
 
 
 def get_body_region(b):
     x1, y1, x2, y2 = b
     w, h = x2-x1, y2-y1
-    return [x1-.05*w, y1+.18*h, x2+.05*w, y1+.72*h]
+    return [x1-.06*w, y1+.15*h, x2+.06*w, y1+.80*h]
 
 
 def valid_points(pose, indices, minimum=.5):
@@ -67,7 +67,7 @@ def get_pose_head_region(points, scores=None):
     if diameter <= 0:
         return None
     cx = (min(xs)+max(xs))/2
-    return [cx-.6*diameter, min(ys)-.8*diameter, cx+.6*diameter, max(ys)+.2*diameter]
+    return [cx-.65*diameter, min(ys)-.95*diameter, cx+.65*diameter, max(ys)+.22*diameter]
 
 
 def get_pose_body_region(pose):
@@ -114,14 +114,15 @@ def equipment_cost(person_box, equipment_box, region, kind):
     rx, ry = box_center(region)
     w, h = region[2]-region[0], region[3]-region[1]
     coverage = intersection(equipment_box, region)/area(equipment_box)
-    if not is_center_inside_box((cx, cy), region) or coverage < .5:
+    min_cov = .35 if kind == "helmet" else .42
+    if not is_center_inside_box((cx, cy), region) or coverage < min_cov:
         return 1000.
     if kind == "vest":
         x1, y1, x2, y2 = person_box
         if calculate_iou(person_box, equipment_box) > .7:
             return 1000.
         if equipment_box[3] - equipment_box[1] > 1.35*h:
-            # Foreshortened torsos can make the pose band shorter than the visible vest.
+            # Foreshortened or occluded torsos can make the pose band shorter than the visible vest.
             person_height = y2-y1
             unique_shape = (x2-x1 >= .72*person_height
                             and area(equipment_box) <= .65*area(person_box)

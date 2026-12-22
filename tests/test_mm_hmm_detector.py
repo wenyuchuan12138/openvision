@@ -120,6 +120,64 @@ class Route25MMGroundingDinoTest(unittest.TestCase):
         self.assertEqual(out[0]["label"], "cup")
         self.assertAlmostEqual(out[0]["score"], 0.72)
 
+    def test_interactive_preview_trims_uniform_letterbox_and_scales_adaptively(self):
+        from src.interactive_preview import detect_uniform_letterbox, interactive_boxes_html
+
+        # Simulated far20m image: solid gray canvas with colorful photo in the center
+        canvas = Image.new("RGB", (400, 400), (114, 114, 114))
+        rng = np.random.default_rng(7)
+        photo = Image.fromarray(rng.integers(20, 240, size=(160, 220, 3), dtype=np.uint8))
+        canvas.paste(photo, (90, 120))
+
+        crop = detect_uniform_letterbox(canvas)
+        self.assertIsNotNone(crop)
+        x1, y1, x2, y2 = crop
+        self.assertTrue(88 <= x1 <= 92 and 118 <= y1 <= 122)
+        self.assertTrue(308 <= x2 <= 312 and 278 <= y2 <= 282)
+
+        # Normal textured photo must NOT be cropped
+        normal = Image.fromarray(rng.integers(20, 240, size=(240, 320, 3), dtype=np.uint8))
+        self.assertIsNone(detect_uniform_letterbox(normal))
+
+        rendered = interactive_boxes_html(
+            canvas,
+            [{"bbox": [110, 140, 160, 220], "label": "人员#1", "state": "compliant"}],
+            show_legend=False,
+        )
+        self.assertIn(".ovp-zoom-chk {display:none!important", rendered)
+        self.assertIn("width:min(100%,calc(74vh *", rendered)
+
+    def test_standing_worker_vest_and_helmet_confirmed_by_local_recheck(self):
+        from src.local_verifier import refine_with_local_ppe
+        from src.spatial_analyzer import analyze_person_safety_by_spatial_relation as analyze
+
+        class EmptySpecialist:
+            def predict(self, image, conf, **kwargs):
+                return []
+
+        class LocalV2Recheck:
+            def predict(self, image, prompt, threshold, text_threshold, small_objects):
+                w, h = image.size
+                return [
+                    {"label": "safety vest", "bbox": [w * 0.18, h * 0.28, w * 0.82, h * 0.65], "score": 0.78},
+                    {"label": "hard hat", "bbox": [w * 0.25, h * 0.04, w * 0.75, h * 0.22], "score": 0.81},
+                ], image
+
+        # Standing worker (width=70 < 0.72 * height=220) who previously never got local vest recheck
+        standing = {"label": "person", "bbox": [100, 50, 170, 270], "score": 0.92}
+        refined, verification, _ = refine_with_local_ppe(
+            Image.new("RGB", (400, 350)),
+            [standing],
+            [],
+            EmptySpecialist(),
+            vest_detector=LocalV2Recheck,
+        )
+        report = analyze(refined, [], verification)
+        self.assertEqual(report["worn_helmet_count"], 1)
+        self.assertEqual(report["worn_vest_count"], 1)
+        self.assertEqual(report["person_results"][0]["helmet_status"], "present")
+        self.assertEqual(report["person_results"][0]["vest_status"], "present")
+
 
 if __name__ == "__main__":
     unittest.main()

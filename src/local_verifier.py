@@ -57,7 +57,7 @@ def refine_with_local_ppe(image, detections, poses, ppe_detector, threshold=.3, 
     full_vests = [d for d in full_specialist if d["label"] == "safety vest"]
     full_assignment = assign_equipment(persons, full_vests,
         lambda i, p, e: equipment_cost(p, e, regions[i]["body"], "vest"))
-    full_helmets = [d for d in full_specialist if far_range and d["label"] == "helmet"
+    full_helmets = [d for d in full_specialist if d["label"] == "helmet"
                     and d["score"] >= max(threshold, .45)]
     helmet_assignment = assign_equipment(persons, full_helmets,
         lambda i, p, e: equipment_cost(p, e, regions[i]["head"], "helmet"))
@@ -145,33 +145,66 @@ def refine_with_local_ppe(image, detections, poses, ppe_detector, threshold=.3, 
             accepted.append({**d, "source": f"{d.get('source', 'SH17')} full", "person_id": i})
 
         width, height = p[2] - p[0], p[3] - p[1]
-        if (vest_detector is not None and vest_rechecks < 3 and height >= 40 and width >= .72 * height
-                and not any(d["label"] == "safety vest" for d in accepted)):
+        missing_vest = not any(d["label"] == "safety vest" for d in accepted)
+        missing_helmet = (
+            not bare_heads
+            and not any(d["label"] == "helmet" for d in accepted)
+            and not any(
+                d["label"] == "helmet" and equipment_cost(p, d["bbox"], region["head"], "helmet") < 2
+                for d in result
+            )
+        )
+        if vest_detector is not None and vest_rechecks < 8 and height >= 36 and (missing_vest or missing_helmet):
             vest_rechecks += 1
             left = max(0, round(p[0] - .12 * width))
-            top = max(0, round(p[1] - .1 * height))
+            top = max(0, round(p[1] - .12 * height))
             right = min(image.width, round(p[2] + .12 * width))
             bottom = min(image.height, round(p[3] + .1 * height))
             crop = image.crop((left, top, right, bottom))
-            candidates, _ = vest_detector().predict(
-                crop, "high visibility vest. reflective vest. safety vest.",
-                threshold, text_threshold, small_objects=False)
+            prompt_parts = []
+            if missing_vest:
+                prompt_parts.append("high visibility vest. reflective vest. safety vest.")
+            if missing_helmet:
+                prompt_parts.append("hard hat. safety helmet. helmet.")
+            local_thr = max(0.20, float(threshold) * 0.85)
+            from src.execution_context import VIDEO_FAST_DETECT
+            fast_tok = VIDEO_FAST_DETECT.set(True)
+            try:
+                candidates, _ = vest_detector().predict(
+                    crop, " ".join(prompt_parts),
+                    local_thr, text_threshold, small_objects=False)
+            finally:
+                VIDEO_FAST_DETECT.reset(fast_tok)
             for candidate in candidates:
-                if "vest" not in candidate["label"].lower().split():
+                words = set(candidate["label"].lower().replace("-", " ").split())
+                is_vest = missing_vest and "vest" in words
+                is_helmet = missing_helmet and (bool(words & {"helmet", "hardhat"}) or {"hard", "hat"}.issubset(words))
+                if not is_vest and not is_helmet:
                     continue
                 x, y, r, b = candidate["bbox"]
                 box = [max(0, x) + left, max(0, y) + top,
                        min(crop.width, r) + left, min(crop.height, b) + top]
                 box_area = area(box)
-                if box_area <= 0 or intersection(p, box) < .7 * box_area:
+                if box_area <= 0:
                     continue
-                if equipment_cost(p, box, region["body"], "vest") >= 2:
-                    continue
-                if any(other is not person and intersection(other["bbox"], box) >= .7 * box_area
-                       for other in persons):
-                    continue
-                accepted.append({**candidate, "bbox": box, "label": "safety vest",
-                                 "source": "Grounding DINO local", "person_id": i})
+                if is_vest:
+                    if intersection(p, box) < .7 * box_area:
+                        continue
+                    if equipment_cost(p, box, region["body"], "vest") >= 2:
+                        continue
+                    if any(other is not person and intersection(other["bbox"], box) >= .7 * box_area
+                           for other in persons):
+                        continue
+                    accepted.append({**candidate, "bbox": box, "label": "safety vest",
+                                     "source": "Grounding DINO local", "person_id": i})
+                elif is_helmet:
+                    if equipment_cost(p, box, region["head"], "helmet") >= 2:
+                        continue
+                    if any(other is not person and equipment_cost(other["bbox"], box, regions[o_idx]["head"], "helmet") < 2
+                           for o_idx, other in enumerate(persons)):
+                        continue
+                    accepted.append({**candidate, "bbox": box, "label": "helmet",
+                                     "source": "Grounding DINO local", "person_id": i})
 
         accepted = nms_by_label(accepted)
         vest_candidates = [d for d in accepted if d["label"] == "safety vest"]

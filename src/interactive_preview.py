@@ -1,8 +1,11 @@
-"""Zero-clutter adaptive image preview: click to zoom/restore, mouseover box for floating tooltip."""
+"""Zero-clutter adaptive image preview: auto-trims uniform letterbox padding, scales cleanly to fit,
+click to zoom/restore, mouseover box for floating tooltip."""
 import base64
 import html
 import io
 import uuid
+
+import numpy as np
 
 
 STATE_COLORS = {
@@ -15,6 +18,59 @@ STATE_COLORS = {
 }
 
 
+def detect_uniform_letterbox(image, tol=8.0, min_border_ratio=0.06, min_content_ratio=0.20):
+    """Detect uniform solid padding borders (e.g. gray letterbox frames) without cropping real photos.
+
+    Returns (x1, y1, x2, y2) content crop box if a uniform border is found, else None.
+    """
+    arr = np.asarray(image.convert("RGB"), dtype=np.float32)
+    h, w = arr.shape[:2]
+    if h < 48 or w < 48:
+        return None
+
+    # Sample the 4 corners; a uniform letterbox frame has matching corner colors.
+    corners = np.stack([arr[0, 0], arr[0, w - 1], arr[h - 1, 0], arr[h - 1, w - 1]], axis=0)
+    bg = np.median(corners, axis=0)
+    if float(np.max(np.abs(corners - bg))) > tol:
+        return None
+
+    # Pixels deviating from the uniform background color belong to real content.
+    diff = np.max(np.abs(arr - bg), axis=-1)
+    row_fg = (diff > tol).mean(axis=1) > 0.015
+    col_fg = (diff > tol).mean(axis=0) > 0.015
+    if not row_fg.any() or not col_fg.any():
+        return None
+
+    ys = np.where(row_fg)[0]
+    xs = np.where(col_fg)[0]
+    y1, y2 = int(ys[0]), int(ys[-1]) + 1
+    x1, x2 = int(xs[0]), int(xs[-1]) + 1
+
+    # Verify the trimmed strips are genuinely uniform background, not sky/wall gradients.
+    trimmed_h = (y1 + (h - y2)) / float(h)
+    trimmed_w = (x1 + (w - x2)) / float(w)
+    if trimmed_h < min_border_ratio and trimmed_w < min_border_ratio:
+        return None
+    if (x2 - x1) < w * min_content_ratio or (y2 - y1) < h * min_content_ratio:
+        return None
+
+    strips = []
+    if y1 >= 4:
+        strips.append(arr[:y1, :])
+    if h - y2 >= 4:
+        strips.append(arr[y2:, :])
+    if x1 >= 4:
+        strips.append(arr[y1:y2, :x1])
+    if w - x2 >= 4:
+        strips.append(arr[y1:y2, x2:])
+    if not strips:
+        return None
+    for strip in strips:
+        if strip.size > 0 and float(np.std(strip)) > 4.5:
+            return None
+    return (x1, y1, x2, y2)
+
+
 def interactive_boxes_html(
     image,
     boxes,
@@ -25,11 +81,15 @@ def interactive_boxes_html(
     enable_zoom=True,
 ):
     """Render an aspect-adaptive image (no letterbox background panel) with:
+    - Auto-trim of uniform solid padding borders so small centered frames expand cleanly
+    - Responsive full-width adaptive scaling up to 74vh while preserving exact aspect ratio
     - Pure CSS :hover floating tooltips on detection boxes (disappears immediately on mouseleave)
     - Single click on image to zoom into fullscreen, single click again to restore
     """
     view_img = image.convert("RGB")
     ox = oy = 0
+    if crop_region is None:
+        crop_region = detect_uniform_letterbox(view_img)
     if crop_region is not None:
         cx1, cy1, cx2, cy2 = (int(round(v)) for v in crop_region)
         cx1, cy1 = max(0, cx1), max(0, cy1)
@@ -47,11 +107,12 @@ def interactive_boxes_html(
 
     style = f"""
 <style>
-#{uid} {{font-family:Segoe UI,Microsoft YaHei,sans-serif;display:block;width:fit-content;max-width:100%;margin:2px 0;padding:0;background:transparent!important;border:0!important}}
-#{uid} label.ovp-viewport {{display:inline-block!important;width:fit-content!important;max-width:100%!important;padding:0!important;margin:0!important;border:0!important;background:transparent!important;line-height:0!important;cursor:{'zoom-in' if enable_zoom else 'default'}}}
-#{uid} .ovp-stage {{position:relative;display:inline-block;width:fit-content;max-width:100%;line-height:0;background:transparent}}
-#{uid} .ovp-stage>img {{display:block;width:auto;height:auto;max-width:100%;max-height:62vh;border-radius:8px;margin:0;box-shadow:0 1px 6px rgba(15,23,42,.08)}}
-#{uid} .ovp-box {{position:absolute;box-sizing:border-box;cursor: inherit;outline:none;z-index:2;transition:box-shadow .1s ease}}
+#{uid} {{font-family:Segoe UI,Microsoft YaHei,sans-serif;display:block;width:100%;max-width:100%;margin:2px 0;padding:0;background:transparent!important;border:0!important}}
+#{uid} .ovp-zoom-chk {{display:none!important;position:absolute!important;opacity:0!important;pointer-events:none!important;width:0!important;height:0!important}}
+#{uid} label.ovp-viewport {{display:block!important;width:100%!important;max-width:100%!important;padding:0!important;margin:0!important;border:0!important;background:transparent!important;line-height:0!important;cursor:{'zoom-in' if enable_zoom else 'default'}}}
+#{uid} .ovp-stage {{position:relative;display:block;width:min(100%,calc(74vh * {iw} / {ih}));max-width:100%;margin:0 auto;line-height:0;background:transparent}}
+#{uid} .ovp-stage>img {{display:block;width:100%;height:auto;border-radius:8px;margin:0;box-shadow:0 1px 6px rgba(15,23,42,.08)}}
+#{uid} .ovp-box {{position:absolute;box-sizing:border-box;cursor:inherit;outline:none;z-index:2;transition:box-shadow .1s ease}}
 #{uid} .ovp-box::before {{content:"";position:absolute;inset:-5px;background:transparent}}
 #{uid} .ovp-box:hover {{z-index:30;box-shadow:0 0 0 2px #ffffff,0 0 10px rgba(56,189,248,.75)}}
 #{uid} .ovp-tip {{display:none;position:absolute;min-width:200px;max-width:320px;padding:8px 11px;border-radius:8px;
@@ -63,7 +124,8 @@ def interactive_boxes_html(
 #{uid} .ovp-zoom-chk:checked+label.ovp-viewport {{position:fixed!important;inset:0!important;width:100vw!important;max-width:100vw!important;height:100vh!important;
   z-index:9999!important;background:rgba(15,23,42,.86)!important;backdrop-filter:blur(3px);display:flex!important;align-items:center!important;justify-content:center!important;
   padding:20px!important;box-sizing:border-box!important;cursor:zoom-out!important}}
-#{uid} .ovp-zoom-chk:checked+label.ovp-viewport .ovp-stage>img {{width:min(92vw,calc(88vh * {iw} / {ih}))!important;max-width:92vw!important;max-height:88vh!important;height:auto!important;border-radius:10px;box-shadow:0 16px 48px rgba(0,0,0,.5)}}
+#{uid} .ovp-zoom-chk:checked+label.ovp-viewport .ovp-stage {{width:min(92vw,calc(88vh * {iw} / {ih}))!important;max-width:92vw!important;margin:0!important}}
+#{uid} .ovp-zoom-chk:checked+label.ovp-viewport .ovp-stage>img {{width:100%!important;height:auto!important;max-height:88vh!important;border-radius:10px;box-shadow:0 16px 48px rgba(0,0,0,.5)}}
 #{uid} .ovp-legend {{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;line-height:1.4}}
 #{uid} .ovp-chip {{font-size:12px;padding:2px 8px;border-radius:999px;background:#0f172a;color:#f1f5f9}}
 </style>
