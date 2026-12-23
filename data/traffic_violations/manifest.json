@@ -1,0 +1,155 @@
+{
+  "schema_version": 1,
+  "dataset": "traffic_violations",
+  "image_count": 14,
+  "video_count": 3,
+  "images": [
+    {
+      "file": "images/01_sidewalk_parking_1.jpg",
+      "category": "sidewalk_parking",
+      "width": 1280,
+      "height": 859,
+      "source_title": "File:\"NO PARKING\" ZONES, TRAFFIC \"ISLANDS\", BUS LANES, SIDEWALKS AND LAWNS WERE AMONG THE SPACES APPROPRIATED BY MOTORISTS... - NARA - 556735.jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/8/86/%22NO_PARKING%22_ZONES%2C_TRAFFIC_%22ISLANDS%22%2C_BUS_LANES%2C_SIDEWALKS_AND_LAWNS_WERE_AMONG_THE_SPACES_APPROPRIATED_BY_MOTORISTS..._-_NARA_-_556735.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/02_sidewalk_parking_2.jpg",
+      "category": "sidewalk_parking",
+      "width": 684,
+      "height": 704,
+      "source_title": "File:\"Urban villas\" in Zagreb.jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/a/a0/%22Urban_villas%22_in_Zagreb.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/03_sidewalk_parking_3.jpg",
+      "category": "sidewalk_parking",
+      "width": 1280,
+      "height": 867,
+      "source_title": "File:CARS WERE ILLEGALLY PARKED ON TRAFFIC \"ISLANDS\", SIDEWALKS THE GRASS, BUS LANES AND NEAR FIREPLUGS DURING A BUS... - NARA - 556718.jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/9/91/CARS_WERE_ILLEGALLY_PARKED_ON_TRAFFIC_%22ISLANDS%22%2C_SIDEWALKS_THE_GRASS%2C_BUS_LANES_AND_NEAR_FIREPLUGS_DURING_A_BUS..._-_NARA_-_556718.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/04_sidewalk_parking_4.jpg",
+      "category": "sidewalk_parking",
+      "width": 1280,
+      "height": 864,
+      "source_title": "File:CAR EXTENDS INTO A CROSSWALK WHERE ITS DRIVER PARKED IT ILLEGALLY DURING A BUS STRIKE IN WASHINGTON, DISTRICT OF... - NARA - 556723.jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/2/27/CAR_EXTENDS_INTO_A_CROSSWALK_WHERE_ITS_DRIVER_PARKED_IT_ILLEGALLY_DURING_A_BUS_STRIKE_IN_WASHINGTON%2C_DISTRICT_OF..._-_NARA_-_556723.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/05_crosswalk_blocking_1.jpg",
+      "category": "crosswalk_blocking",
+      "width": 1280,
+      "height": 960,
+      "source_title": "File:Chappaqua MNRR Station; 2018-10-16; 32.jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/9/9e/Chappaqua_MNRR_Station%3B_2018-10-16%3B_32.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/06_crosswalk_blocking_2.jpg",
+      "category": "crosswalk_blocking",
+      "width": 1280,
+      "height": 852,
+      "source_title": "File:DZ6 1747 A quiet city intersection at night with streaking headlights from passing cars illuminated storefronts and a zebra crossing in the foreground.jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/8/89/DZ6_1747_A_quiet_city_intersection_at_night_with_streaking_headlights_from_passing_cars_illuminated_storefronts_and_a_zebra_crossing_in_the_foreground.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/07_no_parking_sign_1.jpg",
+      "category": "no_parking_sign",
+      "width": 1280,
+      "height": 720,
+      "source_title": "File:Entrance Amtssygehuset Aarhus.jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/a/a2/Entrance_Amtssygehuset_Aarhus.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/08_red_light_intersection_1.jpg",
+      "category": "red_light_intersection",
+      "width": 1280,
+      "height": 853,
+      "source_title": "File:DFC 1941 Traffic police officer on a motorcycle checks paperwork beside a car at a nighttime roadside stop.jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/1/16/DFC_1941_Traffic_police_officer_on_a_motorcycle_checks_paperwork_beside_a_car_at_a_nighttime_roadside_stop.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/09_red_light_intersection_2.jpg",
+      "category": "red_light_intersection",
+      "width": 1280,
+      "height": 960,
+      "source_title": "File:Fatal Crash at Coxwell and Danforth Traffic chaos around the accident scene (2669056759).jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/a/a1/Fatal_Crash_at_Coxwell_and_Danforth_Traffic_chaos_around_the_accident_scene_%282669056759%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/10_red_light_intersection_3.jpg",
+      "category": "red_light_intersection",
+      "width": 1280,
+      "height": 960,
+      "source_title": "File:Russia, Komi, Vorkuta, Воркута - Площадь Мира WMID2678777.jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/0/0e/Russia%2C_Komi%2C_Vorkuta%2C_%D0%92%D0%BE%D1%80%D0%BA%D1%83%D1%82%D0%B0_-_%D0%9F%D0%BB%D0%BE%D1%89%D0%B0%D0%B4%D1%8C_%D0%9C%D0%B8%D1%80%D0%B0_WMID2678777.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/11_no_parking_sign_1.jpg",
+      "category": "no_parking_sign",
+      "width": 1280,
+      "height": 854,
+      "source_title": "File:Bay 2 mall parking, on a Sunday morning, Collégien, France - July 2019.jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/a/ab/Bay_2_mall_parking%2C_on_a_Sunday_morning%2C_Coll%C3%A9gien%2C_France_-_July_2019.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/12_no_parking_sign_2.jpg",
+      "category": "no_parking_sign",
+      "width": 1280,
+      "height": 960,
+      "source_title": "File:Car Club parking, Portland Street - geograph.org.uk - 7583754.jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/6/61/Car_Club_parking%2C_Portland_Street_-_geograph.org.uk_-_7583754.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/13_fire_hydrant_parking_1.jpg",
+      "category": "fire_hydrant_parking",
+      "width": 1280,
+      "height": 854,
+      "source_title": "File:20190201 Pilsen 2305 (47432872461).jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/f/f9/20190201_Pilsen_2305_%2847432872461%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/14_fire_hydrant_parking_2.jpg",
+      "category": "fire_hydrant_parking",
+      "width": 1280,
+      "height": 1707,
+      "source_title": "File:3 Tafeln, Hydrant, Főplatz 1, 2026 Pilisvörösvár.jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/f/fd/3_Tafeln%2C_Hydrant%2C_F%C5%91platz_1%2C_2026_Pilisv%C3%B6r%C3%B6sv%C3%A1r.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    }
+  ],
+  "videos": [
+    {
+      "file": "videos/01_intersection_traffic_light.mp4",
+      "scenario": "01_intersection_traffic_light",
+      "frames": 390,
+      "fps": 30.0,
+      "width": 1280,
+      "height": 720,
+      "duration_sec": 13.0,
+      "source_title": "File:Saint Petersburg Leninskiy - Novatorov intersection 2018-04 1522674488.webm",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/c/ca/Saint_Petersburg_Leninskiy_-_Novatorov_intersection_2018-04_1522674488.webm?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "videos/04_motorcycle_scooter_traffic.mp4",
+      "scenario": "04_motorcycle_scooter_traffic",
+      "frames": 450,
+      "fps": 30.0,
+      "width": 1280,
+      "height": 720,
+      "duration_sec": 15.0,
+      "source_title": "File:The e-scooter rider hit the car and then rebounded and hit another e-scooter rider, 2024-11-18.webm",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/8/82/The_e-scooter_rider_hit_the_car_and_then_rebounded_and_hit_another_e-scooter_rider%2C_2024-11-18.webm?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "videos/05_highway_multi_lane_traffic.mp4",
+      "scenario": "05_highway_multi_lane_traffic",
+      "frames": 450,
+      "fps": 30.0,
+      "width": 1280,
+      "height": 720,
+      "duration_sec": 15.0,
+      "source_title": "File:White cars hit the lane divider at high speed on the highway.webm",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/1/15/White_cars_hit_the_lane_divider_at_high_speed_on_the_highway.webm?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    }
+  ]
+}

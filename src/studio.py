@@ -197,7 +197,7 @@ class Studio:
             r = self.video.snapshot()
             index = int(self.selected)
             rows, events, tracks = frame_details(self.video, index)
-            if r.get('scene') == 'general':
+            if r.get('scene') in ('general', 'traffic'):
                 frame = r['frames'][index]
                 picture = self.video.frame_path(index, view == 'original')
                 if view == 'review':
@@ -207,7 +207,7 @@ class Studio:
                     draw = ImageDraw.Draw(picture)
                     for obj in frame.get('objects', []):
                         review = latest.get(obj['track_id'])
-                        decision = review['decision'] if review else ('unknown' if video_object_needs_review(obj) else 'satisfied')
+                        decision = review['decision'] if review else ('not_satisfied' if obj.get('status') == 'violation' else ('unknown' if video_object_needs_review(obj) or obj.get('status') == 'uncertain' else 'satisfied'))
                         color = {'unknown': 'orange', 'satisfied': 'lime', 'not_satisfied': 'red'}[decision]
                         draw.rectangle(obj['bbox'], outline=color, width=3)
                         draw.text(obj['bbox'][:2], 'T'+obj['track_id']+(' R' if review else ''), fill=color)
@@ -215,6 +215,18 @@ class Studio:
                 allowed = self.visible_tracks(index, view)
                 if allowed is not None:
                     objects = [o for o in objects if str(o['track_id']) in allowed]
+                if r.get('scene') == 'traffic':
+                    viol = sum(o.get('status') == 'violation' for o in objects)
+                    unc = sum(o.get('status') == 'uncertain' for o in objects)
+                    t_rows = [
+                        [f"T{o['track_id']}", o.get('label_zh', o['label']),
+                         {'violation': '违规车辆', 'uncertain': '待复核', 'compliant': '未见明显违规'}.get(o.get('status'), '待复核'),
+                         '视频跟踪', o.get('reason_summary', '')]
+                        for o in objects
+                    ]
+                    return (picture,
+                            f"{frame['time']:.2f} 秒 · 共 {len(objects)} 辆车 · 违规 {viol} 辆" + (f' · 待复核 {unc} 辆' if unc else ''),
+                            t_rows, [], [], tracks, r)
                 pending = sum(bool(video_object_needs_review(obj)) for obj in objects)
                 count = f'{len(objects) - pending} 个匹配目标' + (f' · {pending} 个待复核' if pending else '')
                 return (picture,
@@ -243,6 +255,13 @@ class Studio:
         r = task.get('result') or {}
         rows = [[str(o['object_id']), o['label'], STATUS_TEXT[o['status']], str(o['source']),
                  '详细模型依据见完整记录'] for o in r.get('objects', [])]
+        if task.get('scene') == 'traffic' and r.get('vehicles'):
+            rows = [
+                [f"V{v['vehicle_id']}", v.get('label_zh', v['label']),
+                 {'violation': '违规车辆', 'uncertain': '待复核', 'compliant': '未见明显违规'}.get(v.get('status'), '待复核'),
+                 '违规规则分析', v.get('reason_summary', '')]
+                for v in r.get('vehicles', [])
+            ]
         for p in r.get('persons', []):
             from src.video_presenter import OBSERVED
             rows.append(['P'+str(p['person_id']), '人员穿戴', '逐项检查', '装备关联',
@@ -281,7 +300,21 @@ class Studio:
                       if view == 'review' else {})
             boxes = []
             allowed = self.visible_tracks(index, view)
-            if r.get('scene') == 'general':
+            if r.get('scene') == 'traffic':
+                for obj in frame.get('objects', []):
+                    if allowed is not None and str(obj['track_id']) not in allowed:
+                        continue
+                    rev = latest.get(obj['track_id'])
+                    v_state = obj.get('status', 'compliant')
+                    decision = rev['decision'] if rev else v_state
+                    tag = '违规车辆' if v_state == 'violation' else ('待复核车辆' if v_state == 'uncertain' else '车辆')
+                    boxes.append({
+                        'bbox': obj['bbox'],
+                        'label': f"{tag} T{obj['track_id']} · {obj.get('label_zh', obj['label'])}" + ('（已复核）' if rev else ''),
+                        'detail': obj.get('reason_summary', '未检出明显交通违规'),
+                        'state': decision,
+                    })
+            elif r.get('scene') == 'general':
                 for obj in frame.get('objects', []):
                     if allowed is not None and str(obj['track_id']) not in allowed:
                         continue
@@ -341,7 +374,18 @@ class Studio:
             return interactive_boxes_html(image, boxes, show_legend=False)
 
         r = task.get('result') or {}
-        if task.get('scene') == 'construction' and r.get('persons'):
+        if task.get('scene') == 'traffic' and r.get('vehicles'):
+            boxes = [
+                {
+                    'bbox': v['bbox'],
+                    'label': f"{'违规车辆' if v.get('status') == 'violation' else '车辆'} #{v['vehicle_id']} · {v.get('label_zh', v['label'])}",
+                    'detail': v.get('reason_summary', '未检出明显交通违规'),
+                    'state': v.get('status', 'compliant'),
+                    'score': v.get('score'),
+                }
+                for v in r.get('vehicles', [])
+            ]
+        elif task.get('scene') == 'construction' and r.get('persons'):
             from src.camera_construction import build_live_construction_boxes
             boxes = build_live_construction_boxes({
                 'detections': r.get('objects') or [],

@@ -26,7 +26,11 @@ class RecognitionAPI:
         if backend is None:
             from src import recognition_service as backend
         self.backend = backend
-        self.handlers = {"general": self._general, "construction": self._construction}
+        self.handlers = {
+            "general": self._general,
+            "construction": self._construction,
+            "traffic": self._traffic,
+        }
         self.scenes = {scene.key: scene for scene in BUILTIN_SCENES}
 
     def register(self, name, handler, title=None, supports_followup=False):
@@ -69,3 +73,10 @@ class RecognitionAPI:
             return RecognitionResult(picture, message, details, scene="construction")
         picture, _, message, detections = self.backend.construction_submit(image, threshold, text_threshold, "仅目标检测", use_ppe)
         return RecognitionResult(picture, message, {"detections": detections}, scene="construction")
+
+    def _traffic(self, image, query, state, threshold, text_threshold, use_ppe):
+        if hasattr(self.backend, "traffic_result"):
+            picture, _, message, details = self.backend.traffic_result(image, threshold, text_threshold)
+            return RecognitionResult(picture, message, details, scene="traffic")
+        picture, _, message, detections = self.backend.traffic_submit(image, threshold, text_threshold)
+        return RecognitionResult(picture, message, {"detections": detections}, scene="traffic")

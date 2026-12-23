@@ -541,3 +541,42 @@ def construction_result(image, threshold, text_threshold, use_ppe):
                               "工地安全检测", "仅目标检测", use_ppe, return_details=True)
 
 
+@serialized
+def traffic_result(image, threshold=0.30, text_threshold=0.25):
+    """Run intelligent traffic & vehicle violation recognition on an image path or PIL image."""
+    if image is None:
+        raise QueryError("请先上传图片。")
+    from src.traffic_violation import (
+        TRAFFIC_CONTEXT_PROMPT,
+        TRAFFIC_VEHICLE_PROMPT,
+        analyze_traffic_violations,
+        build_traffic_summary,
+        draw_traffic_detections,
+    )
+    detector = get_detector()
+    veh_dets, pil_image = detector.predict(
+        image_path=image,
+        text_prompt=TRAFFIC_VEHICLE_PROMPT,
+        threshold=float(threshold),
+        text_threshold=float(text_threshold),
+    )
+    ctx_thr = max(0.18, round(float(threshold) * 0.78, 4))
+    ctx_dets, _ = detector.predict(
+        image_path=pil_image,
+        text_prompt=TRAFFIC_CONTEXT_PROMPT,
+        threshold=ctx_thr,
+        text_threshold=float(text_threshold),
+    )
+    detections = list(veh_dets) + list(ctx_dets)
+    traffic_report = analyze_traffic_violations(pil_image, detections)
+    picture = draw_traffic_detections(pil_image, traffic_report)
+    summary = build_traffic_summary(traffic_report)
+    details = {"detections": detections, "traffic_report": traffic_report}
+    return picture, picture, summary, details
+
+
+def traffic_submit(image, threshold=0.30, text_threshold=0.25):
+    picture, seg, summary, details = traffic_result(image, threshold, text_threshold)
+    return picture, seg, summary, details["detections"]
+
+

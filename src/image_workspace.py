@@ -51,6 +51,8 @@ def normalize_result(result):
                         'evidence': verification, 'score': row.get('score', row.get('confidence'))})
     return {'schema_version': 2, 'message': result.message, 'objects': objects,
             'persons': (details.get('spatial_report') or {}).get('person_results', []),
+            'vehicles': (details.get('traffic_report') or {}).get('vehicle_results', []),
+            'traffic_report': details.get('traffic_report'),
             'raw_details': details,
             'capabilities': {'helmet': True, 'vest': True, 'workwear_styles': False}}
 
@@ -85,7 +87,7 @@ class ImageWorkspace:
     def enqueue(self, files, scene='general', query='', profile=None, small_objects=False):
         if self.active:
             raise ValueError('请等待当前批次结束。')
-        if scene not in ('general', 'construction'):
+        if scene not in ('general', 'construction', 'traffic'):
             raise ValueError('未知场景。')
         if not 1 <= len(files) <= 20 or sum(len(content) for _, content in files) > 200 * 1024**2:
             raise ValueError('每批 1～20 张图片，总输入不超过 200 MB。')
@@ -153,6 +155,17 @@ class ImageWorkspace:
                     report = normalize_result(result)
                     if task['scene'] == 'construction':
                         report['decision'] = apply_profile(p, report['persons'])
+                    elif task['scene'] == 'traffic':
+                        tr = report.get('traffic_report') or {}
+                        viol = int(tr.get('violation_count', 0))
+                        unc = int(tr.get('uncertain_count', 0))
+                        total = int(tr.get('total_vehicles', 0))
+                        if viol > 0:
+                            report['decision'] = {'status': 'not_satisfied', 'reason': f'检出 {viol} 辆违规车辆。'}
+                        elif unc > 0 or total == 0:
+                            report['decision'] = {'status': 'unknown', 'reason': '存在待复核车辆或未检出明确车辆。'}
+                        else:
+                            report['decision'] = {'status': 'satisfied', 'reason': f'共检出 {total} 辆车，未见明显违规。'}
                     else:
                         report['decision'] = {'status': 'unknown' if not report['objects'] or any(o['status'] == 'unknown' for o in report['objects']) else 'satisfied',
                                               'reason': '识别任务完成；不表示现场完整性或安全合规。'}

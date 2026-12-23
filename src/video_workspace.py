@@ -100,7 +100,7 @@ class VideoWorkspace:
             if self.active:
                 raise ValueError('已有视频正在处理，请等待或停止。')
             profile = validate_profile(profile or DEFAULT_PROFILE)
-            if scene not in ('general', 'construction') or (scene == 'general' and not query.strip()):
+            if scene not in ('general', 'construction', 'traffic') or (scene == 'general' and not query.strip()):
                 raise ValueError('请选择识别用途；通用视频需要填写查找目标。')
             if type(small_objects) is not bool:
                 raise ValueError('小目标增强开关应为布尔值。')
@@ -176,6 +176,7 @@ class VideoWorkspace:
             settings = r['settings']
             small_objects = settings['small_objects']
             general = r.get('scene') == 'general'
+            traffic = r.get('scene') == 'traffic'
             actual_fps = min(fps, settings['tracking_fps'])
             detection_period = 1 / actual_fps
             evidence_period = 1 / min(actual_fps, settings['evidence_fps'])
@@ -186,8 +187,10 @@ class VideoWorkspace:
             evidence = TemporalEvidence(r['profile']['checks'], ttl=settings['evidence_ttl_seconds'])
             from src.video_analysis import Tracker
             from src.supervision_video import H264PreviewWriter, SupervisionVideoAnnotator, propagate_boxes
+            from src.traffic_violation import TrafficVideoViolationTracker
+            traffic_tracker = TrafficVideoViolationTracker() if traffic else None
             def new_tracker():
-                if general:
+                if general or traffic:
                     return Tracker(threshold=.25, max_gap=4, smooth=False, edge_gap=math.ceil(actual_fps))
                 return self.tracker_factory(actual_fps)
 
@@ -351,17 +354,23 @@ class VideoWorkspace:
                 if is_evidence_step:
                     next_check = max(next_check + evidence_period, timestamp + evidence_period - .5 / fps)
                 image = Image.fromarray(cv2.cvtColor(work_bgr, cv2.COLOR_BGR2RGB))
-                if general:
+                if general or traffic:
                     propagated = advance_boxes(gray)
                     motion_boxes = {
                         int(item['track_id'].split(':')[1]): item['bbox']
                         for item in propagated
                     }
                     missed_items = []
-                    delta_bytes, latest_sv_items = self._general_frame(
-                        image, jobdir, tracker, calls, timestamp, epoch, sv_annotator,
-                        motion_boxes=motion_boxes, save_evidence=is_evidence_step,
-                    )
+                    if traffic:
+                        delta_bytes, latest_sv_items = self._traffic_frame(
+                            image, jobdir, tracker, traffic_tracker, calls, timestamp, epoch, sv_annotator,
+                            motion_boxes=motion_boxes, save_evidence=is_evidence_step,
+                        )
+                    else:
+                        delta_bytes, latest_sv_items = self._general_frame(
+                            image, jobdir, tracker, calls, timestamp, epoch, sv_annotator,
+                            motion_boxes=motion_boxes, save_evidence=is_evidence_step,
+                        )
                     stored_bytes += delta_bytes
                     confirm_positions(work_bgr, latest_sv_items, timestamp)
                     detected_ids = {item['track_id'] for item in latest_sv_items}
@@ -565,6 +574,74 @@ class VideoWorkspace:
                 draw.rectangle(item['bbox'], outline=color, width=2)
                 draw.text(item['bbox'][:2], f"T{item['track_id']} {item['label']}", fill=color,
                           stroke_width=1, stroke_fill='black')
+        filename = f'frame_{len(r["frames"]):05d}.png'
+        original = filename.replace('frame_', 'original_')
+        canvas.save(jobdir/filename)
+        image.save(jobdir/original)
+        with self.guard:
+            r['frames'].append(dict(time=timestamp, image=filename, original=original,
+                                    persons=[], objects=objects, raw_result=result.report()))
+        return (jobdir/filename).stat().st_size + (jobdir/original).stat().st_size, sv_items
+
+    def _traffic_frame(self, image, jobdir, tracker, traffic_tracker, step, timestamp, epoch,
+                       sv_annotator=None, *, motion_boxes=None, save_evidence=True):
+        r = self.record
+        source = self._frame_source(image, jobdir)
+        profile = r['profile']
+        token = OUTPUT_ROOT.set(str(jobdir/'intermediate'))
+        try:
+            result = self.api.run('traffic', source, query='', state={},
+                threshold=profile['threshold'], text_threshold=profile['text_threshold'],
+                small_objects=r['settings']['small_objects'])
+        finally:
+            OUTPUT_ROOT.reset(token)
+        tr = result.details.get('traffic_report') or {}
+        raw_vehicles = tr.get('vehicle_results') or []
+        candidates = [
+            {
+                'label': v['label'],
+                'label_zh': v.get('label_zh', v['label']),
+                'bbox': list(v['bbox']),
+                'score': v.get('score', 0.8),
+                'status': v.get('status', 'compliant'),
+                'violations': list(v.get('violations') or []),
+                'violation_reasons': list(v.get('violation_reasons') or []),
+                'reason_summary': v.get('reason_summary', '未检出明显交通违规'),
+            }
+            for v in raw_vehicles
+        ]
+        objects = tracker.update(candidates, step, timestamp, motion_boxes=motion_boxes,
+                                 image=np.asarray(image))
+        for item in objects:
+            item['track_id'] = f'{epoch}:{item["track_id"]}'
+        if traffic_tracker is not None:
+            traffic_tracker.update(objects, timestamp, image.size)
+        sv_items = []
+        for item in objects:
+            v_state = item.get('status', 'compliant')
+            sv_status = {'violation': 'not_satisfied', 'uncertain': 'unknown', 'compliant': 'satisfied'}.get(v_state, 'track')
+            tag = item['violations'][0]['title'] if item.get('violations') else ('待复核' if v_state == 'uncertain' else '正常')
+            sv_items.append({
+                'bbox': item['bbox'],
+                'track_id': item['track_id'],
+                'label': item.get('label_zh', item['label']),
+                'score': item.get('score', 0.85),
+                'pending_confirmation': False,
+                'status': sv_status,
+                'display_label': f"#{item['track_id']} {item.get('label_zh', item['label'])}·{tag}",
+            })
+        if not save_evidence:
+            return 0, sv_items
+        if sv_annotator is not None:
+            canvas = sv_annotator.annotate_pil(image, sv_items, show_traces=False)
+        else:
+            canvas = image.copy()
+            draw = ImageDraw.Draw(canvas)
+            for item in objects:
+                color = {'violation': 'red', 'uncertain': 'orange', 'compliant': 'lime'}.get(item.get('status'), 'lime')
+                draw.rectangle(item['bbox'], outline=color, width=3 if item.get('status') == 'violation' else 2)
+                draw.text(item['bbox'][:2], f"T{item['track_id']} {item.get('label_zh', item['label'])}",
+                          fill=color, stroke_width=1, stroke_fill='black')
         filename = f'frame_{len(r["frames"]):05d}.png'
         original = filename.replace('frame_', 'original_')
         canvas.save(jobdir/filename)

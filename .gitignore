@@ -29,3 +29,4 @@ Ultralytics/
 .ipynb_checkpoints/
 /data/construction_ppe/
 /data/construction_videos/*.mp4
+/data/traffic_violations/videos/*.mp4

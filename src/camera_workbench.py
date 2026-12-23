@@ -44,7 +44,7 @@ class CameraSession:
             self.version += 1
             self.query = (query or '').strip()
             self.mode = mode
-            self.enabled = enabled and (bool(self.query) or mode == '工地检查')
+            self.enabled = enabled and (bool(self.query) or mode in ('工地检查', '违规车辆'))
 
     def close(self):
         self.configure('', False)
@@ -69,6 +69,36 @@ class CameraSession:
         if not enabled:
             return frame, '识别已暂停；输入目标并点击开始。', []
         started = time.monotonic()
+        if mode == '违规车辆':
+            if not MODEL_LOCK.acquire(blocking=False):
+                return None, '模型忙，跳过当前帧。', []
+            boxes = []
+            try:
+                from src.execution_context import VIDEO_FAST_DETECT
+                from src.recognition_api import RecognitionAPI
+                fast_tok = VIDEO_FAST_DETECT.set(True)
+                try:
+                    res = RecognitionAPI().run('traffic', frame, threshold=float(threshold))
+                finally:
+                    VIDEO_FAST_DETECT.reset(fast_tok)
+                tr = (res.details or {}).get('traffic_report') or {}
+                for v in tr.get('vehicle_results', []):
+                    v_state = v.get('status', 'compliant')
+                    boxes.append({
+                        'bbox': v['bbox'],
+                        'label': f"{'违规车辆' if v_state == 'violation' else '车辆'} #{v['vehicle_id']} · {v.get('label_zh', v['label'])}",
+                        'detail': v.get('reason_summary', '未检出明显交通违规'),
+                        'state': v_state,
+                        'score': v.get('score', 0.8),
+                    })
+                message = f'违规车辆实时检查（处理 {time.monotonic()-started:.2f} 秒{_min_box_summary(boxes)}）\n' + res.message
+            except Exception as error:
+                message = '违规车辆检查未完成：' + str(error)
+                boxes = []
+            finally:
+                MODEL_LOCK.release()
+            with self.guard:
+                return (None, None, None) if version != self.version else (frame, message, boxes)
         if mode == '工地检查':
             if not MODEL_LOCK.acquire(blocking=False):
                 return None, '模型忙，跳过当前帧。', None
@@ -210,7 +240,7 @@ def build_camera_workbench():
         state = gr.State(CameraSession(), time_to_live=3600, delete_callback=lambda c: c.close())
         with gr.Column(elem_id='camera-controls'):
             with gr.Row():
-                mode = gr.Radio(['通用识别', '工地检查'], value='通用识别', label='识别用途', scale=1, min_width=210)
+                mode = gr.Radio(['通用识别', '工地检查', '违规车辆'], value='通用识别', label='识别用途', scale=1, min_width=260)
                 query = gr.Textbox(label='识别目标', value='所有物体', placeholder='例如：手机、保温杯、汽车', scale=3)
             with gr.Row(elem_id='camera-actions'):
                 open_button = gr.Button('开启摄像头', min_width=0)

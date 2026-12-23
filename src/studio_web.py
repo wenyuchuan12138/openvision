@@ -34,7 +34,7 @@ def build_studio():
                 gr.Markdown('### 素材与任务')
                 files = gr.File(file_count='multiple', file_types=['image', '.mp4', '.avi', '.mov', '.mkv', '.webm'], type='filepath',
                                 label='拖入图片或视频', elem_id='studio-upload')
-                scene = gr.Radio([('通用识别', 'general'), ('工地检查', 'construction')], value='general', label='识别用途', show_label=False)
+                scene = gr.Radio([('通用识别', 'general'), ('工地检查', 'construction'), ('违规车辆', 'traffic')], value='general', label='识别用途', show_label=False)
                 query = gr.Textbox(value='框出所有人', label='你想找什么？', show_label=False, placeholder='你想找什么？例如：框出所有猫', lines=1)
                 hint = gr.Markdown('20 张图片 / 1 个视频 · ≤200 MB', elem_classes='compact-note')
                 with gr.Row():

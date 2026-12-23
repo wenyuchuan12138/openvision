@@ -11,4 +11,5 @@ class Scene:
 
 GENERAL = Scene("general", "通用图片理解", True)
 CONSTRUCTION = Scene("construction", "工地安全检测", False)
-BUILTIN_SCENES = (GENERAL, CONSTRUCTION)
+TRAFFIC = Scene("traffic", "违规车辆识别", False)
+BUILTIN_SCENES = (GENERAL, CONSTRUCTION, TRAFFIC)
