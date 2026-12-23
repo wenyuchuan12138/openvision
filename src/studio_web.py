@@ -34,9 +34,10 @@ def build_studio():
                 gr.Markdown('### 素材与任务')
                 files = gr.File(file_count='multiple', file_types=['image', '.mp4', '.avi', '.mov', '.mkv', '.webm'], type='filepath',
                                 label='拖入图片或视频', elem_id='studio-upload')
+                video_pick = gr.Dropdown([], label='当前分析视频（可切换）', visible=False, interactive=True)
                 scene = gr.Radio([('通用识别', 'general'), ('工地检查', 'construction'), ('违规车辆', 'traffic')], value='general', label='识别用途', show_label=False)
                 query = gr.Textbox(value='框出所有人', label='你想找什么？', show_label=False, placeholder='你想找什么？例如：框出所有猫', lines=1)
-                hint = gr.Markdown('20 张图片 / 1 个视频 · ≤200 MB', elem_classes='compact-note')
+                hint = gr.Markdown('最多 20 张图片或 10 个视频 · 请勿混传', elem_classes='compact-note')
                 with gr.Row():
                     run = gr.Button('开始识别', variant='primary', scale=3, min_width=100)
                     stop = gr.Button('停止', scale=1, min_width=60)
@@ -155,20 +156,46 @@ def build_studio():
         def changed(ctrl, paths):
             if not paths and not ctrl.paths and ctrl.selected is not None:
                 # Clearing the upload display when opening history must not clear that history.
-                return (gr.skip(),)*15
-            kind = ctrl.upload(paths)
-            return (gr.update(value='general',interactive=True),
+                return (gr.skip(),)*16
+            try:
+                kind = ctrl.upload(paths)
+            except ValueError as error:
+                gr.Warning(str(error))
+                return (gr.skip(), gr.skip(), gr.skip(), f'提示：{error}', gr.skip(),
+                        *(gr.skip(),)*len(display_outputs), gr.skip(), gr.skip())
+            v_choices = [(Path(p).name, p) for p in ctrl.video_paths]
+            v_update = gr.update(choices=v_choices, value=ctrl.active_video, visible=len(v_choices) > 1)
+            hint_text = (
+                f'已加载 {len(v_choices)} 个视频（当前：{Path(ctrl.active_video).name}）· 可选通用识别、工地检查或违规车辆'
+                if kind == 'video' and len(v_choices) > 1 else
+                '视频 · 可选择通用识别、工地检查或违规车辆' if kind == 'video' else
+                '图片 · 支持单图和小批量'
+            )
+            return (v_update,
+                gr.update(value='general',interactive=True),
                 gr.update(visible=True),
-                '视频 · 可选择通用识别或工地检查' if kind=='video' else '图片 · 支持单图和小批量',gr.update(choices=[],value=None),
+                hint_text,gr.update(choices=[],value=None),
                 *show(ctrl,None,'result'),gr.update(visible=False),gr.update(selected='result'))
         files.change(lambda ctrl, paths: (*changed(ctrl, paths), ctrl),
-                     [c,files],[scene,query,hint,selected]+display_outputs+[download,panels,c])
+                     [c,files],[video_pick,scene,query,hint,selected]+display_outputs+[download,panels,c])
+        def pick_video(ctrl, path):
+            try:
+                chosen = ctrl.select_video_source(path)
+            except ValueError as error:
+                gr.Warning(str(error))
+                return (gr.skip(),) * (2 + len(display_outputs)) + (ctrl,)
+            note = f'已切换分析视频：{Path(chosen).name} · 点击开始识别' if chosen else '拖入图片或视频'
+            return (note, gr.update(choices=[], value=None), *show(ctrl, None, 'result'), ctrl)
+        video_pick.change(pick_video, [c, video_pick], [hint, selected] + display_outputs + [c])
         def scene_changed(ctrl,value):
             ctrl.change_scene(value)
             return gr.update(visible=value=='general')
         scene.change(scene_changed,[c,scene],query)
         def begin(ctrl, s,q,*args):
-            ctrl.start(s,q,profile(ctrl,*args[:6]),*args[6:])
+            try:
+                ctrl.start(s,q,profile(ctrl,*args[:6]),*args[6:])
+            except ValueError as error:
+                raise gr.Error(str(error)) from None
             return '',gr.update(selected='result')
         run.click(begin,[c,scene,query]+config_inputs+[fps,efps,seconds,small_objects],[stamp,panels])
         stop.click(lambda ctrl:(ctrl.cancel(),'')[1],c,stamp,queue=False)

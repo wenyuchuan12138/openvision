@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "dataset": "traffic_violations",
-  "image_count": 14,
-  "video_count": 3,
+  "image_count": 45,
+  "video_count": 5,
   "images": [
     {
       "file": "images/01_sidewalk_parking_1.jpg",
@@ -115,6 +115,254 @@
       "height": 1707,
       "source_title": "File:3 Tafeln, Hydrant, Főplatz 1, 2026 Pilisvörösvár.jpg",
       "source_url": "https://upload.wikimedia.org/wikipedia/commons/f/fd/3_Tafeln%2C_Hydrant%2C_F%C5%91platz_1%2C_2026_Pilisv%C3%B6r%C3%B6sv%C3%A1r.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/15_static_crosswalk_parking_1.jpg",
+      "category": "static_crosswalk_parking",
+      "width": 1280,
+      "height": 961,
+      "source_title": "File:Eglise (261657629).jpeg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/a/ad/Eglise_%28261657629%29.jpeg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/16_static_crosswalk_parking_2.jpg",
+      "category": "static_crosswalk_parking",
+      "width": 1280,
+      "height": 960,
+      "source_title": "File:NB I-95 Howard County Rest Area; Ped Xing @ Exit.jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/1/13/NB_I-95_Howard_County_Rest_Area%3B_Ped_Xing_%40_Exit.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/17_static_crosswalk_parking_3.jpg",
+      "category": "static_crosswalk_parking",
+      "width": 1280,
+      "height": 960,
+      "source_title": "File:Topolino Vivid Red Yuppies Pretty Cool (248089771).jpeg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/b/b1/Topolino_Vivid_Red_Yuppies_Pretty_Cool_%28248089771%29.jpeg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/18_static_no_parking_1.jpg",
+      "category": "static_no_parking",
+      "width": 1280,
+      "height": 1920,
+      "source_title": "File:Centre commercial Cap Costières - zone sud - parking famille nombreuse.jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/3/3d/Centre_commercial_Cap_Costi%C3%A8res_-_zone_sud_-_parking_famille_nombreuse.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/19_static_no_parking_2.jpg",
+      "category": "static_no_parking",
+      "width": 1280,
+      "height": 1706,
+      "source_title": "File:József nádor Platz, Fußgängerzone und Tiefgarage, 2021 Lipótváros.jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/d/d6/J%C3%B3zsef_n%C3%A1dor_Platz%2C_Fu%C3%9Fg%C3%A4ngerzone_und_Tiefgarage%2C_2021_Lip%C3%B3tv%C3%A1ros.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/20_static_no_parking_3.jpg",
+      "category": "static_no_parking",
+      "width": 1280,
+      "height": 903,
+      "source_title": "File:Loading zone sign.JPG",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/2/2a/Loading_zone_sign.JPG?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/21_static_no_parking_4.jpg",
+      "category": "static_no_parking",
+      "width": 1280,
+      "height": 960,
+      "source_title": "File:No parking Yellow Zone Intervention Area markings 1.jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/5/5c/No_parking_Yellow_Zone_Intervention_Area_markings_1.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/22_static_no_parking_5.jpg",
+      "category": "static_no_parking",
+      "width": 1280,
+      "height": 960,
+      "source_title": "File:No parking Yellow Zone Intervention Area markings 2.jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/3/3d/No_parking_Yellow_Zone_Intervention_Area_markings_2.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/23_static_fire_hydrant_1.jpg",
+      "category": "static_fire_hydrant",
+      "width": 1280,
+      "height": 862,
+      "source_title": "File:BUS STRIKE IN WASHINGTON, DISTRICT OF COLUMBIA, DURING MAY 1974, RESULTED IN 250,000 PEOPLE HAVING TO FIND ALTERNATE... - NARA - 556707.jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/c/c9/BUS_STRIKE_IN_WASHINGTON%2C_DISTRICT_OF_COLUMBIA%2C_DURING_MAY_1974%2C_RESULTED_IN_250%2C000_PEOPLE_HAVING_TO_FIND_ALTERNATE..._-_NARA_-_556707.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/24_static_fire_hydrant_2.jpg",
+      "category": "static_fire_hydrant",
+      "width": 1280,
+      "height": 853,
+      "source_title": "File:Bedford Pk Blvd Jerome Av td (2019-03-29) 02 - IRT.jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/9/98/Bedford_Pk_Blvd_Jerome_Av_td_%282019-03-29%29_02_-_IRT.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/25_static_fire_hydrant_3.jpg",
+      "category": "static_fire_hydrant",
+      "width": 1280,
+      "height": 960,
+      "source_title": "File:Blumenbeet, Ortsname, roter Hydrant, Parkplatz, Zrínyistrasse, 2026 Ecser.jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/3/36/Blumenbeet%2C_Ortsname%2C_roter_Hydrant%2C_Parkplatz%2C_Zr%C3%ADnyistrasse%2C_2026_Ecser.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/26_static_fire_hydrant_4.jpg",
+      "category": "static_fire_hydrant",
+      "width": 1280,
+      "height": 1654,
+      "source_title": "File:Cadastral topographical map of part of N.W. Washington D.C.. LOC 88693473.jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/0/0f/Cadastral_topographical_map_of_part_of_N.W._Washington_D.C.._LOC_88693473.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/27_dynamic_motorcycle_rider_1.jpg",
+      "category": "dynamic_motorcycle_rider",
+      "width": 1280,
+      "height": 852,
+      "source_title": "File:DSC 6599 Two motorbikes speed through a quiet dimly lit street at night passing colorful shopfronts and illuminated signs.jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/7/7e/DSC_6599_Two_motorbikes_speed_through_a_quiet_dimly_lit_street_at_night_passing_colorful_shopfronts_and_illuminated_signs.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/28_compliant_parked_control_1.jpg",
+      "category": "compliant_parked_control",
+      "width": 1200,
+      "height": 597,
+      "source_title": "File:100529L2 Grand Canyon Visitor Center Parking Lot 2010 (4712262715).jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/f/fc/100529L2_Grand_Canyon_Visitor_Center_Parking_Lot_2010_%284712262715%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/29_compliant_parked_control_2.jpg",
+      "category": "compliant_parked_control",
+      "width": 1200,
+      "height": 486,
+      "source_title": "File:100529L2 Grand Canyon Visitor Center Parking Lot 2010 (4712262763).jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/5/53/100529L2_Grand_Canyon_Visitor_Center_Parking_Lot_2010_%284712262763%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/30_compliant_parked_control_3.jpg",
+      "category": "compliant_parked_control",
+      "width": 1200,
+      "height": 508,
+      "source_title": "File:100529L2 Grand Canyon Visitor Center Parking Lot 2010 (4712262811).jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/6/68/100529L2_Grand_Canyon_Visitor_Center_Parking_Lot_2010_%284712262811%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/31_compliant_parked_control_4.jpg",
+      "category": "compliant_parked_control",
+      "width": 1200,
+      "height": 486,
+      "source_title": "File:100529L2 Grand Canyon Visitor Center Parking Lot 2010 (4712262903).jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/e/e7/100529L2_Grand_Canyon_Visitor_Center_Parking_Lot_2010_%284712262903%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/32_static_illegal_parking_1.jpg",
+      "category": "static_illegal_parking",
+      "width": 1280,
+      "height": 887,
+      "source_title": "File:2005-07-30 Illegally parked Jeep TJ.jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/5/5e/2005-07-30_Illegally_parked_Jeep_TJ.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/33_static_illegal_parking_2.jpg",
+      "category": "static_illegal_parking",
+      "width": 1280,
+      "height": 960,
+      "source_title": "File:Promoting sensible parking.jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/7/70/Promoting_sensible_parking.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/34_static_illegal_parking_3.jpg",
+      "category": "static_illegal_parking",
+      "width": 1280,
+      "height": 853,
+      "source_title": "File:2011-09-10 BMW M3 in No Parking Zone.jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/f/ff/2011-09-10_BMW_M3_in_No_Parking_Zone.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/35_static_illegal_parking_4.jpg",
+      "category": "static_illegal_parking",
+      "width": 1280,
+      "height": 741,
+      "source_title": "File:2013 GMC Acadia Denali, badly parked.jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/c/c6/2013_GMC_Acadia_Denali%2C_badly_parked.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/36_static_illegal_parking_5.jpg",
+      "category": "static_illegal_parking",
+      "width": 1280,
+      "height": 853,
+      "source_title": "File:AT-16793 Pfarrhof der Kath. Pfarrkirche hl. Georg, Pfarrkirchen bei Bad Hall 020.jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/7/7d/AT-16793_Pfarrhof_der_Kath._Pfarrkirche_hl._Georg%2C_Pfarrkirchen_bei_Bad_Hall_020.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/37_static_illegal_parking_6.jpg",
+      "category": "static_illegal_parking",
+      "width": 1280,
+      "height": 960,
+      "source_title": "File:Bad Parking - Flickr - lilyball.jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/c/cf/Bad_Parking_-_Flickr_-_lilyball.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/38_static_illegal_parking_7.jpg",
+      "category": "static_illegal_parking",
+      "width": 1280,
+      "height": 960,
+      "source_title": "File:Blue smart car illegally parked.jpeg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/d/dd/Blue_smart_car_illegally_parked.jpeg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/39_static_illegal_parking_8.jpg",
+      "category": "static_illegal_parking",
+      "width": 1280,
+      "height": 960,
+      "source_title": "File:Citroën, Concord MA.jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/d/d4/Citro%C3%ABn%2C_Concord_MA.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/40_dynamic_pedestrian_crosswalk_1.jpg",
+      "category": "dynamic_pedestrian_crosswalk",
+      "width": 1280,
+      "height": 961,
+      "source_title": "File:2 Chome Daimachi, Hachiōji-shi, Tōkyō-to 193-0931, Japan - panoramio (10).jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/8/8d/2_Chome_Daimachi%2C_Hachi%C5%8Dji-shi%2C_T%C5%8Dky%C5%8D-to_193-0931%2C_Japan_-_panoramio_%2810%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/41_dynamic_pedestrian_crosswalk_2.jpg",
+      "category": "dynamic_pedestrian_crosswalk",
+      "width": 1280,
+      "height": 1641,
+      "source_title": "File:23901765136 - Flickr - Thomas Leuthard.jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/5/58/23901765136_-_Flickr_-_Thomas_Leuthard.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/42_dynamic_pedestrian_crosswalk_3.jpg",
+      "category": "dynamic_pedestrian_crosswalk",
+      "width": 1280,
+      "height": 853,
+      "source_title": "File:25.3.9 ゼブラプロジェクト2 国際平和協力活動等（及び防衛協力等） 27.jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/d/de/25.3.9_%E3%82%BC%E3%83%96%E3%83%A9%E3%83%97%E3%83%AD%E3%82%B8%E3%82%A7%E3%82%AF%E3%83%882_%E5%9B%BD%E9%9A%9B%E5%B9%B3%E5%92%8C%E5%8D%94%E5%8A%9B%E6%B4%BB%E5%8B%95%E7%AD%89%EF%BC%88%E5%8F%8A%E3%81%B3%E9%98%B2%E8%A1%9B%E5%8D%94%E5%8A%9B%E7%AD%89%EF%BC%89_27.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/43_dynamic_pedestrian_crosswalk_4.jpg",
+      "category": "dynamic_pedestrian_crosswalk",
+      "width": 1024,
+      "height": 679,
+      "source_title": "File:49500022 - Flickr - nuomi.jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/5/5e/49500022_-_Flickr_-_nuomi.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/44_dynamic_pedestrian_crosswalk_5.jpg",
+      "category": "dynamic_pedestrian_crosswalk",
+      "width": 1280,
+      "height": 960,
+      "source_title": "File:500px photo (139746267).jpeg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/9/9c/500px_photo_%28139746267%29.jpeg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "images/45_dynamic_pedestrian_crosswalk_6.jpg",
+      "category": "dynamic_pedestrian_crosswalk",
+      "width": 1280,
+      "height": 821,
+      "source_title": "File:500px photo (27691027).jpeg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/f/f4/500px_photo_%2827691027%29.jpeg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
     }
   ],
   "videos": [
@@ -128,6 +376,28 @@
       "duration_sec": 13.0,
       "source_title": "File:Saint Petersburg Leninskiy - Novatorov intersection 2018-04 1522674488.webm",
       "source_url": "https://upload.wikimedia.org/wikipedia/commons/c/ca/Saint_Petersburg_Leninskiy_-_Novatorov_intersection_2018-04_1522674488.webm?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "videos/02_crosswalk_pedestrian_cars.mp4",
+      "scenario": "02_crosswalk_pedestrian_cars",
+      "frames": 419,
+      "fps": 29.97,
+      "width": 400,
+      "height": 300,
+      "duration_sec": 13.98,
+      "source_title": "File:Hanoi traffic.ogv",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/c/c4/Hanoi_traffic.ogv?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+    },
+    {
+      "file": "videos/03_urban_road_lane_vehicles.mp4",
+      "scenario": "03_urban_road_lane_vehicles",
+      "frames": 420,
+      "fps": 29.97,
+      "width": 720,
+      "height": 1280,
+      "duration_sec": 14.01,
+      "source_title": "File:That's ONE way to pass a driving test - Romeo -shorts.webm",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/1/10/That%27s_ONE_way_to_pass_a_driving_test_-_Romeo_-shorts.webm?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
     },
     {
       "file": "videos/04_motorcycle_scooter_traffic.mp4",

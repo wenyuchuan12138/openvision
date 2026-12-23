@@ -18,6 +18,8 @@ class Studio:
         self.video = VideoWorkspace(Path(root)/'video' if root else None, api)
         self.kind = 'image'
         self.paths = []
+        self.video_paths = []
+        self.active_video = None
         self.selected = None
         self.selected_track = None
         self.video_matches = ()
@@ -73,17 +75,43 @@ class Studio:
             raise ValueError('请先停止当前任务，再更换素材。')
         paths = [str(p) for p in (paths or [])]
         videos = [p for p in paths if Path(p).suffix.lower() in VIDEO_SUFFIXES]
-        if videos and len(paths) != 1:
-            raise ValueError('一次可上传多张图片，或一个视频；请分开处理。')
+        images = [p for p in paths if Path(p).suffix.lower() not in VIDEO_SUFFIXES]
+        if videos and images:
+            raise ValueError('请不要同时混传图片和视频；请分开上传。')
+        if videos:
+            if len(videos) > 10 or sum(Path(p).stat().st_size for p in videos) > 500*1024**2:
+                raise ValueError('一次最多上传 10 个视频，总大小不超过 500 MB。')
+            self.video_paths = videos
+            self.active_video = videos[0]
+            self.paths, self.selected, self.error = [self.active_video], None, ''
+            self.set_video_matches()
+            self.kind = 'video'
+            self.images.ids = []
+            self.video.record = None
+            return self.kind
         if len(paths) > 20 or sum(Path(p).stat().st_size for p in paths) > 200*1024**2:
-            raise ValueError('最多 20 张图片或一个视频，总大小不超过 200 MB。')
+            raise ValueError('最多 20 张图片，总大小不超过 200 MB。')
+        self.video_paths = []
+        self.active_video = None
         self.paths, self.selected, self.error = paths, None, ''
         self.set_video_matches()
-        self.kind = 'video' if videos else 'image'
+        self.kind = 'image'
         self.images.ids = []
         # Uploaded media is distinct from the previous video's completed result.
         self.video.record = None
         return self.kind
+
+    def select_video_source(self, path):
+        if self.active:
+            raise ValueError('请先停止当前任务，再切换视频。')
+        if path in self.video_paths:
+            self.active_video = path
+            self.paths = [path]
+            self.selected = None
+            self.error = ''
+            self.set_video_matches()
+            self.video.record = None
+        return self.active_video
 
     def start(self, scene, query, profile, fps=5, evidence_fps=1, seconds=120, small_objects=False):
         with self.lock:

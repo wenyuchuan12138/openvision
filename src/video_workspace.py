@@ -603,6 +603,8 @@ class VideoWorkspace:
                 'label_zh': v.get('label_zh', v['label']),
                 'bbox': list(v['bbox']),
                 'score': v.get('score', 0.8),
+                'motion_token': v.get('motion_token', '<STATE_UNCERTAIN>'),
+                'motion_label_zh': v.get('motion_label_zh', '动静待复核'),
                 'status': v.get('status', 'compliant'),
                 'violations': list(v.get('violations') or []),
                 'violation_reasons': list(v.get('violation_reasons') or []),

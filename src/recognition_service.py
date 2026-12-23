@@ -568,7 +568,9 @@ def traffic_result(image, threshold=0.30, text_threshold=0.25):
         text_threshold=float(text_threshold),
     )
     detections = list(veh_dets) + list(ctx_dets)
-    traffic_report = analyze_traffic_violations(pil_image, detections)
+    from src.execution_context import VIDEO_FAST_DETECT
+    vlm = None if VIDEO_FAST_DETECT.get() else get_vlm()
+    traffic_report = analyze_traffic_violations(pil_image, detections, vlm=vlm)
     picture = draw_traffic_detections(pil_image, traffic_report)
     summary = build_traffic_summary(traffic_report)
     details = {"detections": detections, "traffic_report": traffic_report}
