@@ -115,9 +115,9 @@ def interactive_boxes_html(
 #{uid} .ovp-box {{position:absolute;box-sizing:border-box;cursor:inherit;outline:none;z-index:2;transition:box-shadow .1s ease}}
 #{uid} .ovp-box::before {{content:"";position:absolute;inset:-5px;background:transparent}}
 #{uid} .ovp-box:hover {{z-index:30;box-shadow:0 0 0 2px #ffffff,0 0 10px rgba(56,189,248,.75)}}
-#{uid} .ovp-tip {{display:none;position:absolute;min-width:200px;max-width:320px;padding:8px 11px;border-radius:8px;
-  background:rgba(15,23,42,.95);color:#f8fafc!important;font-size:12.5px!important;font-weight:400!important;line-height:1.5!important;white-space:normal;
-  box-shadow:0 8px 24px rgba(0,0,0,.45);pointer-events:none;z-index:40;text-align:left}}
+#{uid} .ovp-tip {{display:none;position:absolute;width:max-content;min-width:110px;max-width:240px;padding:6px 10px;border-radius:7px;
+  background:rgba(15,23,42,.94);color:#f8fafc!important;font-size:12px!important;font-weight:400!important;line-height:1.45!important;white-space:normal;
+  box-shadow:0 6px 18px rgba(0,0,0,.42);pointer-events:none;z-index:40;text-align:left}}
 #{uid} .ovp-box:hover>.ovp-tip {{display:block}}
 #{uid} .ovp-tip strong {{display:block;font-size:13px;font-weight:600;margin-bottom:2px;color:#fff!important}}
 #{uid} .ovp-tip .ovp-meta {{color:#94a3b8!important;font-size:11.5px;margin-top:2px}}
@@ -159,14 +159,15 @@ def interactive_boxes_html(
         v_pos = "bottom:calc(100% + 8px)" if py > 20 else "top:calc(100% + 8px)"
         h_pos = "right:0" if px > 62 else "left:0"
         detail_html = f"<div>{detail}</div>" if detail else ""
-        prefix = "" if label.startswith(("#", "人员#", "轨迹")) else f"#{idx} "
+        prefix = "" if ("#" in label or label.startswith(("人员", "轨迹", "违规", "车辆", "T"))) else f"#{idx} "
+        meta_html = "" if b.get("compact") else f'<div class="ovp-meta">框像素：{size_px}</div>'
         overlays.append(
             f'<div class="ovp-box" style="left:{px:.2f}%;top:{py:.2f}%;width:{pw:.2f}%;height:{ph:.2f}%;'
             f'border:2px {dashed} {color}">'
             f'<div class="ovp-tip" style="{v_pos};{h_pos};border:1.5px solid {color}">'
             f'<strong>{prefix}{label}{score_str}</strong>'
             f'{detail_html}'
-            f'<div class="ovp-meta">框像素：{size_px}</div>'
+            f'{meta_html}'
             f'</div></div>'
         )
 

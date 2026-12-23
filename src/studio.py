@@ -335,12 +335,12 @@ class Studio:
                     rev = latest.get(obj['track_id'])
                     v_state = obj.get('status', 'compliant')
                     decision = rev['decision'] if rev else v_state
-                    tag = '违规车辆' if v_state == 'violation' else ('待复核车辆' if v_state == 'uncertain' else '车辆')
                     boxes.append({
                         'bbox': obj['bbox'],
-                        'label': f"{tag} T{obj['track_id']} · {obj.get('label_zh', obj['label'])}" + ('（已复核）' if rev else ''),
-                        'detail': obj.get('reason_summary', '未检出明显交通违规'),
+                        'label': f"T{obj['track_id']} {obj.get('label_zh', obj['label'])}" + ('·已复核' if rev else ''),
+                        'detail': obj.get('reason_summary', '正常'),
                         'state': decision,
+                        'compact': True,
                     })
             elif r.get('scene') == 'general':
                 for obj in frame.get('objects', []):
@@ -406,10 +406,11 @@ class Studio:
             boxes = [
                 {
                     'bbox': v['bbox'],
-                    'label': f"{'违规车辆' if v.get('status') == 'violation' else '车辆'} #{v['vehicle_id']} · {v.get('label_zh', v['label'])}",
-                    'detail': v.get('reason_summary', '未检出明显交通违规'),
+                    'label': f"#{v['vehicle_id']} {v.get('label_zh', v['label'])}",
+                    'detail': v.get('reason_summary', '正常'),
                     'state': v.get('status', 'compliant'),
                     'score': v.get('score'),
+                    'compact': True,
                 }
                 for v in r.get('vehicles', [])
             ]

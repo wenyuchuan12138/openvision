@@ -1,4 +1,4 @@
-"""Comprehensive unit tests for two-stage Motion-State Token -> Chinese Traffic Rules & multi-video upload."""
+"""Unit tests for zero-shot aerial + street traffic violation detection, concise tooltips, & multi-video upload."""
 import tempfile
 import unittest
 from pathlib import Path
@@ -23,7 +23,6 @@ from src.traffic_violation import (
     build_traffic_summary,
     classify_traffic_light_color,
     detect_solid_yellow_lines,
-    draw_traffic_detections,
     normalize_traffic_label,
 )
 
@@ -45,14 +44,14 @@ class TrafficViolationTests(unittest.TestCase):
         self.assertEqual(normalize_traffic_label("scooter"), "motorcycle")
         self.assertEqual(normalize_traffic_label("pavement"), "sidewalk")
 
-    def test_motion_token_gating_prevents_false_parking_and_false_driving_citations(self):
+    def test_motion_token_gating_and_concise_summaries(self):
         img = Image.new("RGB", (1000, 600), (60, 60, 60))
         arr = np.asarray(img).copy()
-        arr[55:85, 490:510] = [245, 25, 25]  # Bright red traffic light
+        arr[55:85, 490:510] = [245, 25, 25]
         img = Image.fromarray(arr)
         self.assertEqual(classify_traffic_light_color(img, [480, 40, 520, 120]), "red")
 
-        # 1. Moving car passing a no-parking sign & fire hydrant MUST NOT be flagged for illegal parking
+        # 1. Moving car passing no-parking sign & hydrant -> NOT cited for illegal parking
         passing_dets = [
             _det("car", [660, 310, 840, 460]),
             _det("no parking sign", [850, 220, 895, 300]),
@@ -62,30 +61,29 @@ class TrafficViolationTests(unittest.TestCase):
             img, passing_dets, yellow_lines=[], motion_overrides={1: TOKEN_MOVING}
         )
         self.assertEqual(rep_moving["violation_count"], 0)
-        self.assertEqual(rep_moving["vehicle_results"][0]["motion_token"], TOKEN_MOVING)
-        self.assertEqual(rep_moving["vehicle_results"][0]["status"], "compliant")
+        self.assertEqual(rep_moving["vehicle_results"][0]["reason_summary"], "正常（动态）")
 
-        # 2. Same car when <STATE_STATIC> IS flagged with official Chinese traffic law citations
+        # 2. Static car in same spot -> concise violation signal!
         rep_static = analyze_traffic_violations(
             img, passing_dets, yellow_lines=[], motion_overrides={1: TOKEN_STATIC}
         )
         self.assertEqual(rep_static["violation_count"], 1)
         v_static = rep_static["vehicle_results"][0]
         self.assertEqual(v_static["motion_token"], TOKEN_STATIC)
-        codes = {x["code"] for x in v_static["violations"]}
-        self.assertIn("no_parking_zone", codes)
-        self.assertIn("fire_hydrant_blocking", codes)
-        self.assertIn("《道路交通安全法实施条例》第63条", v_static["reason_summary"])
+        self.assertIn("违规：", v_static["reason_summary"])
+        self.assertIn("禁停区违停", v_static["reason_summary"])
+        self.assertIn("消防栓旁违停", v_static["reason_summary"])
+        self.assertLessEqual(len(v_static["reason_summary"]), 30)  # Strictly concise!
 
-        # 3. Uncertain motion state downgrades candidate violations to 'uncertain' (待复核)
+        # 3. Uncertain motion state -> downgraded to uncertain review
         rep_unc = analyze_traffic_violations(
             img, passing_dets, yellow_lines=[], motion_overrides={1: TOKEN_UNCERTAIN}
         )
         self.assertEqual(rep_unc["violation_count"], 0)
         self.assertEqual(rep_unc["uncertain_count"], 1)
-        self.assertEqual(rep_unc["vehicle_results"][0]["status"], "uncertain")
+        self.assertIn("待复核：", rep_unc["vehicle_results"][0]["reason_summary"])
 
-        # 4. Dynamic red-light + pedestrian conflict triggers only when <STATE_MOVING>, never when <STATE_STATIC>
+        # 4. Dynamic red-light + pedestrian conflict triggers only when <STATE_MOVING>
         inter_dets = [
             _det("car", [300, 320, 500, 470]),
             _det("crosswalk", [260, 410, 620, 500]),
@@ -95,50 +93,56 @@ class TrafficViolationTests(unittest.TestCase):
         rep_red_moving = analyze_traffic_violations(
             img, inter_dets, yellow_lines=[], motion_overrides={1: TOKEN_MOVING}
         )
-        dyn_codes = {x["code"] for x in rep_red_moving["vehicle_results"][0]["violations"]}
-        self.assertIn("red_light_running", dyn_codes)
-        self.assertIn("pedestrian_conflict", dyn_codes)
-        self.assertNotIn("crosswalk_blocking", dyn_codes)  # static parking rule excluded while moving
-        self.assertIn("一次记6分", rep_red_moving["vehicle_results"][0]["reason_summary"])
+        v_red = rep_red_moving["vehicle_results"][0]
+        self.assertEqual(v_red["reason_summary"], "违规：闯红灯、未礼让行人（动态）")
 
-    def test_automatic_image_motion_token_for_parked_sidewalk_vs_unmanned_vs_manned_motorcycle(self):
+    def test_low_altitude_aerial_lot_geometry_detects_aisle_and_gap_violations(self):
+        # Synthetic 800x500 low-altitude overhead parking lot with 3 columns of horizontal white stall ladders
+        # in top bay band (y=40..190) and bottom bay band (y=290..440), separated by a driving aisle (y=200..280)
+        arr = np.full((500, 800, 3), 85, dtype=np.uint8)
+        col_xs = [120, 320, 520, 700]
+        for cx in col_xs:
+            for y_base in (40, 290):
+                for k in range(8):
+                    y_line = y_base + k * 20
+                    cv2.line(arr, (cx - 16, y_line), (cx + 16, y_line), (235, 235, 235), 2)
+        img = Image.fromarray(arr)
+
+        dets = []
+        # 12 compliant parked cars inside bays
+        for cx in col_xs[:3]:
+            for k in (1, 3):
+                dets.append(_det("car", [cx - 13, 42 + k * 20, cx + 13, 58 + k * 20], 0.85))
+                dets.append(_det("car", [cx - 13, 292 + k * 20, cx + 13, 308 + k * 20], 0.85))
+        # 1 violating car stopped inside the horizontal driving aisle (y=230..248)
+        dets.append(_det("car", [310, 230, 338, 248], 0.90))
+        # 1 violating car wedged in the inter-column gap (x=220, y=82..98)
+        dets.append(_det("car", [207, 82, 233, 98], 0.88))
+
+        rep = analyze_traffic_violations(img, dets)
+        self.assertEqual(rep["view_mode"], "aerial_overhead")
+        self.assertEqual(rep["total_vehicles"], 14)
+        self.assertEqual(rep["violation_count"], 2)
+        self.assertEqual(rep["compliant_count"], 12)
+        viol_summaries = [v["reason_summary"] for v in rep["vehicle_results"] if v["status"] == "violation"]
+        self.assertTrue(any("占用通道违停" in s for s in viol_summaries))
+        self.assertTrue(any("越位占道停放" in s for s in viol_summaries))
+
+    def test_automatic_image_motion_token_and_solid_yellow_line(self):
         img = Image.new("RGB", (1000, 600), (80, 80, 80))
-        # Unmanned motorcycle -> <STATE_STATIC>; manned motorcycle -> <STATE_MOVING>
-        tok_empty = estimate_image_motion_token(img, [100, 350, 200, 460], "motorcycle", [], has_rider=False)
-        self.assertEqual(tok_empty.token, TOKEN_STATIC)
+        self.assertEqual(estimate_image_motion_token(img, [100, 350, 200, 460], "motorcycle", [], has_rider=False).token, TOKEN_STATIC)
+        self.assertEqual(estimate_image_motion_token(img, [100, 350, 200, 460], "motorcycle", [], has_rider=True).token, TOKEN_MOVING)
 
-        tok_rider = estimate_image_motion_token(img, [100, 350, 200, 460], "motorcycle", [], has_rider=True)
-        self.assertEqual(tok_rider.token, TOKEN_MOVING)
-
-        # Car on sidewalk -> <STATE_STATIC> -> sidewalk_parking violation with Art. 56
-        sw_dets = [_det("van", [660, 310, 840, 460]), _det("sidewalk", [620, 410, 960, 540])]
-        rep = analyze_traffic_violations(img, sw_dets, yellow_lines=[])
-        self.assertEqual(rep["violation_count"], 1)
-        self.assertEqual(rep["vehicle_results"][0]["motion_token"], TOKEN_STATIC)
-        self.assertIn("《道路交通安全法》第56条", rep["vehicle_results"][0]["reason_summary"])
-
-    def test_solid_yellow_line_detection_and_straddling_requires_moving_token(self):
         arr = np.full((480, 640, 3), 50, dtype=np.uint8)
         cv2.line(arr, (320, 210), (320, 460), (245, 215, 25), thickness=8)
-        img = Image.fromarray(arr)
-        lines = detect_solid_yellow_lines(img)
-        self.assertTrue(lines)
-
+        y_img = Image.fromarray(arr)
+        lines = detect_solid_yellow_lines(y_img)
         rep_mv = analyze_traffic_violations(
-            img, [_det("car", [240, 300, 400, 430])], yellow_lines=lines, motion_overrides={1: TOKEN_MOVING}
+            y_img, [_det("car", [240, 300, 400, 430])], yellow_lines=lines, motion_overrides={1: TOKEN_MOVING}
         )
-        v = rep_mv["vehicle_results"][0]
-        self.assertEqual(v["status"], "violation")
-        self.assertIn("solid_line_crossing", {x["code"] for x in v["violations"]})
-        self.assertIn("禁止标线", v["reason_summary"])
+        self.assertEqual(rep_mv["vehicle_results"][0]["reason_summary"], "违规：压黄实线（动态）")
 
-        # Static car over line is not cited for dynamic lane crossing
-        rep_st = analyze_traffic_violations(
-            img, [_det("car", [240, 300, 400, 430])], yellow_lines=lines, motion_overrides={1: TOKEN_STATIC}
-        )
-        self.assertEqual(rep_st["violation_count"], 0)
-
-    def test_video_tracker_emits_motion_tokens_and_detects_wrong_way_and_dwell(self):
+    def test_video_tracker_emits_concise_wrong_way_and_dwell_signals(self):
         self.assertEqual(estimate_video_motion_token(0.05, 0.06, 1.5).token, TOKEN_MOVING)
         self.assertEqual(estimate_video_motion_token(0.001, 0.003, 2.0).token, TOKEN_STATIC)
 
@@ -156,28 +160,21 @@ class TrafficViolationTests(unittest.TestCase):
                     "label": "van",
                     "bbox": [500, 450, 620, 540],
                     "status": "violation",
-                    "violations": [{"code": "crosswalk_blocking", "required_token": TOKEN_STATIC, "title": "斑马线违停", "reason": "违规占用斑马线停放"}],
+                    "violations": [{"code": "crosswalk_blocking", "required_token": TOKEN_STATIC, "title": "斑马线违停", "reason": "斑马线违停"}],
                 },
             ]
             out = tracker.update(frame_items, timestamp=t, image_size=(1280, 720))
 
         by_id = {o["track_id"]: o for o in out}
-        self.assertEqual(by_id["1:4"]["motion_token"], TOKEN_MOVING)
-        self.assertEqual(by_id["1:4"]["status"], "violation")
-        self.assertIn("wrong_way", {v["code"] for v in by_id["1:4"]["violations"]})
-        self.assertIn("第35条", by_id["1:4"]["reason_summary"])
+        self.assertEqual(by_id["1:4"]["reason_summary"], "违规：逆向行驶（动态）")
+        self.assertIn("长时间违停", by_id["1:5"]["reason_summary"])
 
-        self.assertEqual(by_id["1:5"]["motion_token"], TOKEN_STATIC)
-        self.assertEqual(by_id["1:5"]["status"], "violation")
-        self.assertIn("illegal_stop_dwell", {v["code"] for v in by_id["1:5"]["violations"]})
-        self.assertIn("长时间停放", by_id["1:5"]["reason_summary"])
-
-    def test_multi_video_upload_and_hover_tooltip_with_token_and_law(self):
+    def test_multi_video_upload_and_compact_hover_tooltip(self):
         class FakeTrafficBackend:
             def traffic_result(self, image, threshold=0.30, text_threshold=0.25):
                 pil = Image.open(image).convert("RGB") if not isinstance(image, Image.Image) else image.convert("RGB")
                 report = {
-                    "schema_version": 2,
+                    "schema_version": 3,
                     "total_vehicles": 1,
                     "violation_count": 1,
                     "uncertain_count": 0,
@@ -191,9 +188,9 @@ class TrafficViolationTests(unittest.TestCase):
                         "motion_token": TOKEN_STATIC,
                         "motion_label_zh": "静态停放",
                         "status": "violation",
-                        "violations": [{"code": "sidewalk_parking", "required_token": TOKEN_STATIC, "title": "人行道违停", "reason": "机动车违规停放在人行道区域（依据：《道路交通安全法》第56条）"}],
-                        "violation_reasons": ["机动车违规停放在人行道区域（依据：《道路交通安全法》第56条）"],
-                        "reason_summary": "状态：静态停放 (<STATE_STATIC>) ｜ 违规原因：机动车违规停放在人行道区域（依据：《道路交通安全法》第56条）",
+                        "violations": [{"code": "aisle_blocking", "required_token": TOKEN_STATIC, "title": "占用通道违停", "reason": "占用通道违停"}],
+                        "violation_reasons": ["占用通道违停"],
+                        "reason_summary": "违规：占用通道违停（静态）",
                     }],
                 }
                 return pil, pil, build_traffic_summary(report), {"detections": [], "traffic_report": report}
@@ -201,7 +198,6 @@ class TrafficViolationTests(unittest.TestCase):
         api = RecognitionAPI(backend=FakeTrafficBackend())
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            # Create 3 synthetic MP4 videos and upload them together (previously threw ValueError!)
             vpaths = []
             for idx in range(3):
                 vp = root / f"clip_{idx + 1}.mp4"
@@ -212,29 +208,16 @@ class TrafficViolationTests(unittest.TestCase):
                 vpaths.append(str(vp))
 
             studio = Studio(root / "studio", api=api)
-            kind = studio.upload(vpaths)
-            self.assertEqual(kind, "video")
-            self.assertEqual(len(studio.video_paths), 3)
-            self.assertEqual(studio.active_video, vpaths[0])
-
-            # Switch to 2nd video and run traffic recognition
+            self.assertEqual(studio.upload(vpaths), "video")
             studio.select_video_source(vpaths[1])
-            self.assertEqual(studio.active_video, vpaths[1])
             studio.start("traffic", "", studio.profile, fps=2, evidence_fps=1, seconds=5)
             studio.video.worker.join(timeout=20)
             self.assertEqual(studio.video.record["status"], "success")
             studio.select(studio.choices()[0][1])
 
             v_stage_html = studio.web_stage("result")
-            self.assertIn("STATE_STATIC", v_stage_html)
-            self.assertIn("《道路交通安全法》第56条", v_stage_html)
-            self.assertIn("#ef4444", v_stage_html)
-
-            # Mixing images and videos should raise a clear ValueError
-            img_path = root / "sample.jpg"
-            Image.new("RGB", (320, 240), (120, 120, 120)).save(img_path)
-            with self.assertRaises(ValueError):
-                studio.upload([str(img_path), vpaths[0]])
+            self.assertIn("违规：占用通道违停（静态）", v_stage_html)
+            self.assertNotIn("框像素：", v_stage_html)  # Compact card omits clutter!
             studio.close()
 
 

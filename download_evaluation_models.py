@@ -67,12 +67,12 @@ def download(url, target):
 
 
 if __name__ == "__main__":
-    repo = "openmmlab-community/mm_grounding_dino_tiny_o365v1_goldg_grit_v3det"
+    repo = "openmmlab-community/mm_grounding_dino_base_all"
     metadata = requests.get(f"https://huggingface.co/api/models/{repo}", timeout=25).json()
     for item in metadata["siblings"]:
         name = item["rfilename"]
         if name.endswith((".json", ".txt")) or name == "model.safetensors":
             download(f"https://huggingface.co/{repo}/resolve/main/{name}",
-                     ROOT / ".venv/models/mm_grounding_dino_tiny_o365v1_goldg_grit_v3det" / name)
+                     ROOT / ".venv/models/mm_grounding_dino_base_all" / name)
     download("https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11n-pose.pt",
              ROOT / "yolo11n-pose.pt")

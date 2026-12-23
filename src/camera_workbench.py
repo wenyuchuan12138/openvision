@@ -86,10 +86,11 @@ class CameraSession:
                     v_state = v.get('status', 'compliant')
                     boxes.append({
                         'bbox': v['bbox'],
-                        'label': f"{'违规车辆' if v_state == 'violation' else '车辆'} #{v['vehicle_id']} · {v.get('label_zh', v['label'])}",
-                        'detail': v.get('reason_summary', '未检出明显交通违规'),
+                        'label': f"#{v['vehicle_id']} {v.get('label_zh', v['label'])}",
+                        'detail': v.get('reason_summary', '正常'),
                         'state': v_state,
                         'score': v.get('score', 0.8),
+                        'compact': True,
                     })
                 message = f'违规车辆实时检查（处理 {time.monotonic()-started:.2f} 秒{_min_box_summary(boxes)}）\n' + res.message
             except Exception as error:

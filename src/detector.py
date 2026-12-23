@@ -65,9 +65,16 @@ class GroundingDINODetector:
         if device is None:
             device = "cuda" if torch.cuda.is_available() else "cpu"
 
-        local_model = Path(__file__).resolve().parents[1] / ".venv/models/mm_grounding_dino_tiny_o365v1_goldg_grit_v3det"
-        if model_id == DEFAULT_MM_GROUNDING_DINO_ID and (local_model / "model.safetensors").is_file():
-            model_id = str(local_model)
+        root_models = Path(__file__).resolve().parents[1] / ".venv/models"
+        if model_id == DEFAULT_MM_GROUNDING_DINO_ID:
+            for local_cand in (
+                root_models / "mm_grounding_dino_base_all",
+                root_models / "grounding-dino-base",
+                root_models / "mm_grounding_dino_tiny_o365v1_goldg_grit_v3det",
+            ):
+                if (local_cand / "model.safetensors").is_file():
+                    model_id = str(local_cand)
+                    break
 
         self.device = str(device)
         self.model_id = model_id
@@ -84,13 +91,20 @@ class GroundingDINODetector:
         self.model = AutoModelForZeroShotObjectDetection.from_pretrained(model_id).to(self.device)
         self.model.eval()
 
-        self.extractor = LLMDetBackboneExtractor(model=self.model, processor=self.processor, freeze=True)
-        self.neural_hmm = load_neural_hmm(weights_path=hmm_weights, device=self.device)
-        self.pomdp_detector = NeuralHMMPOMDPDetector(
-            extractor=self.extractor,
-            neural_hmm=self.neural_hmm,
-            device=self.device,
-        )
+        # Route 2.5 Neural-HMM attaches to MM-Grounding-DINO / LLMDet architectures exposing encoder_last_hidden_state_text
+        is_mm_arch = "mm_grounding_dino" in str(getattr(self.model.config, "model_type", "")).lower()
+        if is_mm_arch:
+            self.extractor = LLMDetBackboneExtractor(model=self.model, processor=self.processor, freeze=True)
+            self.neural_hmm = load_neural_hmm(weights_path=hmm_weights, device=self.device)
+            self.pomdp_detector = NeuralHMMPOMDPDetector(
+                extractor=self.extractor,
+                neural_hmm=self.neural_hmm,
+                device=self.device,
+            )
+        else:
+            self.extractor = None
+            self.neural_hmm = None
+            self.pomdp_detector = None
 
     def predict(self, image_path, text_prompt, threshold=0.30, text_threshold=0.25, small_objects=None):
         """Run open-vocabulary detection on an image path or PIL image."""
@@ -134,6 +148,12 @@ class GroundingDINODetector:
         clean_labels = parse_text_prompt(labels)
         if not clean_labels:
             return []
+
+        if self.extractor is None or self.neural_hmm is None:
+            return self._predict_standard_hf(
+                [image], clean_labels, threshold=threshold,
+                shortest_edge=shortest_edge, longest_edge=longest_edge,
+            )[0]
 
         use_fp16 = self.device.startswith("cuda")
         proc_kwargs = {"images": [image], "text": [clean_labels], "padding": True, "return_tensors": "pt"}
@@ -191,6 +211,79 @@ class GroundingDINODetector:
                     })
         detections.sort(key=lambda d: d["score"], reverse=True)
         return detections
+
+    @torch.inference_mode()
+    def predict_batch_crops(
+        self,
+        images,
+        labels,
+        threshold=0.22,
+        text_threshold=0.15,
+        shortest_edge=512,
+        longest_edge=768,
+        batch_size=8,
+    ):
+        """Batched zero-shot detection across multiple image tiles (fast on GPU & CPU, supports both MM-GDINO and Swin-B GDINO)."""
+        clean_labels = parse_text_prompt(labels)
+        if not images or not clean_labels:
+            return [[] for _ in images]
+        if self.extractor is not None and self.neural_hmm is not None and len(images) == 1:
+            return [self.predict_fast_hmm(images[0], clean_labels, threshold=threshold, shortest_edge=shortest_edge, longest_edge=longest_edge)]
+        return self._predict_standard_hf(
+            images, clean_labels, threshold=threshold, text_threshold=text_threshold,
+            shortest_edge=shortest_edge, longest_edge=longest_edge, batch_size=batch_size,
+        )
+
+    @torch.inference_mode()
+    def _predict_standard_hf(
+        self,
+        images,
+        clean_labels,
+        threshold=0.25,
+        text_threshold=0.18,
+        shortest_edge=None,
+        longest_edge=1333,
+        batch_size=8,
+    ):
+        is_mm_arch = "mm_grounding_dino" in str(getattr(self.model.config, "model_type", "")).lower()
+        use_fp16 = self.device.startswith("cuda")
+        all_results = []
+        for start in range(0, len(images), max(1, int(batch_size))):
+            chunk = list(images[start:start + max(1, int(batch_size))])
+            text_arg = [clean_labels for _ in chunk] if is_mm_arch else [". ".join(clean_labels) + "." for _ in chunk]
+            kwargs = {"images": chunk, "text": text_arg, "padding": True, "return_tensors": "pt"}
+            if shortest_edge is not None:
+                kwargs["size"] = {"shortest_edge": int(shortest_edge), "longest_edge": int(longest_edge)}
+            inputs = self.processor(**kwargs).to(self.device)
+            with torch.amp.autocast("cuda", enabled=use_fp16):
+                outputs = self.model(**inputs)
+            target_sizes = [(im.height, im.width) for im in chunk]
+            post_kwargs = {"outputs": outputs, "threshold": float(threshold), "target_sizes": target_sizes}
+            if not is_mm_arch:
+                post_kwargs["input_ids"] = inputs.input_ids
+                post_kwargs["text_threshold"] = float(text_threshold)
+            else:
+                post_kwargs["text_threshold"] = float(text_threshold)
+            try:
+                parsed = self.processor.post_process_grounded_object_detection(**post_kwargs)
+            except TypeError:
+                post_kwargs.pop("text_threshold", None)
+                parsed = self.processor.post_process_grounded_object_detection(**post_kwargs)
+            for im, res in zip(chunk, parsed):
+                w, h = im.size
+                raw_labels = res["text_labels"] if "text_labels" in res else res["labels"]
+                dets = []
+                for box, sc, lb in zip(res["boxes"].tolist(), res["scores"].tolist(), raw_labels):
+                    x1 = round(max(0.0, box[0]), 2)
+                    y1 = round(max(0.0, box[1]), 2)
+                    x2 = round(min(float(w), box[2]), 2)
+                    y2 = round(min(float(h), box[3]), 2)
+                    if x2 > x1 and y2 > y1:
+                        lbl_str = clean_labels[int(lb)] if isinstance(lb, int) and 0 <= int(lb) < len(clean_labels) else str(lb)
+                        dets.append({"label": lbl_str, "score": round(float(sc), 4), "bbox": [x1, y1, x2, y2]})
+                dets.sort(key=lambda d: d["score"], reverse=True)
+                all_results.append(dets)
+        return all_results
 
     def predict_image(self, image, text_prompt, threshold=0.30, text_threshold=0.25, use_pomdp=None):
         """Detect objects in a PIL image using Route 2.5 POMDP (static) or 1x Neural-HMM (fast)."""

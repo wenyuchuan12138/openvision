@@ -543,33 +543,46 @@ def construction_result(image, threshold, text_threshold, use_ppe):
 
 @serialized
 def traffic_result(image, threshold=0.30, text_threshold=0.25):
-    """Run intelligent traffic & vehicle violation recognition on an image path or PIL image."""
+    """Run zero-shot all-vehicle & violation recognition (low-altitude aerial + street views)."""
     if image is None:
         raise QueryError("请先上传图片。")
+    from PIL import Image, ImageOps
+    from src.execution_context import VIDEO_FAST_DETECT
     from src.traffic_violation import (
         TRAFFIC_CONTEXT_PROMPT,
-        TRAFFIC_VEHICLE_PROMPT,
         analyze_traffic_violations,
         build_traffic_summary,
+        detect_all_vehicles_zeroshot,
         draw_traffic_detections,
     )
+    if isinstance(image, Image.Image):
+        pil_image = ImageOps.exif_transpose(image).convert("RGB")
+    else:
+        with Image.open(image) as src:
+            pil_image = ImageOps.exif_transpose(src).convert("RGB")
+
     detector = get_detector()
-    veh_dets, pil_image = detector.predict(
-        image_path=image,
-        text_prompt=TRAFFIC_VEHICLE_PROMPT,
+    fast_video = bool(VIDEO_FAST_DETECT.get())
+    veh_dets = detect_all_vehicles_zeroshot(
+        detector,
+        pil_image,
         threshold=float(threshold),
         text_threshold=float(text_threshold),
+        allow_tiling=not fast_video,
     )
-    ctx_thr = max(0.18, round(float(threshold) * 0.78, 4))
-    ctx_dets, _ = detector.predict(
-        image_path=pil_image,
-        text_prompt=TRAFFIC_CONTEXT_PROMPT,
-        threshold=ctx_thr,
-        text_threshold=float(text_threshold),
-    )
+    # Only run street-context prompt when not already a dense low-altitude overhead parking scene
+    ctx_dets = []
+    if len(veh_dets) < 25:
+        ctx_thr = max(0.18, round(float(threshold) * 0.78, 4))
+        ctx_dets, _ = detector.predict(
+            image_path=pil_image,
+            text_prompt=TRAFFIC_CONTEXT_PROMPT,
+            threshold=ctx_thr,
+            text_threshold=float(text_threshold),
+            small_objects=False,
+        )
     detections = list(veh_dets) + list(ctx_dets)
-    from src.execution_context import VIDEO_FAST_DETECT
-    vlm = None if VIDEO_FAST_DETECT.get() else get_vlm()
+    vlm = None if fast_video else get_vlm()
     traffic_report = analyze_traffic_violations(pil_image, detections, vlm=vlm)
     picture = draw_traffic_detections(pil_image, traffic_report)
     summary = build_traffic_summary(traffic_report)
