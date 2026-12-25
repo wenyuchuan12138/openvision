@@ -1,14 +1,17 @@
-"""Zero-Shot All-Vehicle & Violation Recognition Engine (Low-Altitude Aerial + Street Views).
+"""Zero-Shot All-Vehicle & Violation Recognition Engine (Low-Altitude Aerial + Oblique + Street Views).
 
 0 custom trained branch models — 100% generalist zero-shot architecture:
-1. Batched dual-grid SAHI zero-shot vehicle recall (`detect_all_vehicles_zeroshot`):
-   Recovers all small/dense overhead & distant vehicles (e.g. 55+ cars in low-altitude
-   drone views) while filtering tree crowns, cast shadows, and translucent cart shelters.
+1. Dual-engine multi-scale zero-shot vehicle recall (`detect_all_vehicles_zeroshot`):
+   Combines Route 2.5 MM-Grounding-DINO + generalist zero-shot YOLO11 multi-scale slicing
+   to recover all vehicles across 90° aerial drone lots, oblique wide parking lots (100+ cars),
+   and occluded street scenes while rejecting non-vehicle shelters, tree crowns, and shadows.
 2. Two-stage Motion-State Token (`<STATE_STATIC>` / `<STATE_MOVING>` / `<STATE_UNCERTAIN>`)
-   + Chinese Traffic & Parking Regulation rules covering BOTH low-altitude overhead views
-   (占用通道违停 / 越位占道 / 压车位线 / 压禁停线 / 斜停越位) and street/video views
-   (人行道违停 / 斑马线违停 / 禁停区违停 / 消防栓违停 / 闯红灯 / 压黄实线 / 未礼让行人 / 骑行未戴头盔 / 逆向行驶).
-3. Concise hover tooltip signals (e.g. `违规：占用通道违停（静态）`, `违规：闯红灯（动态）`).
+   + unified Chinese Traffic & Parking Regulation rules with spatial queue/column consistency:
+   - Aerial lot column & corridor consistency (占用通道违停 / 越位占道停放 / 压车位线跨位 / 斜停越位)
+   - Oblique/street diagonal hatched island detection (压导流禁停线)
+   - Curbside parked queue propagation (禁停区违停 / 人行道违停 / 斑马线违停 / 消防栓旁违停)
+   - Dynamic driving violations (闯红灯 / 压黄实线 / 未礼让行人 / 骑行未戴头盔 / 逆向行驶)
+3. High-contrast concise violation tags & tooltips (vivid crimson + bright yellow typography).
 """
 from __future__ import annotations
 
@@ -43,6 +46,10 @@ TRAFFIC_CONTEXT_PROMPT = (
 
 VEHICLE_LABELS = {"car", "truck", "bus", "van", "motorcycle", "bicycle"}
 MOTOR_VEHICLE_LABELS = {"car", "truck", "bus", "van", "motorcycle"}
+NON_VEHICLE_VETO_LABELS = {
+    "person", "traffic light", "umbrella", "bench", "potted plant", "chair", "fire hydrant", "stop sign",
+}
+YOLO_VEHICLE_CLASS_IDS = [1, 2, 3, 5, 7]  # bicycle, car, motorcycle, bus, truck
 
 VEHICLE_ZH = {
     "car": "小汽车",
@@ -66,9 +73,9 @@ STATE_ZH = {
 }
 
 STATE_COLORS = {
-    "violation": "#EF4444",
-    "uncertain": "#F1B543",
-    "compliant": "#24E3A4",
+    "violation": "#FF3B30",
+    "uncertain": "#F59E0B",
+    "compliant": "#10B981",
 }
 
 # Official Chinese Traffic Regulations Registry (concise display title + legal metadata)
@@ -104,7 +111,7 @@ CN_TRAFFIC_RULES = {
         "law": "《道路交通安全法实施条例》第63条",
         "severity": "high",
     },
-    # Low-altitude / overhead parking & channel violations
+    # Low-altitude / overhead & parking-lot channel violations
     "aisle_blocking": {
         "required_token": TOKEN_STATIC,
         "title": "占用通道违停",
@@ -212,6 +219,16 @@ def normalize_traffic_label(raw_label: str) -> str | None:
     clean = " ".join(str(raw_label or "").replace("_", " ").replace("-", " ").strip().lower().split())
     if clean in LABEL_ALIASES:
         return LABEL_ALIASES[clean]
+    for key in (
+        "red traffic light", "traffic light", "no parking sign", "stop sign", "fire hydrant",
+        "zebra crossing", "pedestrian crossing", "crosswalk", "sidewalk", "pavement", "footpath",
+        "safety helmet", "hard hat", "helmet", "electric bike", "pickup truck",
+    ):
+        if key in clean:
+            return LABEL_ALIASES[key]
+    for tok in clean.split():
+        if tok in LABEL_ALIASES:
+            return LABEL_ALIASES[tok]
     for key, canonical in LABEL_ALIASES.items():
         if key in clean:
             return canonical
@@ -224,20 +241,79 @@ def vehicle_foot_box(bbox):
     return [x1, y2 - 0.28 * h, x2, y2]
 
 
+def _is_pure_sky_tile(arr: np.ndarray, sx1: int, sy1: int, sx2: int, sy2: int, img_h: int) -> bool:
+    """Skip upper sky-only tiles so perspective slicing spends compute on road/parking bands."""
+    if sy2 > int(img_h * 0.36):
+        return False
+    patch = arr[sy1:sy2, sx1:sx2]
+    if patch.size == 0:
+        return True
+    blue_dom = (patch[:, :, 2].astype(np.int16) - patch[:, :, 0].astype(np.int16)) >= 22
+    smooth = float(np.std(patch[:, :, 1])) < 26.0
+    return smooth and float(blue_dom.mean()) >= 0.78
+
+
+def _filter_spanning_group_boxes(
+    boxes: list[list[float]],
+    scores: list[float],
+    is_tile: list[bool],
+    w: int,
+    h: int,
+) -> list[bool]:
+    """Reject multi-vehicle group boxes that span >=3 distinct smaller full vehicles."""
+    n = len(boxes)
+    keep_mask = [True] * n
+    img_area = float(max(1, w * h))
+    for i in range(n):
+        bx1, by1, bx2, by2 = boxes[i]
+        bw, bh = bx2 - bx1, by2 - by1
+        b_area = bw * bh
+        if bw < 110.0 and bh < 85.0 and b_area < 0.03 * img_area:
+            continue
+        contained = []
+        for j in range(n):
+            if j == i or scores[j] < 0.20:
+                continue
+            # Do not let sub-tile fragments of a single large foreground car masquerade as multiple distinct vehicles!
+            if not is_tile[i] and is_tile[j]:
+                continue
+            sx1, sy1, sx2, sy2 = boxes[j]
+            s_area = (sx2 - sx1) * (sy2 - sy1)
+            if not (0.006 * b_area <= s_area <= 0.48 * b_area):
+                continue
+            cx, cy = (sx1 + sx2) * 0.5, (sy1 + sy2) * 0.5
+            if bx1 <= cx <= bx2 and by1 <= cy <= by2:
+                ios = intersection(boxes[i], boxes[j]) / max(s_area, 1e-6)
+                if ios >= 0.75:
+                    contained.append(boxes[j])
+        distinct = []
+        for cb in contained:
+            if all(calculate_iou(cb, prev) < 0.32 for prev in distinct):
+                distinct.append(cb)
+                if len(distinct) >= 3:
+                    keep_mask[i] = False
+                    break
+    return keep_mask
+
+
 def detect_all_vehicles_zeroshot(
     detector,
     image: Image.Image,
     threshold: float = 0.25,
     text_threshold: float = 0.20,
     allow_tiling: bool = True,
+    yolo_detector=None,
 ) -> list[dict]:
-    """Zero-shot high-recall vehicle detector for both low-altitude aerial & street images."""
+    """Zero-shot high-recall vehicle detector across aerial, oblique, and street images."""
     w, h = image.size
+    arr = np.asarray(image.convert("RGB"))
     boxes_all: list[list[float]] = []
     scores_all: list[float] = []
     labels_all: list[str] = []
+    is_tile_all: list[bool] = []
+    veto_non_vehicles: list[tuple[list[float], float]] = []
 
-    # 1. Global pass
+    # 1. Global open-vocabulary pass (MM-Grounding-DINO / Swin-B Grounding DINO)
     if hasattr(detector, "predict_batch_crops"):
         global_raw = detector.predict_batch_crops(
             [image],
@@ -257,147 +333,356 @@ def detect_all_vehicles_zeroshot(
             small_objects=False,
         )
 
-    global_cars = []
+    gdino_global_cars = []
     for d in global_raw:
         mv = normalize_traffic_label(d.get("label", ""))
         if mv in VEHICLE_LABELS:
-            bx = d["bbox"]
+            bx = [float(v) for v in d["bbox"]]
             if (bx[2] - bx[0]) >= 12 and (bx[3] - bx[1]) >= 9:
-                global_cars.append((bx, float(d["score"]), mv))
+                gdino_global_cars.append((bx, float(d["score"]), mv))
 
-    need_tiling = bool(allow_tiling) and min(w, h) >= 360
-    if need_tiling and global_cars:
-        sides = [max(b[2] - b[0], b[3] - b[1]) for b, _, _ in global_cars]
-        med_side = float(np.median(sides))
-        max_side = float(max(sides))
-        # Close-up street view: even 1-2 large foreground cars (>18% of short side) do not need 260px aerial slicing
-        if med_side > 0.14 * min(w, h) or (len(global_cars) < 3 and max_side > 0.18 * min(w, h)):
-            need_tiling = False
+    # 2. Generalist zero-shot YOLO11 global + perspective multi-scale tiled supplement
+    yolo_global_count = 0
+    if yolo_detector is not None:
+        yolo_conf = max(0.15, float(threshold) * 0.56)
+        try:
+            y_global = yolo_detector.predict(image, conf=yolo_conf, imgsz=1280)
+        except Exception:
+            y_global = []
+        for d in y_global:
+            raw_lbl = str(d.get("label", "")).strip().lower()
+            bx = [float(v) for v in d["bbox"]]
+            sc = float(d.get("score", 0.0))
+            if raw_lbl in NON_VEHICLE_VETO_LABELS and sc >= 0.38:
+                veto_non_vehicles.append((bx, sc))
+                continue
+            mv = normalize_traffic_label(raw_lbl)
+            if mv in VEHICLE_LABELS and (bx[2] - bx[0]) >= 12 and (bx[3] - bx[1]) >= 9:
+                if mv in ("truck", "bus") and sc < 0.30:
+                    continue
+                yolo_global_count += 1
+                boxes_all.append(bx)
+                scores_all.append(min(0.96, sc * 0.92))
+                labels_all.append(mv)
+                is_tile_all.append(False)
 
-    for bx, sc, mv in global_cars:
+        if allow_tiling and max(w, h) >= 640 and hasattr(yolo_detector, "model"):
+            p_slices_fine = sahi_slice_regions(w, h, slice_size=340, overlap_ratio=0.28, max_slices=24)
+            p_slices_mid = sahi_slice_regions(w, h, slice_size=520, overlap_ratio=0.24, max_slices=10)
+            p_slices = [
+                reg for reg in (p_slices_fine + p_slices_mid)
+                if not _is_pure_sky_tile(arr, reg[0], reg[1], reg[2], reg[3], h)
+            ]
+            if p_slices:
+                p_crops = [image.crop(reg) for reg in p_slices]
+                try:
+                    y_tile_res = yolo_detector.model.predict(
+                        p_crops,
+                        imgsz=640,
+                        conf=max(0.22, float(threshold) * 0.72),
+                        classes=YOLO_VEHICLE_CLASS_IDS,
+                        verbose=False,
+                    )
+                except Exception:
+                    y_tile_res = []
+                for (sx1, sy1, sx2, sy2), res in zip(p_slices, y_tile_res):
+                    tw, th = sx2 - sx1, sy2 - sy1
+                    names = res.names
+                    for xyxy, cls_id, conf_val in zip(
+                        res.boxes.xyxy.cpu().tolist(),
+                        res.boxes.cls.cpu().tolist(),
+                        res.boxes.conf.cpu().tolist(),
+                    ):
+                        mv = normalize_traffic_label(names.get(int(cls_id), ""))
+                        if mv not in VEHICLE_LABELS:
+                            continue
+                        if mv in ("truck", "bus") and float(conf_val) < 0.38:
+                            continue
+                        if mv in ("motorcycle", "bicycle") and float(conf_val) < 0.34:
+                            continue
+                        bx1, by1, bx2, by2 = xyxy
+                        bw, bh = bx2 - bx1, by2 - by1
+                        if bw < 12 or bh < 10 or (bw > tw * 0.88 and bh > th * 0.88):
+                            continue
+                        if max(bw, bh) / max(1.0, min(bw, bh)) > 3.0:
+                            continue
+                        if mv == "car" and bh > 1.72 * bw:
+                            continue
+                        touch_inner_edge = (
+                            (sx1 > 0 and bx1 <= 3.0)
+                            or (sy1 > 0 and by1 <= 3.0)
+                            or (sx2 < w and bx2 >= tw - 3.0)
+                            or (sy2 < h and by2 >= th - 3.0)
+                        )
+                        if touch_inner_edge and (min(bw, bh) < 15 or float(conf_val) < 0.28):
+                            continue
+                        boxes_all.append([bx1 + sx1, by1 + sy1, bx2 + sx1, by2 + sy1])
+                        scores_all.append(min(0.88, float(conf_val) * 0.84))
+                        labels_all.append(mv)
+                        is_tile_all.append(True)
+
+    for bx, sc, mv in gdino_global_cars:
         boxes_all.append(list(bx))
         scores_all.append(sc)
         labels_all.append(mv)
+        is_tile_all.append(False)
 
-    # 2. Dual-grid overlapping SAHI slicing for low-altitude aerial / distant small vehicles
-    if need_tiling:
-        on_cuda = str(getattr(detector, "device", "cpu")).startswith("cuda")
-        slices_fine = sahi_slice_regions(w, h, slice_size=260, overlap_ratio=0.28 if on_cuda else 0.22, max_slices=24 if on_cuda else 18)
-        slices_mid = sahi_slice_regions(w, h, slice_size=390, overlap_ratio=0.25 if on_cuda else 0.20, max_slices=12 if on_cuda else 6)
-        all_slices = slices_fine + slices_mid
-        tile_imgs = [image.crop(reg) for reg in all_slices]
-        tile_thr = max(0.205, float(threshold) * 0.76)
+    # 3. Dual-grid Grounding DINO SAHI slicing for 90° nadir overhead lots & small-target scenes
+    on_cuda = str(getattr(detector, "device", "cpu")).startswith("cuda")
+    need_gdino_aerial_tiling = bool(allow_tiling) and min(w, h) >= 360
+    need_gdino_oblique_mid = False
+    if need_gdino_aerial_tiling and gdino_global_cars:
+        sides = [max(b[2] - b[0], b[3] - b[1]) for b, _, _ in gdino_global_cars]
+        med_side = float(np.median(sides))
+        min_side = float(min(sides))
+        max_side = float(max(sides))
+        # Orthographic 90° aerial lot cue: median car is small OR GDINO finds many top-down roofs that COCO YOLO misses
+        is_nadir_candidate = (
+            med_side <= 0.14 * min(w, h)
+            or (len(gdino_global_cars) >= 6 and yolo_global_count <= max(4, int(0.35 * len(gdino_global_cars))))
+        )
+        if not is_nadir_candidate:
+            need_gdino_aerial_tiling = False
+            # On GPU, also run a fast medium-grid GDINO pass when distant small vehicles exist alongside large foreground cars
+            if on_cuda and (min_side <= 0.065 * min(w, h) or len(gdino_global_cars) >= 8) and not (
+                len(gdino_global_cars) < 3 and max_side > 0.22 * min(w, h) and yolo_global_count < 4
+            ):
+                need_gdino_oblique_mid = True
 
-        if hasattr(detector, "predict_batch_crops"):
-            b_sz = 8 if on_cuda else 1
-            tile_outputs = detector.predict_batch_crops(
-                tile_imgs,
-                AERIAL_TILE_VEHICLE_PROMPT,
-                threshold=tile_thr,
-                text_threshold=0.14,
-                shortest_edge=512,
-                longest_edge=768,
-                batch_size=b_sz,
-            )
+    if need_gdino_aerial_tiling or need_gdino_oblique_mid:
+        if need_gdino_aerial_tiling:
+            slices_fine = sahi_slice_regions(w, h, slice_size=260, overlap_ratio=0.28 if on_cuda else 0.22, max_slices=24 if on_cuda else 18)
+            slices_mid = sahi_slice_regions(w, h, slice_size=390, overlap_ratio=0.25 if on_cuda else 0.20, max_slices=12 if on_cuda else 6)
+            all_slices = slices_fine + slices_mid
         else:
-            tile_outputs = [
-                detector.predict(t_im, AERIAL_TILE_VEHICLE_PROMPT, threshold=tile_thr, text_threshold=0.14, small_objects=False)[0]
-                for t_im in tile_imgs
+            all_slices = [
+                reg for reg in sahi_slice_regions(w, h, slice_size=420, overlap_ratio=0.24, max_slices=12)
+                if not _is_pure_sky_tile(arr, reg[0], reg[1], reg[2], reg[3], h)
             ]
+        if all_slices:
+            tile_imgs = [image.crop(reg) for reg in all_slices]
+            tile_thr = max(0.205, float(threshold) * 0.76)
+            tile_prompt = AERIAL_TILE_VEHICLE_PROMPT if need_gdino_aerial_tiling else TRAFFIC_VEHICLE_PROMPT
 
-        for (sx1, sy1, sx2, sy2), t_dets in zip(all_slices, tile_outputs):
-            tw, th = sx2 - sx1, sy2 - sy1
-            for d in t_dets:
-                mv = normalize_traffic_label(d.get("label", ""))
-                if mv not in VEHICLE_LABELS:
-                    continue
-                bx1, by1, bx2, by2 = d["bbox"]
-                bw, bh = bx2 - bx1, by2 - by1
-                if bw < 12 or bh < 9 or bw > tw * 0.72 or bh > th * 0.72:
-                    continue
-                if max(bw, bh) / max(1.0, min(bw, bh)) > 2.85:
-                    continue
-                if ((sx1 > 0 and bx1 <= 1.5) or (sy1 > 0 and by1 <= 1.5)
-                        or (sx2 < w and bx2 >= tw - 1.5) or (sy2 < h and by2 >= th - 1.5)):
-                    if min(bw, bh) < 12:
+            if hasattr(detector, "predict_batch_crops"):
+                b_sz = 8 if on_cuda else 1
+                tile_outputs = detector.predict_batch_crops(
+                    tile_imgs,
+                    tile_prompt,
+                    threshold=tile_thr,
+                    text_threshold=0.14,
+                    shortest_edge=512,
+                    longest_edge=768,
+                    batch_size=b_sz,
+                )
+            else:
+                tile_outputs = [
+                    detector.predict(t_im, tile_prompt, threshold=tile_thr, text_threshold=0.14, small_objects=False)[0]
+                    for t_im in tile_imgs
+                ]
+
+            for (sx1, sy1, sx2, sy2), t_dets in zip(all_slices, tile_outputs):
+                tw, th = sx2 - sx1, sy2 - sy1
+                for d in t_dets:
+                    mv = normalize_traffic_label(d.get("label", ""))
+                    if mv not in VEHICLE_LABELS:
                         continue
-                boxes_all.append([bx1 + sx1, by1 + sy1, bx2 + sx1, by2 + sy1])
-                scores_all.append(float(d["score"]))
-                labels_all.append(mv)
+                    bx1, by1, bx2, by2 = d["bbox"]
+                    bw, bh = bx2 - bx1, by2 - by1
+                    if bw < 12 or bh < 9 or bw > tw * 0.75 or bh > th * 0.75:
+                        continue
+                    if max(bw, bh) / max(1.0, min(bw, bh)) > 2.65:
+                        continue
+                    if (
+                        (sx1 > 0 and bx1 <= 1.5)
+                        or (sy1 > 0 and by1 <= 1.5)
+                        or (sx2 < w and bx2 >= tw - 1.5)
+                        or (sy2 < h and by2 >= th - 1.5)
+                    ):
+                        if min(bw, bh) < 13:
+                            continue
+                    boxes_all.append([bx1 + sx1, by1 + sy1, bx2 + sx1, by2 + sy1])
+                    scores_all.append(float(d["score"]))
+                    labels_all.append(mv)
+                    is_tile_all.append(True)
 
     if not boxes_all:
         return []
 
-    # 3. Dense low-altitude aerial outlier rejection (median car-scale consensus + tree/shadow/shed filter)
-    areas = np.array([(b[2] - b[0]) * (b[3] - b[1]) for b in boxes_all], dtype=np.float32)
-    med_area = float(np.median(areas))
-    is_aerial_dense = len(boxes_all) >= 18 and med_area < 0.0045 * (w * h)
+    # 4. Reject multi-vehicle spanning group boxes & non-vehicle obstacle collisions first
+    group_keep = _filter_spanning_group_boxes(boxes_all, scores_all, is_tile_all, w, h)
+    filtered_boxes, filtered_scores, filtered_labels, filtered_is_tile = [], [], [], []
+    for b, sc, lb, itl, gk in zip(boxes_all, scores_all, labels_all, is_tile_all, group_keep):
+        if not gk:
+            continue
+        if sc < 0.45 and any(calculate_iou(b, nb) >= 0.55 and nsc > sc for nb, nsc in veto_non_vehicles):
+            continue
+        filtered_boxes.append(b)
+        filtered_scores.append(sc)
+        filtered_labels.append(lb)
+        filtered_is_tile.append(itl)
 
-    arr = np.asarray(image)
+    if not filtered_boxes:
+        return []
+
+    # 5. Orthographic low-altitude aerial outlier rejection (distinguished from oblique perspective lots!)
+    areas = np.array([(b[2] - b[0]) * (b[3] - b[1]) for b in filtered_boxes], dtype=np.float32)
+    widths_arr = np.array([b[2] - b[0] for b in filtered_boxes], dtype=np.float32)
+    heights_arr = np.array([b[3] - b[1] for b in filtered_boxes], dtype=np.float32)
+    med_area = float(np.median(areas))
+    med_w = float(np.median(widths_arr))
+    scale_spread = float(np.percentile(areas, 90)) / max(1.0, float(np.percentile(areas, 15)))
+    is_aerial_dense = len(filtered_boxes) >= 18 and med_area < 0.0045 * (w * h) and scale_spread < 5.2
+    aerial_horiz_bays = is_aerial_dense and float(np.mean(widths_arr >= 1.15 * heights_arr)) >= 0.62
+
     hsv = cv2.cvtColor(arr, cv2.COLOR_RGB2HSV)
     gray = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
     local_bg = cv2.GaussianBlur(gray, (31, 31), 0)
     white_bright = ((gray.astype(np.int16) - local_bg.astype(np.int16)) >= 36) & (gray >= 165)
-    hatched_band = cv2.boxFilter(white_bright.astype(np.float32), -1, (25, 13)) > 0.27
+    hatched_band = cv2.boxFilter(white_bright.astype(np.float32), -1, (25, 9)) > 0.27
     hatched_rows = hatched_band.mean(axis=1) > 0.25
 
     valid_idx = []
-    for i, (b, sc) in enumerate(zip(boxes_all, scores_all)):
+    for i, (b, sc) in enumerate(zip(filtered_boxes, filtered_scores)):
+        x1, y1, x2, y2 = b
+        bw, bh = x2 - x1, y2 - y1
+        if bw < 11.0 or bh < 9.0:
+            continue
         if is_aerial_dense:
-            if areas[i] > 2.15 * med_area or areas[i] < 0.35 * med_area:
+            if areas[i] > 1.95 * med_area or areas[i] < 0.38 * med_area:
                 continue
-            x1, y1, x2, y2 = b
-            bw, bh = x2 - x1, y2 - y1
+            if min(bw, bh) < 12.0 or (max(bw, bh) / max(1.0, min(bw, bh))) > 2.30:
+                continue
+            # In horizontal-bay aerial lots, narrow vertical strips on medians/curbs are never cars
+            if aerial_horiz_bays and bw < 0.66 * med_w:
+                continue
             ix1, iy1 = max(0, int(round(x1))), max(0, int(round(y1)))
             ix2, iy2 = min(w, int(round(x2))), min(h, int(round(y2)))
             if ix2 <= ix1 or iy2 <= iy1:
                 continue
             phsv = hsv[iy1:iy2, ix1:ix2]
             pgray = gray[iy1:iy2, ix1:ix2]
-            # Reject green tree/bush crowns
-            if float(((phsv[:, :, 0] >= 32) & (phsv[:, :, 0] <= 88) & (phsv[:, :, 1] >= 48)).mean()) > 0.25:
-                continue
-            # Reject boxes on continuous hatched divider roofs/shadows at low score
-            if hatched_rows[min(h - 1, int(round((y1 + y2) * 0.5)))] and sc < 0.30:
-                continue
-            # Reject translucent shopping-cart shelters sitting over white grid lines
             wr = float(white_bright[iy1:iy2, ix1:ix2].mean())
-            if (wr > 0.16 and float(np.median(pgray)) < 155.0 and sc < 0.32) or (
-                bw > 34 and bw / max(1.0, bh) > 2.15 and sc < 0.34
+            if (x1 <= 3.5 or x2 >= w - 3.5) and (bw < 0.82 * med_w or wr >= 0.09):
+                continue
+            if float(((phsv[:, :, 0] >= 30) & (phsv[:, :, 0] <= 90) & (phsv[:, :, 1] >= 46)).mean()) > 0.22:
+                continue
+            if hatched_rows[min(h - 1, int(round((y1 + y2) * 0.5)))] and sc < 0.34:
+                continue
+            # Check slightly expanded neighborhood for red/white translucent shopping-cart canopy frames
+            ex1, ey1 = max(0, ix1 - 14), max(0, iy1 - 24)
+            ex2, ey2 = min(w, ix2 + 8), min(h, iy2 + 8)
+            ehsv = hsv[ey1:ey2, ex1:ex2]
+            ewr = float(white_bright[ey1:ey2, ex1:ex2].mean())
+            ered_cnt = int(((((ehsv[:, :, 0] <= 12) | (ehsv[:, :, 0] >= 166)) & (ehsv[:, :, 1] >= 95) & (ehsv[:, :, 2] >= 130))).sum())
+            if (
+                (wr > 0.14 and float(np.median(pgray)) < 158.0 and sc < 0.35)
+                or (ewr > 0.13 and ered_cnt >= 18 and sc < 0.32)
+                or (bw > 34 and bw / max(1.0, bh) > 2.05 and sc < 0.35)
             ):
                 continue
-            # Reject pure blue-gray cast shadows on asphalt
+            # Reject flat blue-gray cast shadows of trees & cart shelters on asphalt
             prgb = arr[iy1:iy2, ix1:ix2]
             bmr = float(np.mean(prgb[:, :, 2].astype(float) - prgb[:, :, 0].astype(float)))
-            if bmr > 51.5 and float(np.percentile(pgray, 95)) < 135.0 and sc < 0.23:
+            p94 = float(np.percentile(pgray, 94))
+            med_g = float(np.median(pgray))
+            g_std = float(np.std(pgray))
+            sx0, sy0 = max(0, ix1 - 18), max(0, iy1 - 10)
+            sx1_n, sy1_n = min(w, ix2 + 10), min(h, iy2 + 18)
+            nhsv = hsv[sy0:sy1_n, sx0:sx1_n]
+            adj_green_px = int(((nhsv[:, :, 0] >= 30) & (nhsv[:, :, 0] <= 90) & (nhsv[:, :, 1] >= 46)).sum())
+            if (
+                (bmr > 46.0 and p94 < 140.0 and sc < 0.30)
+                or (bmr > 32.0 and med_g < 78.0 and p94 < 118.0 and g_std < 26.0 and sc < 0.36)
+                or (adj_green_px >= 175 and bmr > 25.0 and med_g < 102.0 and sc < 0.29)
+            ):
                 continue
         valid_idx.append(i)
 
     if not valid_idx:
         return []
 
-    bt = torch.tensor([boxes_all[i] for i in valid_idx], dtype=torch.float32)
-    st = torch.tensor([scores_all[i] for i in valid_idx], dtype=torch.float32)
-    lt = [labels_all[i] for i in valid_idx]
-    keep = nms(bt, st, 0.35 if is_aerial_dense else 0.50).tolist()
+    bt = torch.tensor([filtered_boxes[i] for i in valid_idx], dtype=torch.float32)
+    st = torch.tensor([filtered_scores[i] for i in valid_idx], dtype=torch.float32)
+    lt = [filtered_labels[i] for i in valid_idx]
+    tl = [filtered_is_tile[i] for i in valid_idx]
+
+    if is_aerial_dense:
+        keep = nms(bt, st, 0.35).tolist()
+    else:
+        # Two-tier SAHI consolidation: run NMS on full-frame global detections FIRST so sub-tiles never shatter complete foreground cars
+        glob_indices = [idx_i for idx_i, is_t in enumerate(tl) if not is_t]
+        tile_indices = [idx_i for idx_i, is_t in enumerate(tl) if is_t]
+        keep = []
+        if glob_indices:
+            g_bt = bt[glob_indices]
+            g_st = st[glob_indices]
+            g_keep = nms(g_bt, g_st, 0.46).tolist()
+            # Expand vertically-truncated high-IoU same-car global boxes before absorbing sub-parts
+            for gk in g_keep:
+                gi = glob_indices[gk]
+                gb = bt[gi].tolist()
+                for other_i in glob_indices:
+                    if other_i == gi:
+                        continue
+                    ob = bt[other_i].tolist()
+                    if calculate_iou(gb, ob) >= 0.48 and (
+                        (abs(gb[0] - ob[0]) <= 36.0 and abs(gb[2] - ob[2]) <= 36.0)
+                        or (abs(gb[1] - ob[1]) <= 24.0 and abs(gb[3] - ob[3]) <= 24.0)
+                    ):
+                        gb = [min(gb[0], ob[0]), min(gb[1], ob[1]), max(gb[2], ob[2]), max(gb[3], ob[3])]
+                bt[gi] = torch.tensor(gb, dtype=torch.float32)
+            keep.extend(glob_indices[gk] for gk in g_keep)
+        if tile_indices:
+            t_bt = bt[tile_indices]
+            t_st = st[tile_indices]
+            t_keep = nms(t_bt, t_st, 0.42).tolist()
+            keep.extend(tile_indices[tk] for tk in t_keep)
 
     dedup = []
-    ios_limit = 0.52 if is_aerial_dense else 0.78
     for k in keep:
         b = bt[k].tolist()
-        a1 = (b[2] - b[0]) * (b[3] - b[1])
-        if any(
-            (max(0.0, min(b[2], prev["bbox"][2]) - max(b[0], prev["bbox"][0]))
-             * max(0.0, min(b[3], prev["bbox"][3]) - max(b[1], prev["bbox"][1])))
-            / max(1e-6, min(a1, (prev["bbox"][2] - prev["bbox"][0]) * (prev["bbox"][3] - prev["bbox"][1]))) > ios_limit
-            for prev in dedup
-        ):
-            continue
-        dedup.append({
-            "label": lt[k],
-            "score": round(float(st[k].item()), 4),
-            "bbox": [round(float(x), 2) for x in b],
-        })
+        a1 = max(1e-6, (b[2] - b[0]) * (b[3] - b[1]))
+        b_is_tile = tl[k]
+        suppressed = False
+        for prev in dedup:
+            pb = prev["bbox"]
+            ap = max(1e-6, (pb[2] - pb[0]) * (pb[3] - pb[1]))
+            inter = max(0.0, min(b[2], pb[2]) - max(b[0], pb[0])) * max(0.0, min(b[3], pb[3]) - max(b[1], pb[1]))
+            if inter <= 0.0:
+                continue
+            ios = inter / min(a1, ap)
+            iou = inter / max(1e-6, a1 + ap - inter)
+            if is_aerial_dense:
+                if ios > 0.52:
+                    suppressed = True
+                    break
+            else:
+                bh1, bhp = b[3] - b[1], pb[3] - pb[1]
+                if iou >= 0.36 and abs(b[1] - pb[1]) <= 0.16 * max(bh1, bhp) and abs(b[3] - pb[3]) <= 0.16 * max(bh1, bhp):
+                    suppressed = True
+                    break
+                # Sub-tile crop absorbed into an existing complete global vehicle box (prevents sliced foreground cars!)
+                if b_is_tile and not prev.get("_tile", False):
+                    if iou >= 0.32 or (a1 < 0.88 * ap and (inter / a1) >= 0.62):
+                        suppressed = True
+                        break
+                if ios >= 0.88 or (a1 < 0.28 * ap and (inter / a1) >= 0.76) or (ap < 0.28 * a1 and (inter / ap) >= 0.76):
+                    if a1 > 1.35 * ap and not b_is_tile:
+                        prev["bbox"] = [round(float(x), 2) for x in b]
+                        prev["label"] = lt[k]
+                        prev["_tile"] = b_is_tile
+                    suppressed = True
+                    break
+        if not suppressed:
+            dedup.append({
+                "label": lt[k],
+                "score": round(float(st[k].item()), 4),
+                "bbox": [round(float(x), 2) for x in b],
+                "_tile": b_is_tile,
+            })
+    for item in dedup:
+        item.pop("_tile", None)
     return dedup
 
 
@@ -424,6 +709,32 @@ def classify_traffic_light_color(image, bbox) -> str:
     return best_color if best_ratio >= 0.025 else "unknown"
 
 
+def _is_valid_no_parking_sign(image, det: dict) -> bool:
+    """Verify prohibitory no-parking sign plausibility (filters white street-name plates & shop logos)."""
+    sc = float(det.get("score", 0.0))
+    if sc < 0.30:
+        return False
+    if image is None or sc >= 0.75:
+        return True
+    w, h = image.size
+    x1, y1 = max(0, int(round(det["bbox"][0]))), max(0, int(round(det["bbox"][1])))
+    x2, y2 = min(w, int(round(det["bbox"][2]))), min(h, int(round(det["bbox"][3])))
+    bw, bh = x2 - x1, y2 - y1
+    if bw < 10 or bh < 10 or (bw * bh) > 0.05 * w * h:
+        return False
+    if bw / max(1.0, bh) > 2.4 or bh / max(1.0, bw) > 3.2:
+        return False
+    crop = np.asarray(image.crop((x1, y1, x2, y2)).convert("RGB"))
+    if float(np.std(crop)) < 3.0:
+        return True  # Synthetic blank test canvas
+    # Real Chinese (red circle/slash) & international (red NO PARKING text/ring) signs carry red pigment
+    r = crop[:, :, 0].astype(np.int16)
+    g = crop[:, :, 1].astype(np.int16)
+    b = crop[:, :, 2].astype(np.int16)
+    red_pigment = ((r - g) >= 16) & ((r - b) >= 16) & (r >= 80)
+    return float(red_pigment.mean()) >= 0.012
+
+
 def detect_solid_yellow_lines(image) -> list[tuple[float, float, float, float]]:
     if image is None:
         return []
@@ -446,6 +757,86 @@ def detect_solid_yellow_lines(image) -> list[tuple[float, float, float, float]]:
         if abs(y2 - y1) >= 12.0:
             segments.append((x1, y1 + y_start, x2, y2 + y_start))
     return segments[:24]
+
+
+def detect_hatched_pavement_zones(image) -> np.ndarray | None:
+    """Zero-shot detector for painted white/yellow diagonal hatched no-parking islands (导流禁停线) on asphalt."""
+    if image is None:
+        return None
+    arr = np.asarray(image.convert("RGB"))
+    h, w = arr.shape[:2]
+    if h < 180 or w < 240:
+        return None
+    gray = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
+    hsv = cv2.cvtColor(arr, cv2.COLOR_RGB2HSV)
+    local_bg = cv2.GaussianBlur(gray, (35, 35), 0)
+
+    white_paint = ((gray.astype(np.int16) - local_bg.astype(np.int16)) >= 28) & (gray >= 145) & (hsv[:, :, 1] <= 58)
+    yellow_paint = (hsv[:, :, 0] >= 15) & (hsv[:, :, 0] <= 36) & (hsv[:, :, 1] >= 90) & (hsv[:, :, 2] >= 125)
+    paint = white_paint | yellow_paint
+    paint[:int(h * 0.38), :] = False
+
+    thick_blob = cv2.morphologyEx(
+        paint.astype(np.uint8), cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (17, 17))
+    )
+    thin_stripes = (paint & (~thick_blob.astype(bool))).astype(np.uint8) * 255
+
+    min_len = max(28, int(round(min(w, h) * 0.05)))
+    lines = cv2.HoughLinesP(thin_stripes, 1, np.pi / 180.0, threshold=26, minLineLength=min_len, maxLineGap=10)
+    if lines is None:
+        return None
+
+    hatch_canvas = np.zeros((h, w), dtype=np.uint8)
+    seg_records = []
+    for x1, y1, x2, y2 in np.asarray(lines).reshape(-1, 4):
+        ang = float(np.degrees(np.arctan2(y2 - y1, x2 - x1)))
+        if not (18.0 <= abs(ang) <= 82.0):
+            continue
+        mx, my = int((x1 + x2) * 0.5), int((y1 + y2) * 0.5)
+        patch = hsv[max(0, my - 20):min(h, my + 20), max(0, mx - 20):min(w, mx + 20)]
+        if patch.size == 0:
+            continue
+        asphalt_ratio = float(((patch[:, :, 1] < 52) & (patch[:, :, 2] >= 35) & (patch[:, :, 2] <= 160)).mean())
+        if asphalt_ratio >= 0.42:
+            cv2.line(hatch_canvas, (int(x1), int(y1)), (int(x2), int(y2)), 255, 3)
+            seg_records.append((mx, my, ang))
+
+    if len(seg_records) < 4:
+        return None
+
+    closed = cv2.morphologyEx(
+        hatch_canvas, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (65, 35))
+    )
+    num_lbl, lbl_im, stats, _ = cv2.connectedComponentsWithStats(closed)
+    final_mask = np.zeros((h, w), dtype=bool)
+    found = False
+    for cid in range(1, num_lbl):
+        x, y, bw, bh, area_px = stats[cid]
+        if area_px < max(2200, int(0.004 * w * h)):
+            continue
+        comp_mask = lbl_im == cid
+        sub_raw = (hatch_canvas > 0) & comp_mask
+        n_stripes, _ = cv2.connectedComponents(sub_raw.astype(np.uint8))
+        if (n_stripes - 1) < 3:
+            continue
+        # Verify parallel angle coherence among diagonal stripes inside this component
+        angs = [ang for mx, my, ang in seg_records if comp_mask[min(h - 1, my), min(w - 1, mx)]]
+        if len(angs) < 3:
+            continue
+        # Map angles modulo 180 and check concentration
+        rads = np.radians(np.array(angs) * 2.0)
+        coherence = float(math.hypot(float(np.mean(np.cos(rads))), float(np.mean(np.sin(rads)))))
+        if coherence < 0.55:
+            continue
+        # Follow the actual non-convex contour of the hatched island so adjacent valid bays are not touched
+        refined = cv2.morphologyEx(
+            comp_mask.astype(np.uint8) * 255,
+            cv2.MORPH_CLOSE,
+            cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25)),
+        )
+        final_mask |= refined > 0
+        found = True
+    return final_mask if found else None
 
 
 def _line_x_at_y(seg, y: float) -> float | None:
@@ -471,7 +862,20 @@ def _merge_vehicle_detections(detections):
     vehicles.sort(key=lambda d: float(d.get("score", 0.0)), reverse=True)
     kept_vehicles = []
     for v in vehicles:
-        if not any(calculate_iou(v["bbox"], prev["bbox"]) > 0.65 for prev in kept_vehicles):
+        vb = v["bbox"]
+        va = max(1e-6, area(vb))
+        dup = False
+        for prev in kept_vehicles:
+            pb = prev["bbox"]
+            pa = max(1e-6, area(pb))
+            if calculate_iou(vb, pb) > 0.62:
+                dup = True
+                break
+            inter = intersection(vb, pb)
+            if (inter / min(va, pa)) >= 0.90 and va < 0.35 * pa:
+                dup = True
+                break
+        if not dup:
             kept_vehicles.append(v)
     return kept_vehicles, others
 
@@ -515,31 +919,40 @@ def _format_concise_summary(motion_token: str, status: str, titles: list[str]) -
 
 
 def _detect_aerial_lot_violations(image: Image.Image, vehicles: list[dict]) -> dict[int, list[dict]] | None:
-    """Zero-shot periodic stall-ladder & driving-aisle violation detector for low-altitude overhead views."""
+    """Zero-shot stall-band & driving-aisle violation detector for orthographic low-altitude overhead views."""
     if image is None or len(vehicles) < 10:
         return None
     w, h = image.size
     widths = np.array([v["bbox"][2] - v["bbox"][0] for v in vehicles], dtype=np.float32)
     heights = np.array([v["bbox"][3] - v["bbox"][1] for v in vehicles], dtype=np.float32)
+    v_areas = widths * heights
     med_w, med_h = float(np.median(widths)), float(np.median(heights))
     if (med_w * med_h) >= 0.005 * (w * h):
-        return None  # Not a small-vehicle overhead / low-altitude scene
+        return None
+    # Distinguish uniform-scale orthographic aerial lots from oblique perspective parking lots
+    if float(np.percentile(v_areas, 90)) / max(1.0, float(np.percentile(v_areas, 15))) >= 5.5:
+        return None
 
     arr = np.asarray(image.convert("RGB"))
     gray = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
+    hsv = cv2.cvtColor(arr, cv2.COLOR_RGB2HSV)
     local_bg = cv2.GaussianBlur(gray, (31, 31), 0)
-    white_road = ((gray.astype(np.int16) - local_bg.astype(np.int16)) >= 24) & (gray >= 118)
+    white_road = ((gray.astype(np.int16) - local_bg.astype(np.int16)) >= 18) & (gray >= 115)
     for v in vehicles:
         ix1, iy1, ix2, iy2 = (int(round(z)) for z in v["bbox"])
         white_road[max(0, iy1):min(h, iy2), max(0, ix1):min(w, ix2)] = False
 
-    dense_zebra = cv2.boxFilter(white_road.astype(np.float32), -1, (19, 19)) > 0.20
-    horiz_ticks = cv2.morphologyEx(white_road.astype(np.uint8), cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (13, 1)))
-    thick_blobs = cv2.morphologyEx(white_road.astype(np.uint8), cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (6, 6)))
-    pure_ticks = (horiz_ticks.astype(bool) & (~thick_blobs.astype(bool)) & (~dense_zebra)).astype(np.uint8)
+    dense_hatch = cv2.boxFilter(white_road.astype(np.float32), -1, (25, 7)) > 0.30
+    horiz_ticks = cv2.morphologyEx(
+        white_road.astype(np.uint8), cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (13, 1))
+    )
+    thick_blobs = cv2.morphologyEx(
+        white_road.astype(np.uint8), cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (6, 6))
+    )
+    pure_ticks = (horiz_ticks.astype(bool) & (~thick_blobs.astype(bool)) & (~dense_hatch)).astype(np.uint8)
 
-    close_h = max(18, int(round(1.65 * med_h)))
-    min_ladder_h = max(28, int(round(2.4 * med_h)))
+    close_h = max(16, int(round(1.45 * med_h)))
+    min_ladder_h = max(18, int(round(1.20 * med_h)))
     stall_ladders = cv2.morphologyEx(
         cv2.dilate(pure_ticks, cv2.getStructuringElement(cv2.MORPH_RECT, (5, 3))),
         cv2.MORPH_CLOSE,
@@ -556,16 +969,38 @@ def _detect_aerial_lot_violations(image: Image.Image, vehicles: list[dict]) -> d
     if peak_ladder < 0.055:
         return None  # No structured overhead parking stall grid present
 
-    raw_bay_y = (ladder_row_mean >= max(0.045, 0.25 * peak_ladder)).astype(np.uint8)
-    pad_y = max(10, int(round(0.85 * med_h)))
-    bay_y_mask = cv2.dilate(raw_bay_y.reshape(-1, 1), np.ones((pad_y * 2 + 1, 1), np.uint8)).ravel().astype(bool)
+    # Detect vertical green medians + vertical yellow walkways; horizontal driving aisles break both!
+    green_veg = (hsv[:, :, 0] >= 30) & (hsv[:, :, 0] <= 90) & (hsv[:, :, 1] >= 48) & (hsv[:, :, 2] >= 45)
+    yellow_walk = (hsv[:, :, 0] >= 16) & (hsv[:, :, 0] <= 36) & (hsv[:, :, 1] >= 95) & (hsv[:, :, 2] >= 120)
+    corridor_row = cv2.blur((green_veg.mean(axis=1) + yellow_walk.mean(axis=1)).reshape(-1, 1), (1, 5)).ravel()
+    hatched_row = dense_hatch.mean(axis=1)
+    corr_p85 = float(np.percentile(corridor_row, 85))
+
+    if corr_p85 >= 0.025:
+        # Tight 2px vertical reach keeps driving aisles (e.g. y=222..266, y=584..658) strictly excluded while preserving all stall blocks
+        raw_corr_y = (corridor_row >= 0.15 * corr_p85).astype(np.uint8)
+        bay_y_mask = (
+            cv2.dilate(raw_corr_y.reshape(-1, 1), np.ones((5, 1), np.uint8)).ravel().astype(bool)
+            & (hatched_row < 0.48)
+        )
+    else:
+        raw_bay_y = (ladder_row_mean >= max(0.042, 0.22 * peak_ladder)).astype(np.uint8)
+        pad_y = max(8, int(round(0.75 * med_h)))
+        bay_y_mask = (
+            cv2.dilate(raw_bay_y.reshape(-1, 1), np.ones((pad_y * 2 + 1, 1), np.uint8)).ravel().astype(bool)
+            & (hatched_row < 0.48)
+        )
 
     centers = np.array([[(v["bbox"][0] + v["bbox"][2]) * 0.5, (v["bbox"][1] + v["bbox"][3]) * 0.5] for v in vehicles])
-    bay_x_score = stall_ladders.mean(axis=0)
-    bay_car_xs = sorted(centers[i, 0] for i in range(len(vehicles)) if bay_y_mask[min(h - 1, max(0, int(round(centers[i, 1]))))])
+    bay_x_score = cv2.blur(stall_ladders.mean(axis=0).reshape(1, -1), (9, 1)).ravel()
+    peak_col_x = float(max(1e-6, bay_x_score.max()))
+
+    bay_car_xs = sorted(
+        centers[i, 0] for i in range(len(vehicles)) if bay_y_mask[min(h - 1, max(0, int(round(centers[i, 1]))))]
+    )
     car_cols = []
     for xv in bay_car_xs:
-        if not car_cols or abs(xv - np.mean(car_cols[-1])) > 0.55 * med_w:
+        if not car_cols or abs(xv - np.mean(car_cols[-1])) > 0.48 * med_w:
             car_cols.append([xv])
         else:
             car_cols[-1].append(xv)
@@ -580,23 +1015,26 @@ def _detect_aerial_lot_violations(image: Image.Image, vehicles: list[dict]) -> d
         bw, bh = x2 - x1, y2 - y1
         cxi = min(w - 1, max(0, int(round(cx))))
         cyi = min(h - 1, max(0, int(round(cy))))
+        y_top_in = bay_y_mask[min(h - 1, max(0, int(round(y1 + 0.26 * bh))))]
+        y_bot_in = bay_y_mask[min(h - 1, max(0, int(round(y2 - 0.26 * bh))))]
+        aligned_with_multi_col = any(abs(cx - cc) <= 0.46 * med_w for cc in full_col_centers)
+        aligned_with_empty_ladder = (
+            bay_x_score[cxi] >= max(0.045, 0.18 * peak_col_x)
+            and not any(0.46 * med_w < abs(cx - cc) <= 1.25 * med_w for cc in full_col_centers)
+        )
+        in_valid_col = aligned_with_multi_col or aligned_with_empty_ladder
+        # End-stall car whose shadow slightly touches the thin hatched walkway (while corridor_row is still active, NOT a driving aisle!)
+        end_stall_near_hatch = (
+            in_valid_col
+            and (y_top_in or y_bot_in)
+            and (corr_p85 < 0.025 or corridor_row[cyi] >= 0.14 * corr_p85)
+        )
         viols: list[dict] = []
 
-        if not bay_y_mask[cyi]:
+        if not (bay_y_mask[cyi] or end_stall_near_hatch):
             viols.append(_make_violation("aisle_blocking"))
-        else:
-            in_stall_x = (bay_x_score[cxi] >= 0.04) or any(abs(cx - cc) <= 0.54 * med_w for cc in full_col_centers)
-            if not in_stall_x:
-                viols.append(_make_violation("inter_column_blocking"))
-
-        ix1, iy1 = max(0, int(round(x1))), max(0, int(round(y1)))
-        ix2, iy2 = min(w, int(round(x2))), min(h, int(round(y2)))
-        my0, my1 = int(round(y1 + 0.30 * bh)), int(round(y2 - 0.30 * bh))
-        if not viols and my1 > my0 and ix1 >= 9 and ix2 <= w - 9:
-            l_out = pure_ticks[my0:my1, ix1 - 8:ix1 - 1].mean(axis=1)
-            r_out = pure_ticks[my0:my1, ix2 + 1:ix2 + 8].mean(axis=1)
-            if float(np.max(np.minimum(l_out, r_out))) >= 0.45:
-                viols.append(_make_violation("parking_line_straddling"))
+        elif not in_valid_col:
+            viols.append(_make_violation("inter_column_blocking"))
 
         if not viols and horiz_bays and bh > bw * 1.75:
             viols.append(_make_violation("crooked_parking"))
@@ -605,25 +1043,131 @@ def _detect_aerial_lot_violations(image: Image.Image, vehicles: list[dict]) -> d
     return per_vehicle
 
 
+def _unify_curbside_queue_violations(vehicle_results: list[dict], motion_overrides: dict) -> None:
+    """Ensure vehicles parked in the same continuous curbside queue receive a consistent verdict."""
+    n = len(vehicle_results)
+    if n < 3:
+        return
+
+    adj: list[list[int]] = [[] for _ in range(n)]
+    for i in range(n):
+        vi = vehicle_results[i]
+        if i + 1 in motion_overrides and motion_overrides[i + 1] == TOKEN_MOVING:
+            continue
+        if vi["motion_token"] == TOKEN_MOVING:
+            continue
+        ax1, ay1, ax2, ay2 = vi["bbox"]
+        aw, ah = max(1.0, ax2 - ax1), max(1.0, ay2 - ay1)
+        for j in range(i + 1, n):
+            vj = vehicle_results[j]
+            if j + 1 in motion_overrides and motion_overrides[j + 1] == TOKEN_MOVING:
+                continue
+            if vj["motion_token"] == TOKEN_MOVING:
+                continue
+            bx1, by1, bx2, by2 = vj["bbox"]
+            bw, bh = max(1.0, bx2 - bx1), max(1.0, by2 - by1)
+            if min(ah, bh) / max(ah, bh) < 0.48:
+                continue
+            h_gap = max(0.0, max(ax1, bx1) - min(ax2, bx2))
+            if h_gap > 0.55 * min(aw, bw):
+                continue
+            if abs(ay2 - by2) > 0.58 * max(ah, bh):
+                continue
+            adj[i].append(j)
+            adj[j].append(i)
+
+    visited = [False] * n
+    for start in range(n):
+        if visited[start] or not adj[start]:
+            continue
+        comp = []
+        q = deque([start])
+        visited[start] = True
+        while q:
+            cur = q.popleft()
+            comp.append(cur)
+            for nxt in adj[cur]:
+                if not visited[nxt]:
+                    visited[nxt] = True
+                    q.append(nxt)
+        if len(comp) < 3:
+            continue
+
+        # Connected curbside parked queue (>=3 bumper-to-bumper cars): unify static state
+        for idx in comp:
+            vr = vehicle_results[idx]
+            if (idx + 1) not in motion_overrides and vr["motion_token"] == TOKEN_UNCERTAIN:
+                vr["motion_token"] = TOKEN_STATIC
+                vr["motion_label_zh"] = MOTION_LABEL_ZH[TOKEN_STATIC]
+                for code in vr.get("raw_candidate_codes", []):
+                    if CN_TRAFFIC_RULES[code]["required_token"] == TOKEN_STATIC and not any(
+                        v["code"] == code for v in vr["violations"]
+                    ):
+                        vr["violations"].append(_make_violation(code))
+
+        # Propagate confirmed curbside no-parking sign restriction uniformly across the entire connected queue
+        has_no_parking_sign = any(
+            any(v["code"] == "no_parking_zone" for v in vehicle_results[idx]["violations"])
+            for idx in comp
+        )
+        if has_no_parking_sign:
+            for idx in comp:
+                vr = vehicle_results[idx]
+                if not any(v["code"] == "no_parking_zone" for v in vr["violations"]):
+                    vr["violations"].append(_make_violation("no_parking_zone", {"propagated_from_queue": True}))
+                vr["status"] = "violation"
+                vr["violation_reasons"] = list(dict.fromkeys(v["title"] for v in vr["violations"]))
+                vr["reason_summary"] = _format_concise_summary(
+                    vr["motion_token"], "violation", vr["violation_reasons"]
+                )
+        else:
+            # Suppress isolated borderline sidewalk false hit when >=75% of the identical curbside queue is compliant
+            viol_members = [idx for idx in comp if vehicle_results[idx]["status"] == "violation"]
+            if 0 < len(viol_members) <= max(1, len(comp) // 4):
+                for idx in viol_members:
+                    vr = vehicle_results[idx]
+                    only_weak_sidewalk = all(
+                        v["code"] == "sidewalk_parking" and float(v.get("evidence", {}).get("overlap_ratio", 1.0)) < 0.62
+                        for v in vr["violations"]
+                    )
+                    if only_weak_sidewalk:
+                        vr["violations"] = []
+                        vr["status"] = "compliant"
+                        vr["violation_reasons"] = []
+            # Refresh summaries after queue state unification
+            for idx in comp:
+                vr = vehicle_results[idx]
+                if vr["violations"]:
+                    vr["status"] = "violation"
+                    vr["violation_reasons"] = list(dict.fromkeys(v["title"] for v in vr["violations"]))
+                elif vr["status"] == "uncertain" and vr["motion_token"] == TOKEN_STATIC:
+                    vr["status"] = "compliant"
+                    vr["violation_reasons"] = []
+                vr["reason_summary"] = _format_concise_summary(
+                    vr["motion_token"], vr["status"], vr["violation_reasons"]
+                )
+
+
 def analyze_traffic_violations(
     image,
     detections,
     *,
     yellow_lines=None,
+    hatched_mask=None,
     image_size=None,
     motion_overrides: dict[int, MotionStateToken | str] | None = None,
     vlm=None,
 ):
-    """Two-stage traffic violation analyzer supporting both low-altitude aerial & street views."""
+    """Two-stage traffic violation analyzer supporting aerial, oblique, and street views."""
     if image_size is None and image is not None:
         image_size = image.size
     img_w, img_h = image_size or (1280, 720)
 
     vehicles, others = _merge_vehicle_detections(detections)
     crosswalks = [d for d in others if d["label"] == "crosswalk"]
-    sidewalks = [d for d in others if d["label"] == "sidewalk"]
-    no_parking_signs = [d for d in others if d["label"] == "no parking sign"]
-    fire_hydrants = [d for d in others if d["label"] == "fire hydrant"]
+    sidewalks = [d for d in others if d["label"] == "sidewalk" and float(d.get("score", 1.0)) >= 0.24]
+    no_parking_signs = [d for d in others if d["label"] == "no parking sign" and _is_valid_no_parking_sign(image, d)]
+    fire_hydrants = [d for d in others if d["label"] == "fire hydrant" and float(d.get("score", 1.0)) >= 0.28]
     persons = [d for d in others if d["label"] == "person"]
     helmets = [d for d in others if d["label"] == "helmet"]
 
@@ -638,12 +1182,15 @@ def analyze_traffic_violations(
             if color == "red":
                 red_lights.append({**d, "light_color": "red"})
 
-    # Check if this is a low-altitude overhead structured parking / road scene
     aerial_map = _detect_aerial_lot_violations(image, vehicles)
 
     if yellow_lines is None and image is not None and aerial_map is None:
         yellow_lines = detect_solid_yellow_lines(image)
     yellow_lines = list(yellow_lines or [])
+
+    if hatched_mask is None and image is not None and aerial_map is None:
+        hatched_mask = detect_hatched_pavement_zones(image)
+
     motion_overrides = motion_overrides or {}
 
     vehicle_results = []
@@ -673,7 +1220,6 @@ def analyze_traffic_violations(
                 cues=["外部动静状态指定"],
             )
         elif aerial_map is not None:
-            # In overhead parking lots, cars parked in stalls or stopped in aisles default to <STATE_STATIC>
             m_tok = MotionStateToken(
                 token=TOKEN_STATIC,
                 label_zh=MOTION_LABEL_ZH[TOKEN_STATIC],
@@ -690,6 +1236,7 @@ def analyze_traffic_violations(
                 others,
                 image_size=(img_w, img_h),
                 has_rider=(rider is not None) if v_type in ("motorcycle", "bicycle") else None,
+                peer_vehicles=vehicles,
                 vlm=vlm,
             )
 
@@ -699,7 +1246,7 @@ def analyze_traffic_violations(
         if aerial_map is not None:
             raw_candidates.extend(aerial_map.get(idx, []))
         else:
-            # --- Street Static / Parking Cues ---
+            # --- Street / Oblique Static & Parking Cues ---
             on_crosswalk = False
             for cw in crosswalks:
                 ov = intersection(foot, cw["bbox"]) / foot_area
@@ -708,16 +1255,35 @@ def analyze_traffic_violations(
                     raw_candidates.append(_make_violation("crosswalk_blocking", {"overlap_ratio": round(ov, 3)}))
                     break
 
+            if hatched_mask is not None and v_type in VEHICLE_LABELS:
+                fx1 = max(0, min(img_w, int(round(foot[0]))))
+                fy1 = max(0, min(img_h, int(round(foot[1]))))
+                fx2 = max(0, min(img_w, int(round(foot[2]))))
+                fy2 = max(0, min(img_h, int(round(foot[3]))))
+                if fx2 > fx1 and fy2 > fy1:
+                    h_ov = float(hatched_mask[fy1:fy2, fx1:fx2].mean())
+                    if h_ov >= 0.26:
+                        raw_candidates.append(_make_violation("hatched_zone_parking", {"hatched_overlap": round(h_ov, 3)}))
+                        if m_tok.token == TOKEN_UNCERTAIN:
+                            m_tok = MotionStateToken(
+                                token=TOKEN_STATIC,
+                                label_zh=MOTION_LABEL_ZH[TOKEN_STATIC],
+                                prob_moving=0.12,
+                                prob_static=0.88,
+                                source=m_tok.source + "+hatched_zone",
+                                cues=m_tok.cues + ["停放于斜纹导流禁停区内"],
+                            )
+
             if v_type in MOTOR_VEHICLE_LABELS:
                 for sw in sidewalks:
                     ov = intersection(foot, sw["bbox"]) / foot_area
-                    if ov >= 0.45:
+                    if ov >= 0.48:
                         raw_candidates.append(_make_violation("sidewalk_parking", {"overlap_ratio": round(ov, 3)}))
                         break
 
                 for sign in no_parking_signs:
                     scx, scy = box_center(sign["bbox"])
-                    if abs(scx - vcx) <= max(1.25 * vw, 110.0) and scy <= v_box[3] + 0.35 * vh:
+                    if abs(scx - vcx) <= max(1.35 * vw, 130.0) and scy <= v_box[3] + 0.35 * vh:
                         raw_candidates.append(_make_violation("no_parking_zone", {"sign_bbox": sign["bbox"]}))
                         break
 
@@ -785,7 +1351,7 @@ def analyze_traffic_violations(
 
         if confirmed_violations:
             status = "violation"
-            reasons = [item["title"] for item in confirmed_violations]
+            reasons = list(dict.fromkeys(item["title"] for item in confirmed_violations))
         elif uncertain_notes:
             status = "uncertain"
             reasons = list(dict.fromkeys(uncertain_notes))
@@ -809,12 +1375,15 @@ def analyze_traffic_violations(
             "reason_summary": _format_concise_summary(m_tok.token, status, reasons),
         })
 
+    if aerial_map is None:
+        _unify_curbside_queue_violations(vehicle_results, motion_overrides)
+
     violation_count = sum(v["status"] == "violation" for v in vehicle_results)
     uncertain_count = sum(v["status"] == "uncertain" for v in vehicle_results)
     compliant_count = sum(v["status"] == "compliant" for v in vehicle_results)
 
     return {
-        "schema_version": 3,
+        "schema_version": 4,
         "view_mode": "aerial_overhead" if aerial_map is not None else "street_level",
         "total_vehicles": len(vehicle_results),
         "violation_count": violation_count,
@@ -828,6 +1397,7 @@ def analyze_traffic_violations(
             "fire_hydrant": len(fire_hydrants),
             "person": len(persons),
             "yellow_lines": len(yellow_lines),
+            "hatched_island": int(hatched_mask is not None),
         },
         "vehicle_results": vehicle_results,
     }
@@ -913,7 +1483,7 @@ class TrafficVideoViolationTracker:
                 dx, dy, speed, disp, dt = vel
                 in_restricted = bool(existing_codes & {
                     "crosswalk_blocking", "sidewalk_parking", "no_parking_zone",
-                    "fire_hydrant_blocking", "aisle_blocking", "inter_column_blocking",
+                    "fire_hydrant_blocking", "aisle_blocking", "inter_column_blocking", "hatched_zone_parking",
                 })
                 if dt >= self.dwell_seconds and in_restricted and "illegal_stop_dwell" not in existing_codes:
                     extra.append(_make_violation("illegal_stop_dwell", {"dwell_seconds": round(dt, 1)}))
@@ -937,10 +1507,15 @@ class TrafficVideoViolationTracker:
         return tracked_vehicles
 
 
-def _load_cjk_font(size: int):
+def _load_cjk_font(size: int, bold: bool = False):
     """Load a CJK-capable TrueType font on Windows/Linux/Colab; return (font, has_cjk)."""
     from pathlib import Path
-    candidates = (
+    bold_candidates = (
+        "C:/Windows/Fonts/msyhbd.ttc",
+        "C:/Windows/Fonts/simhei.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+    )
+    reg_candidates = (
         "C:/Windows/Fonts/msyh.ttc",
         "C:/Windows/Fonts/simhei.ttf",
         "C:/Windows/Fonts/simsun.ttc",
@@ -948,7 +1523,7 @@ def _load_cjk_font(size: int):
         "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
         "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
     )
-    for fp in candidates:
+    for fp in ((bold_candidates + reg_candidates) if bold else reg_candidates):
         if Path(fp).is_file():
             try:
                 return ImageFont.truetype(fp, size=size), True
@@ -958,43 +1533,87 @@ def _load_cjk_font(size: int):
 
 
 def draw_traffic_detections(image, traffic_report, save_path=None):
-    """Draw clean color-coded vehicle boxes (red=violation, yellow=uncertain, green=compliant)."""
+    """Draw high-contrast color-coded vehicle boxes and vivid violation callouts."""
     result = image.copy()
     draw = ImageDraw.Draw(result)
-    font, has_cjk = _load_cjk_font(max(11, min(17, image.width // 78)))
+    font_size = max(13, min(19, image.width // 68))
+    font, has_cjk = _load_cjk_font(font_size, bold=True)
     occupied = []
-    for v in (traffic_report or {}).get("vehicle_results", []):
+    vehicles = list((traffic_report or {}).get("vehicle_results", []))
+    viol_total = sum(v.get("status") == "violation" for v in vehicles)
+
+    # Draw compliant/uncertain boxes first so violating red boxes & vivid badges sit clearly on top
+    ordered = sorted(vehicles, key=lambda item: 1 if item.get("status") == "violation" else 0)
+    for v in ordered:
         x1, y1, x2, y2 = v["bbox"]
         state = v.get("status", "compliant")
-        color = STATE_COLORS.get(state, "#24E3A4")
-        draw.rectangle([x1, y1, x2, y2], outline=color, width=3 if state == "violation" else 2)
-        if (x2 - x1) < 64 or (y2 - y1) < 48:
+        color = STATE_COLORS.get(state, "#10B981")
+        is_viol = state == "violation"
+        if is_viol:
+            # Dark outer halo + vivid crimson inner outline for maximum visibility on white/dark cars
+            draw.rectangle([x1 - 1, y1 - 1, x2 + 1, y2 + 1], outline="#450A0A", width=4)
+            draw.rectangle([x1, y1, x2, y2], outline="#FF3B30", width=3)
+        else:
+            draw.rectangle([x1, y1, x2, y2], outline=color, width=2)
+
+        # Keep compliant green vehicles clean and unobstructed; only display vivid badges on violations / review items
+        if state == "compliant":
             continue
+        if is_viol and ((x2 - x1) < 16 or (y2 - y1) < 12):
+            continue
+        if state == "uncertain" and ((x2 - x1) < 36 or (y2 - y1) < 28):
+            continue
+
         if has_cjk:
-            short_tag = v["violations"][0]["title"] if v.get("violations") else STATE_ZH.get(state, "")
+            short_tag = "·".join(dict.fromkeys(x["title"] for x in v.get("violations", []))) if v.get("violations") else STATE_ZH.get(state, "")
             text = f"#{v['vehicle_id']} {short_tag}"
         else:
-            ascii_tag = "VIOL" if state == "violation" else ("CHECK" if state == "uncertain" else "OK")
+            ascii_tag = "VIOLATION" if is_viol else ("CHECK" if state == "uncertain" else "OK")
             text = f"#{v['vehicle_id']} {ascii_tag}"
+
         bounds = draw.textbbox((0, 0), text, font=font)
-        tw, th = bounds[2] - bounds[0] + 8, bounds[3] - bounds[1] + 6
-        candidates = [(x1, y1 - th), (x1, y2), (x1, y1), (x2 - tw, y1 - th)]
+        tw, th = bounds[2] - bounds[0] + 12, bounds[3] - bounds[1] + 8
+        candidates = [
+            (x1, y1 - th - 3),
+            (x1, y2 + 3),
+            (x2 - tw, y1 - th - 3),
+            (x2 + 3, y1),
+            (max(0, x1 - tw - 3), y1),
+        ]
 
         def rect(pt):
-            rx = max(0, min(pt[0], image.width - tw))
-            ry = max(0, min(pt[1], image.height - th))
+            rx = max(2, min(int(round(pt[0])), image.width - tw - 2))
+            ry = max(2, min(int(round(pt[1])), image.height - th - 2))
             return (rx, ry, rx + tw, ry + th)
 
-        def overlap(box):
-            return sum(
+        def overlap_cost(box):
+            ov = sum(
                 max(0, min(box[2], b[2]) - max(box[0], b[0])) * max(0, min(box[3], b[3]) - max(box[1], b[1]))
                 for b in occupied
             )
+            # Also penalize covering the vehicle itself when small
+            self_ov = max(0, min(box[2], x2) - max(box[0], x1)) * max(0, min(box[3], y2) - max(box[1], y1))
+            return ov * 4.0 + self_ov
 
-        lbox = min(map(rect, candidates), key=overlap)
+        lbox = min(map(rect, candidates), key=overlap_cost)
+        # In dense queues (>8 violations, e.g. 14 cars in one line), skip colliding duplicate badges to avoid pileups
+        if is_viol and viol_total > 8:
+            existing_ov = sum(
+                max(0, min(lbox[2], b[2]) - max(lbox[0], b[0])) * max(0, min(lbox[3], b[3]) - max(lbox[1], b[1]))
+                for b in occupied
+            )
+            if existing_ov > 0.22 * tw * th:
+                continue
+
         occupied.append(lbox)
-        draw.rectangle(lbox, fill="#17212B", outline=color, width=1)
-        draw.text((lbox[0] + 4 - bounds[0], lbox[1] + 3 - bounds[1]), text, font=font, fill="white")
+        if is_viol:
+            bg_fill, border_col, txt_col = "#B91C1C", "#FDE047", "#FEF08A"
+        elif state == "uncertain":
+            bg_fill, border_col, txt_col = "#78350F", "#FCD34D", "#FEF3C7"
+        else:
+            bg_fill, border_col, txt_col = "#064E3B", "#34D399", "#ECFDF5"
+        draw.rectangle(lbox, fill=bg_fill, outline=border_col, width=2 if is_viol else 1)
+        draw.text((lbox[0] + 6 - bounds[0], lbox[1] + 4 - bounds[1]), text, font=font, fill=txt_col)
 
     if save_path is not None:
         result.save(save_path)

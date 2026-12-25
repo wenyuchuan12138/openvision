@@ -562,6 +562,7 @@ def traffic_result(image, threshold=0.30, text_threshold=0.25):
             pil_image = ImageOps.exif_transpose(src).convert("RGB")
 
     detector = get_detector()
+    yolo_det = get_yolo_detector()
     fast_video = bool(VIDEO_FAST_DETECT.get())
     veh_dets = detect_all_vehicles_zeroshot(
         detector,
@@ -569,11 +570,12 @@ def traffic_result(image, threshold=0.30, text_threshold=0.25):
         threshold=float(threshold),
         text_threshold=float(text_threshold),
         allow_tiling=not fast_video,
+        yolo_detector=yolo_det,
     )
-    # Only run street-context prompt when not already a dense low-altitude overhead parking scene
+    # Run street-context prompt unless already a uniform-scale 90° aerial lot
     ctx_dets = []
-    if len(veh_dets) < 25:
-        ctx_thr = max(0.18, round(float(threshold) * 0.78, 4))
+    if len(veh_dets) < 40:
+        ctx_thr = max(0.20, round(float(threshold) * 0.78, 4))
         ctx_dets, _ = detector.predict(
             image_path=pil_image,
             text_prompt=TRAFFIC_CONTEXT_PROMPT,

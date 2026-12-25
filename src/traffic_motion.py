@@ -137,6 +137,7 @@ def estimate_image_motion_token(
     *,
     image_size: tuple[int, int] | None = None,
     has_rider: bool | None = None,
+    peer_vehicles: list[dict] | None = None,
     vlm=None,
 ) -> MotionStateToken:
     """Infer <STATE_STATIC> / <STATE_MOVING> / <STATE_UNCERTAIN> token for a single image vehicle."""
@@ -145,7 +146,7 @@ def estimate_image_motion_token(
     img_w, img_h = image_size or (1280, 720)
     x1, y1, x2, y2 = (float(v) for v in vehicle_box)
     vw, vh = max(1.0, x2 - x1), max(1.0, y2 - y1)
-    vcx, _ = box_center(vehicle_box)
+    vcx, vcy = box_center(vehicle_box)
     foot = [x1, y2 - 0.28 * vh, x2, y2]
     foot_area = max(1e-9, area(foot))
 
@@ -160,13 +161,34 @@ def estimate_image_motion_token(
     cues.extend(vis_cues)
 
     # 2. Motorcycle / bicycle rider presence is a strong physical motion indicator
-    if vehicle_type in ("motorcycle", "bicycle") and has_rider is not None:
-        if has_rider:
+    if vehicle_type in ("motorcycle", "bicycle"):
+        if has_rider is True:
             moving_score += 0.65
             cues.append("检测到骑手在位骑行")
-        else:
+        elif has_rider is False:
             static_score += 0.70
             cues.append("车辆无骑手在位，呈静态停放")
+
+    # 2b. Peer-vehicle parking formation cue (parked queues / parking-lot rows vs isolated lane driving)
+    if peer_vehicles:
+        close_peers = 0
+        for pv in peer_vehicles:
+            pb = pv.get("bbox")
+            if not pb or pb == vehicle_box:
+                continue
+            pw, ph = max(1.0, pb[2] - pb[0]), max(1.0, pb[3] - pb[1])
+            pcx, pcy = box_center(pb)
+            if abs(pcx - vcx) < 2.0 and abs(pcy - vcy) < 2.0:
+                continue
+            scale_sim = min(ph, vh) / max(ph, vh)
+            if scale_sim >= 0.48 and abs(pcx - vcx) <= 1.85 * max(vw, pw) and abs(pb[3] - y2) <= 0.75 * max(vh, ph):
+                close_peers += 1
+        if close_peers >= 2:
+            static_score += 0.46
+            cues.append(f"与相邻 {close_peers} 辆同尺度车辆呈成排停放队列")
+        elif close_peers == 0 and len(peer_vehicles) >= 12 and 0.20 * img_w <= vcx <= 0.85 * img_w and y2 >= 0.55 * img_h:
+            moving_score += 0.34
+            cues.append("独立位于开阔行车通道中央")
 
     # 3. Spatial road-context & parking geometry cues
     sidewalks = [d for d in context_dets if d.get("label") == "sidewalk"]

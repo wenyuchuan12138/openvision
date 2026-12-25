@@ -335,10 +335,12 @@ class Studio:
                     rev = latest.get(obj['track_id'])
                     v_state = obj.get('status', 'compliant')
                     decision = rev['decision'] if rev else v_state
+                    v_badge = '·'.join(obj.get('violation_reasons') or []) if decision in ('violation', 'not_satisfied') else ''
                     boxes.append({
                         'bbox': obj['bbox'],
                         'label': f"T{obj['track_id']} {obj.get('label_zh', obj['label'])}" + ('·已复核' if rev else ''),
                         'detail': obj.get('reason_summary', '正常'),
+                        'badge': v_badge,
                         'state': decision,
                         'compact': True,
                     })
@@ -408,6 +410,7 @@ class Studio:
                     'bbox': v['bbox'],
                     'label': f"#{v['vehicle_id']} {v.get('label_zh', v['label'])}",
                     'detail': v.get('reason_summary', '正常'),
+                    'badge': '·'.join(v.get('violation_reasons') or []) if v.get('status') == 'violation' else '',
                     'state': v.get('status', 'compliant'),
                     'score': v.get('score'),
                     'compact': True,

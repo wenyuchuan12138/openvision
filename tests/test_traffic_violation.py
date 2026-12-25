@@ -217,8 +217,63 @@ class TrafficViolationTests(unittest.TestCase):
 
             v_stage_html = studio.web_stage("result")
             self.assertIn("违规：占用通道违停（静态）", v_stage_html)
+            self.assertIn("ovp-vbadge", v_stage_html)
+            self.assertIn("ovp-tip-viol", v_stage_html)
+            self.assertIn("#fde047", v_stage_html)
             self.assertNotIn("框像素：", v_stage_html)  # Compact card omits clutter!
             studio.close()
+
+    def test_curbside_parked_queue_unifies_no_parking_verdict(self):
+        img = Image.new("RGB", (1280, 800), (70, 70, 70))
+        # 5 connected curbside parked cars receding along the right curb + 1 disconnected car on far-left road
+        dets = [
+            _det("car", [880, 460, 1220, 740], 0.90),
+            _det("car", [660, 430, 950, 680], 0.88),
+            _det("car", [470, 405, 720, 620], 0.86),
+            _det("car", [320, 385, 520, 560], 0.85),
+            _det("car", [210, 368, 365, 510], 0.84),
+            _det("car", [60, 180, 130, 240], 0.87),  # Disconnected overpass/background car
+            _det("no parking sign", [1120, 180, 1175, 270], 0.88),
+        ]
+        rep = analyze_traffic_violations(img, dets, yellow_lines=[])
+        self.assertEqual(rep["total_vehicles"], 6)
+        self.assertEqual(rep["violation_count"], 5)
+        self.assertEqual(rep["compliant_count"], 1)
+        by_x = sorted(rep["vehicle_results"], key=lambda v: v["bbox"][0])
+        self.assertEqual(by_x[0]["status"], "compliant")
+        for queued_car in by_x[1:]:
+            self.assertEqual(queued_car["status"], "violation")
+            self.assertIn("禁停区违停", queued_car["reason_summary"])
+
+    def test_oblique_hatched_island_flags_parked_vehicles_only_inside_island(self):
+        from src.traffic_violation import _filter_spanning_group_boxes, detect_hatched_pavement_zones
+
+        arr = np.full((600, 1000, 3), 68, dtype=np.uint8)
+        # Paint 6 parallel white diagonal hatched stripes on dark asphalt at bottom-left (x=120..520, y=450..575)
+        for k in range(6):
+            x0 = 140 + k * 58
+            cv2.line(arr, (x0, 455), (x0 + 55, 570), (238, 238, 238), 5)
+        img = Image.fromarray(arr)
+        mask = detect_hatched_pavement_zones(img)
+        self.assertIsNotNone(mask)
+
+        dets = [
+            _det("motorcycle", [230, 445, 345, 535], 0.86),  # Parked squarely on hatched island (no rider -> static)
+            _det("car", [210, 320, 420, 415], 0.90),         # Parked legally in bay ABOVE hatched island
+            _det("car", [440, 322, 630, 416], 0.89),         # Neighboring parked car in row
+            _det("car", [650, 324, 830, 418], 0.88),         # Neighboring parked car in row
+        ]
+        rep = analyze_traffic_violations(img, dets, yellow_lines=[], hatched_mask=mask)
+        self.assertEqual(rep["violation_count"], 1)
+        self.assertEqual(rep["compliant_count"], 3)
+        viol = [v for v in rep["vehicle_results"] if v["status"] == "violation"][0]
+        self.assertEqual(viol["label"], "motorcycle")
+        self.assertIn("压导流禁停线", viol["reason_summary"])
+
+        # Verify spanning group box filter drops giant multi-car box while preserving all 3 individual cars
+        boxes = [[200.0, 310.0, 850.0, 430.0], [210.0, 320.0, 420.0, 415.0], [440.0, 322.0, 630.0, 416.0], [650.0, 324.0, 830.0, 418.0]]
+        keep_mask = _filter_spanning_group_boxes(boxes, [0.40, 0.90, 0.89, 0.88], [False, False, False, False], 1000, 600)
+        self.assertEqual(keep_mask, [False, True, True, True])
 
 
 if __name__ == "__main__":
