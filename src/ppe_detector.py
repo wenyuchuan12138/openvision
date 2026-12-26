@@ -46,7 +46,8 @@ class PPEDetector:
     def predict(self, image, conf=.3, imgsz=None):
         if imgsz is None:
             from src.execution_context import SMALL_OBJECTS
-            imgsz = 960 if SMALL_OBJECTS.get() else 640
+            has_hd = hasattr(image, "size") and min(image.size) >= 680
+            imgsz = 960 if (SMALL_OBJECTS.get() or has_hd) else 640
         result = self.model(image, conf=conf, imgsz=int(imgsz), verbose=False)[0]
         found = []
         for b in result.boxes:
