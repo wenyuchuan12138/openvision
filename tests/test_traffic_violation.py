@@ -216,11 +216,9 @@ class TrafficViolationTests(unittest.TestCase):
             studio.select(studio.choices()[0][1])
 
             v_stage_html = studio.web_stage("result")
-            self.assertIn("违规：占用通道违停（静态）", v_stage_html)
-            self.assertIn("ovp-vbadge", v_stage_html)
-            self.assertIn("ovp-tip-viol", v_stage_html)
-            self.assertIn("#fde047", v_stage_html)
-            self.assertNotIn("框像素：", v_stage_html)  # Compact card omits clutter!
+            self.assertIn("占用通道违停", v_stage_html)
+            self.assertIn("框像素：", v_stage_html)
+            self.assertNotIn("ovp-vbadge", v_stage_html)
             studio.close()
 
     def test_curbside_parked_queue_unifies_no_parking_verdict(self):

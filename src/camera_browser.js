@@ -469,14 +469,13 @@ globalThis.installOpenVisionCamera = (root) => {
         draw.lineTo(Math.max(bx+10, Math.min(bx+cardW-10, cx)), above ? by+cardH : by);
         draw.stroke();
 
-        draw.fillStyle=item.isViolation ? 'rgba(69, 10, 10, 0.97)' : 'rgba(15, 23, 42, 0.96)';
-        draw.strokeStyle=item.isViolation ? '#fde047' : item.color;
-        draw.lineWidth=item.isViolation ? 2.2 : 2;
+        draw.fillStyle='rgba(15, 23, 42, 0.94)';
+        draw.strokeStyle=item.color;draw.lineWidth=2;
         draw.fillRect(bx,by,cardW,cardH);
         draw.strokeRect(bx,by,cardW,cardH);
         lines.forEach((line,i)=>{
-            draw.font=i===0 ? 'bold 14px sans-serif' : (i===1 && item.isViolation ? 'bold 13.5px sans-serif' : '13px sans-serif');
-            draw.fillStyle=i===0 ? '#ffffff' : i===lines.length-1 ? '#cbd5e1' : (item.isViolation ? '#fde047' : item.uncertain ? '#fcd34d' : '#6ee7b7');
+            draw.font=i===0 ? 'bold 14px sans-serif' : '13px sans-serif';
+            draw.fillStyle=i===0 ? '#ffffff' : i===lines.length-1 ? '#94a3b8' : '#e2e8f0';
             draw.fillText(line, bx+padX, by+20+i*lineH, cardW-padX*2);
         });
         draw.restore();

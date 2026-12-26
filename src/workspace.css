@@ -36,7 +36,7 @@
 #studio-shell .wrap-inner input {background:transparent!important;min-width:0!important}
 #studio-shell .input-container {border:1px solid #dce4eb!important;border-radius:6px!important;background:white!important}
 #studio-shell textarea {white-space:pre-wrap!important;overflow-wrap:anywhere!important;resize:vertical}
-#studio-shell textarea:disabled {resize:none;color:#0f172a!important;-webkit-text-fill-color:#0f172a!important;opacity:1!important;font-weight:600!important;background:#f8fafc!important}
+#studio-shell textarea:disabled {resize:none}
 #studio-shell label {font-size:12px!important;line-height:1.6!important;color:#56677a!important}
 #studio-shell label.float {background:#fff!important;box-shadow:none!important;border-radius:4px!important;max-width:calc(100% - 16px)!important}
 #studio-shell h3 {font-size:16px!important;line-height:1.5!important;margin:0!important;color:#22364b}

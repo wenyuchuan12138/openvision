@@ -84,13 +84,16 @@ class CameraSession:
                 tr = (res.details or {}).get('traffic_report') or {}
                 for v in tr.get('vehicle_results', []):
                     v_state = v.get('status', 'compliant')
+                    reasons = v.get('violation_reasons') or []
+                    tag = '/'.join(reasons) if v_state == 'violation' and reasons else (
+                        '待复核' if v_state == 'uncertain' else '正常'
+                    )
                     boxes.append({
                         'bbox': v['bbox'],
-                        'label': f"#{v['vehicle_id']} {v.get('label_zh', v['label'])}",
-                        'detail': v.get('reason_summary', '正常'),
+                        'label': f"车辆#{v['vehicle_id']} · {tag}",
+                        'detail': f"车型：{v.get('label_zh', v['label'])} ｜ {v.get('reason_summary', '正常')}",
                         'state': v_state,
                         'score': v.get('score', 0.8),
-                        'compact': True,
                     })
                 message = f'违规车辆实时检查（处理 {time.monotonic()-started:.2f} 秒{_min_box_summary(boxes)}）\n' + res.message
             except Exception as error:

@@ -73,9 +73,9 @@ STATE_ZH = {
 }
 
 STATE_COLORS = {
-    "violation": "#FF3B30",
-    "uncertain": "#F59E0B",
-    "compliant": "#10B981",
+    "violation": "#EF4444",
+    "uncertain": "#F1B543",
+    "compliant": "#24E3A4",
 }
 
 # Official Chinese Traffic Regulations Registry (concise display title + legal metadata)
@@ -1533,87 +1533,49 @@ def _load_cjk_font(size: int, bold: bool = False):
 
 
 def draw_traffic_detections(image, traffic_report, save_path=None):
-    """Draw high-contrast color-coded vehicle boxes and vivid violation callouts."""
+    """Draw compact vehicle boxes matching construction inspection style (small boxes omit inline banners)."""
     result = image.copy()
     draw = ImageDraw.Draw(result)
-    font_size = max(13, min(19, image.width // 68))
-    font, has_cjk = _load_cjk_font(font_size, bold=True)
+    font, has_cjk = _load_cjk_font(max(11, min(18, image.width // 75)))
     occupied = []
-    vehicles = list((traffic_report or {}).get("vehicle_results", []))
-    viol_total = sum(v.get("status") == "violation" for v in vehicles)
-
-    # Draw compliant/uncertain boxes first so violating red boxes & vivid badges sit clearly on top
-    ordered = sorted(vehicles, key=lambda item: 1 if item.get("status") == "violation" else 0)
-    for v in ordered:
+    for v in (traffic_report or {}).get("vehicle_results", []):
         x1, y1, x2, y2 = v["bbox"]
         state = v.get("status", "compliant")
-        color = STATE_COLORS.get(state, "#10B981")
-        is_viol = state == "violation"
-        if is_viol:
-            # Dark outer halo + vivid crimson inner outline for maximum visibility on white/dark cars
-            draw.rectangle([x1 - 1, y1 - 1, x2 + 1, y2 + 1], outline="#450A0A", width=4)
-            draw.rectangle([x1, y1, x2, y2], outline="#FF3B30", width=3)
-        else:
-            draw.rectangle([x1, y1, x2, y2], outline=color, width=2)
-
-        # Keep compliant green vehicles clean and unobstructed; only display vivid badges on violations / review items
-        if state == "compliant":
+        color = STATE_COLORS.get(state, "#24E3A4")
+        draw.rectangle([x1, y1, x2, y2], outline=color, width=2)
+        if (x2 - x1) < 68 or (y2 - y1) < 56:
             continue
-        if is_viol and ((x2 - x1) < 16 or (y2 - y1) < 12):
-            continue
-        if state == "uncertain" and ((x2 - x1) < 36 or (y2 - y1) < 28):
-            continue
-
         if has_cjk:
-            short_tag = "·".join(dict.fromkeys(x["title"] for x in v.get("violations", []))) if v.get("violations") else STATE_ZH.get(state, "")
+            short_tag = (
+                "/".join(dict.fromkeys(x["title"] for x in v.get("violations", [])))
+                if v.get("violations")
+                else STATE_ZH.get(state, "")
+            )
             text = f"#{v['vehicle_id']} {short_tag}"
         else:
-            ascii_tag = "VIOLATION" if is_viol else ("CHECK" if state == "uncertain" else "OK")
+            ascii_tag = "VIOL" if state == "violation" else ("CHECK" if state == "uncertain" else "OK")
             text = f"#{v['vehicle_id']} {ascii_tag}"
-
+        if len(text) > 24:
+            text = text[:21] + "..."
         bounds = draw.textbbox((0, 0), text, font=font)
-        tw, th = bounds[2] - bounds[0] + 12, bounds[3] - bounds[1] + 8
-        candidates = [
-            (x1, y1 - th - 3),
-            (x1, y2 + 3),
-            (x2 - tw, y1 - th - 3),
-            (x2 + 3, y1),
-            (max(0, x1 - tw - 3), y1),
-        ]
+        tw, th = bounds[2] - bounds[0] + 8, bounds[3] - bounds[1] + 6
+        candidates = [(x1, y1 - th), (x1, y2), (x1, y1), (x2 - tw, y1 - th)]
 
         def rect(pt):
-            rx = max(2, min(int(round(pt[0])), image.width - tw - 2))
-            ry = max(2, min(int(round(pt[1])), image.height - th - 2))
+            rx = max(0, min(int(round(pt[0])), image.width - tw))
+            ry = max(0, min(int(round(pt[1])), image.height - th))
             return (rx, ry, rx + tw, ry + th)
 
-        def overlap_cost(box):
-            ov = sum(
+        def overlap(box):
+            return sum(
                 max(0, min(box[2], b[2]) - max(box[0], b[0])) * max(0, min(box[3], b[3]) - max(box[1], b[1]))
                 for b in occupied
             )
-            # Also penalize covering the vehicle itself when small
-            self_ov = max(0, min(box[2], x2) - max(box[0], x1)) * max(0, min(box[3], y2) - max(box[1], y1))
-            return ov * 4.0 + self_ov
 
-        lbox = min(map(rect, candidates), key=overlap_cost)
-        # In dense queues (>8 violations, e.g. 14 cars in one line), skip colliding duplicate badges to avoid pileups
-        if is_viol and viol_total > 8:
-            existing_ov = sum(
-                max(0, min(lbox[2], b[2]) - max(lbox[0], b[0])) * max(0, min(lbox[3], b[3]) - max(lbox[1], b[1]))
-                for b in occupied
-            )
-            if existing_ov > 0.22 * tw * th:
-                continue
-
+        lbox = min(map(rect, candidates), key=overlap)
         occupied.append(lbox)
-        if is_viol:
-            bg_fill, border_col, txt_col = "#B91C1C", "#FDE047", "#FEF08A"
-        elif state == "uncertain":
-            bg_fill, border_col, txt_col = "#78350F", "#FCD34D", "#FEF3C7"
-        else:
-            bg_fill, border_col, txt_col = "#064E3B", "#34D399", "#ECFDF5"
-        draw.rectangle(lbox, fill=bg_fill, outline=border_col, width=2 if is_viol else 1)
-        draw.text((lbox[0] + 6 - bounds[0], lbox[1] + 4 - bounds[1]), text, font=font, fill=txt_col)
+        draw.rectangle(lbox, fill="#17212B", outline=color, width=1)
+        draw.text((lbox[0] + 4 - bounds[0], lbox[1] + 3 - bounds[1]), text, font=font, fill="white")
 
     if save_path is not None:
         result.save(save_path)

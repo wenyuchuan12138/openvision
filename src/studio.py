@@ -335,14 +335,15 @@ class Studio:
                     rev = latest.get(obj['track_id'])
                     v_state = obj.get('status', 'compliant')
                     decision = rev['decision'] if rev else v_state
-                    v_badge = '·'.join(obj.get('violation_reasons') or []) if decision in ('violation', 'not_satisfied') else ''
+                    reasons = obj.get('violation_reasons') or []
+                    tag = '/'.join(reasons) if decision in ('violation', 'not_satisfied') and reasons else (
+                        '待复核' if decision in ('uncertain', 'unknown') else '正常'
+                    )
                     boxes.append({
                         'bbox': obj['bbox'],
-                        'label': f"T{obj['track_id']} {obj.get('label_zh', obj['label'])}" + ('·已复核' if rev else ''),
-                        'detail': obj.get('reason_summary', '正常'),
-                        'badge': v_badge,
+                        'label': f"轨迹 T{obj['track_id']} · {tag}" + ('（已复核）' if rev else ''),
+                        'detail': f"车型：{obj.get('label_zh', obj['label'])} ｜ {obj.get('reason_summary', '正常')}",
                         'state': decision,
-                        'compact': True,
                     })
             elif r.get('scene') == 'general':
                 for obj in frame.get('objects', []):
@@ -405,18 +406,20 @@ class Studio:
 
         r = task.get('result') or {}
         if task.get('scene') == 'traffic' and r.get('vehicles'):
-            boxes = [
-                {
+            boxes = []
+            for v in r.get('vehicles', []):
+                v_state = v.get('status', 'compliant')
+                reasons = v.get('violation_reasons') or []
+                tag = '/'.join(reasons) if v_state == 'violation' and reasons else (
+                    '待复核' if v_state == 'uncertain' else '正常'
+                )
+                boxes.append({
                     'bbox': v['bbox'],
-                    'label': f"#{v['vehicle_id']} {v.get('label_zh', v['label'])}",
-                    'detail': v.get('reason_summary', '正常'),
-                    'badge': '·'.join(v.get('violation_reasons') or []) if v.get('status') == 'violation' else '',
-                    'state': v.get('status', 'compliant'),
+                    'label': f"车辆#{v['vehicle_id']} · {tag}",
+                    'detail': f"车型：{v.get('label_zh', v['label'])} ｜ {v.get('reason_summary', '正常')}",
+                    'state': v_state,
                     'score': v.get('score'),
-                    'compact': True,
-                }
-                for v in r.get('vehicles', [])
-            ]
+                })
         elif task.get('scene') == 'construction' and r.get('persons'):
             from src.camera_construction import build_live_construction_boxes
             boxes = build_live_construction_boxes({
