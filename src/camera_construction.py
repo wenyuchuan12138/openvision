@@ -79,6 +79,25 @@ def build_live_construction_boxes(details, include_equipment=False):
                     "score": round(float(d.get("score", 0.8)), 4),
                     "state": "compliant",
                 })
+    else:
+        for idx, h in enumerate(helmets):
+            if idx not in matched_helmets:
+                boxes.append({
+                    "bbox": [round(float(v), 2) for v in h["bbox"]],
+                    "label": "未归属安全帽",
+                    "detail": "未匹配到对应人员头部",
+                    "score": round(float(h.get("score", 0.8)), 4),
+                    "state": "uncertain",
+                })
+        for idx, v in enumerate(vests):
+            if idx not in matched_vests:
+                boxes.append({
+                    "bbox": [round(float(v), 2) for v in v["bbox"]],
+                    "label": "未归属反光背心",
+                    "detail": "未匹配到对应人员躯干",
+                    "score": round(float(v.get("score", 0.8)), 4),
+                    "state": "uncertain",
+                })
     return boxes
 
 

@@ -26,7 +26,7 @@ from src.fusion import fuse_detections
 
 from src.local_verifier import refine_with_local_ppe
 from src.pose_detector import refine_distant_poses
-from src.safety_geometry import consolidate_construction_persons, filter_equipment
+from src.safety_geometry import filter_equipment
 from src.spatial_analyzer import STATUS_TEXT
 
 
@@ -83,7 +83,7 @@ def run_detection(
     elif detection_mode == "工地安全检测":
         prompt_list = [
             "person. worker. construction worker.",
-            "helmet. safety helmet. hard hat. bare head. baseball cap.",
+            "helmet. hard hat. safety helmet.",
             "safety vest. reflective vest. high visibility vest."
         ]
 
@@ -303,7 +303,6 @@ def openvision_predict(
 
             pose_detector = get_pose_detector()
             pose_results = pose_detector.predict(image_path=image_path)
-            detections = consolidate_construction_persons(detections, pose_results)
             if SMALL_OBJECTS.get():
                 persons = [d for d in detections if d["label"] == "person"]
                 pose_results = refine_distant_poses(

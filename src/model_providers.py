@@ -65,11 +65,6 @@ def release_gpu_models():
         release_focus_enhancer()
     except Exception:
         pass
-    try:
-        from src.zeroshot_ppe_verifier import release_zeroshot_ppe_verifier
-        release_zeroshot_ppe_verifier()
-    except Exception:
-        pass
     gc.collect()
     try:
         import torch
