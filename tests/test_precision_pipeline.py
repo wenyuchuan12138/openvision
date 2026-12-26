@@ -242,6 +242,55 @@ class PrecisionTests(unittest.TestCase):
         self.assertEqual(rep["worn_vest_count"], 0)
         self.assertEqual(rep["person_results"][0]["vest_status"], "absent")
 
+    def test_empty_warehouse_clutter_rejected_while_seeded_small_workers_preserved(self):
+        from src.recognition_service import recover_small_construction_people
+
+        rng = np.random.default_rng(123)
+        canvas = rng.integers(80, 145, size=(600, 900, 3), dtype=np.uint8)
+        # Bright yellow-orange patch at [210..235, 420..445] for real seeded small worker's high-vis vest
+        canvas[425:444, 212:226] = [250, 165, 20]
+        warehouse_img = Image.fromarray(canvas, mode="RGB")
+
+        class NoisyTileYOLO:
+            def predict_construction_people(self, tile, conf=0.25):
+                # Emits single-engine low-conf ceiling truss hanger, thin rack upright, and shelf corner
+                return [
+                    {"label": "person", "score": 0.25, "bbox": [30.0, 1.0, 44.0, 22.0], "source": "YOLO"},
+                    {"label": "person", "score": 0.26, "bbox": [60.0, 90.0, 66.0, 138.0], "source": "YOLO"},
+                    {"label": "person", "score": 0.24, "bbox": [110.0, 120.0, 124.0, 148.0], "source": "YOLO"},
+                ]
+
+        class NoisyTilePPE:
+            def predict(self, tile, conf=0.25, imgsz=640):
+                # Isolated yellow rack bumper "safety vest" without person consensus or helmet pair
+                return [{"label": "safety vest", "score": 0.33, "bbox": [80.0, 100.0, 92.0, 118.0], "source": "SH17"}]
+
+        # 1. Empty warehouse (0 full-frame people): all single-engine noisy clutter & isolated yellow bumpers rejected!
+        empty_out = recover_small_construction_people(
+            warehouse_img, [], NoisyTileYOLO(), ppe_detector=NoisyTilePPE(), detector=None, threshold=0.30
+        )
+        self.assertEqual([d for d in empty_out if d["label"] == "person"], [])
+
+        # 2. Distant construction stairs with confirmed full-frame small worker seed + nearby zoomed worker
+        class SeededZoomDino:
+            def predict(self, crop, prompt, threshold=0.20, text_threshold=0.18, **kwargs):
+                return ([
+                    {"label": "worker", "score": 0.29, "bbox": [110.0, 90.0, 126.0, 122.0]},
+                    {"label": "shelf", "score": 0.45, "bbox": [40.0, 60.0, 58.0, 96.0]},
+                    {"label": "person", "score": 0.25, "bbox": [41.0, 61.0, 57.0, 95.0]},  # overlaps higher-score 'shelf' -> vetoed!
+                ], crop)
+
+        class QuietTileYOLO:
+            def predict_construction_people(self, tile, conf=0.14):
+                return []
+
+        seeds = [{"label": "person", "score": 0.42, "bbox": [210.0, 415.0, 226.0, 446.0], "source": "Grounding DINO"}]
+        seeded_out = recover_small_construction_people(
+            warehouse_img, seeds, QuietTileYOLO(), ppe_detector=None, detector=SeededZoomDino(), threshold=0.30
+        )
+        recovered_persons = [d for d in seeded_out if d["label"] == "person"]
+        self.assertEqual(len(recovered_persons), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

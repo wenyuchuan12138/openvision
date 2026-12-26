@@ -38,6 +38,10 @@ from src.traffic_motion import (
 )
 
 TRAFFIC_VEHICLE_PROMPT = "car. suv. van. truck. bus. motorcycle. bicycle."
+TRAFFIC_GLOBAL_CONTRASTIVE_PROMPT = (
+    "car. suv. van. truck. bus. motorcycle. bicycle. "
+    "railing. handrail. guardrail. fence. storefront. shop window. billboard."
+)
 AERIAL_TILE_VEHICLE_PROMPT = "car. suv. van. truck. bus."
 TRAFFIC_CONTEXT_PROMPT = (
     "crosswalk. zebra crossing. sidewalk. red traffic light. traffic light. "
@@ -46,8 +50,13 @@ TRAFFIC_CONTEXT_PROMPT = (
 
 VEHICLE_LABELS = {"car", "truck", "bus", "van", "motorcycle", "bicycle"}
 MOTOR_VEHICLE_LABELS = {"car", "truck", "bus", "van", "motorcycle"}
+TRAFFIC_DISTRACTOR_WORDS = (
+    "railing", "handrail", "guardrail", "fence", "storefront",
+    "shop window", "window", "billboard", "balcony", "parapet",
+)
 NON_VEHICLE_VETO_LABELS = {
     "person", "traffic light", "umbrella", "bench", "potted plant", "chair", "fire hydrant", "stop sign",
+    "railing", "handrail", "guardrail", "fence", "storefront", "shop window", "billboard",
 }
 YOLO_VEHICLE_CLASS_IDS = [1, 2, 3, 5, 7]  # bicycle, car, motorcycle, bus, truck
 
@@ -217,6 +226,8 @@ LABEL_ALIASES = {
 
 def normalize_traffic_label(raw_label: str) -> str | None:
     clean = " ".join(str(raw_label or "").replace("_", " ").replace("-", " ").strip().lower().split())
+    if any(bad in clean for bad in TRAFFIC_DISTRACTOR_WORDS):
+        return None
     if clean in LABEL_ALIASES:
         return LABEL_ALIASES[clean]
     for key in (
@@ -296,6 +307,59 @@ def _filter_spanning_group_boxes(
     return keep_mask
 
 
+def _is_foreground_corner_occluder(
+    box: list[float],
+    score: float,
+    all_boxes: list[list[float]],
+    all_scores: list[float],
+    gray: np.ndarray,
+    w: int,
+    h: int,
+    has_strong_yolo_vehicle: bool,
+) -> bool:
+    """Detect camera-foreground corner railings / balcony parapets (e.g. #1:179) while protecting real close-up parked cars."""
+    x1, y1, x2, y2 = box
+    bw, bh = x2 - x1, y2 - y1
+    b_area = bw * bh
+    img_area = float(max(1, w * h))
+    flush_bottom = y2 >= 0.968 * h
+    flush_side = (x2 >= 0.968 * w) or (x1 <= 0.032 * w)
+    if not (flush_bottom and flush_side) or b_area < 0.055 * img_area:
+        return False
+
+    other_areas = sorted(
+        (ob[2] - ob[0]) * (ob[3] - ob[1])
+        for ob, osc in zip(all_boxes, all_scores)
+        if osc >= 0.22 and calculate_iou(box, ob) < 0.20
+    )
+    if len(other_areas) < 4:
+        return False
+    med_a = other_areas[len(other_areas) // 2]
+    second_max_a = other_areas[-1]
+    # Real close-up curbside queues have similarly sized neighboring cars; a camera-mount corner railing has an isolated scale jump
+    if not (b_area > 5.0 * max(1.0, med_a) and b_area > 1.38 * max(1.0, second_max_a)):
+        return False
+
+    # A physical car body cannot have independent road motorcycles/cars visible on open asphalt inside its bounding box!
+    contains_road_vehicle = any(
+        0.006 * b_area <= ((ob[2] - ob[0]) * (ob[3] - ob[1])) <= 0.24 * b_area
+        and osc >= 0.22
+        and (intersection(box, ob) / max(1.0, (ob[2] - ob[0]) * (ob[3] - ob[1]))) >= 0.76
+        for ob, osc in zip(all_boxes, all_scores)
+        if ob is not box
+    )
+    ix1, iy1 = max(0, int(round(x1))), max(0, int(round(y1)))
+    ix2, iy2 = min(w, int(round(x2))), min(h, int(round(y2)))
+    patch = gray[iy1:iy2, ix1:ix2]
+    dark_void_ratio = float((patch < 42).mean()) if patch.size else 0.0
+
+    if contains_road_vehicle:
+        return True
+    if dark_void_ratio >= 0.36 and (not has_strong_yolo_vehicle or score < 0.60):
+        return True
+    return False
+
+
 def detect_all_vehicles_zeroshot(
     detector,
     image: Image.Image,
@@ -313,11 +377,11 @@ def detect_all_vehicles_zeroshot(
     is_tile_all: list[bool] = []
     veto_non_vehicles: list[tuple[list[float], float]] = []
 
-    # 1. Global open-vocabulary pass (MM-Grounding-DINO / Swin-B Grounding DINO)
+    # 1. Global open-vocabulary pass with contrastive non-vehicle distractor tokens (railing / storefront / fence)
     if hasattr(detector, "predict_batch_crops"):
         global_raw = detector.predict_batch_crops(
             [image],
-            TRAFFIC_VEHICLE_PROMPT,
+            TRAFFIC_GLOBAL_CONTRASTIVE_PROMPT,
             threshold=max(0.16, float(threshold) * 0.72),
             text_threshold=max(0.14, float(text_threshold) * 0.75),
             shortest_edge=720,
@@ -327,7 +391,7 @@ def detect_all_vehicles_zeroshot(
     else:
         global_raw, _ = detector.predict(
             image_path=image,
-            text_prompt=TRAFFIC_VEHICLE_PROMPT,
+            text_prompt=TRAFFIC_GLOBAL_CONTRASTIVE_PROMPT,
             threshold=max(0.16, float(threshold) * 0.72),
             text_threshold=float(text_threshold),
             small_objects=False,
@@ -335,15 +399,22 @@ def detect_all_vehicles_zeroshot(
 
     gdino_global_cars = []
     for d in global_raw:
-        mv = normalize_traffic_label(d.get("label", ""))
+        raw_clean = " ".join(str(d.get("label", "")).replace("_", " ").replace("-", " ").strip().lower().split())
+        bx = [float(v) for v in d["bbox"]]
+        sc = float(d.get("score", 0.0))
+        if any(bad in raw_clean for bad in TRAFFIC_DISTRACTOR_WORDS):
+            if (bx[2] - bx[0]) >= 10 and (bx[3] - bx[1]) >= 8:
+                veto_non_vehicles.append((bx, sc))
+            continue
+        mv = normalize_traffic_label(raw_clean)
         if mv in VEHICLE_LABELS:
-            bx = [float(v) for v in d["bbox"]]
             if (bx[2] - bx[0]) >= 12 and (bx[3] - bx[1]) >= 9:
-                gdino_global_cars.append((bx, float(d["score"]), mv))
+                gdino_global_cars.append((bx, sc, mv))
 
     # 2. Generalist zero-shot YOLO11 global + perspective multi-scale tiled supplement
     yolo_global_count = 0
     yolo_support_boxes: list[list[float]] = []
+    strong_yolo_boxes: list[list[float]] = []
     if yolo_detector is not None:
         yolo_conf = max(0.15, float(threshold) * 0.56)
         try:
@@ -354,7 +425,7 @@ def detect_all_vehicles_zeroshot(
             raw_lbl = str(d.get("label", "")).strip().lower()
             bx = [float(v) for v in d["bbox"]]
             sc = float(d.get("score", 0.0))
-            if raw_lbl in NON_VEHICLE_VETO_LABELS and sc >= 0.38:
+            if raw_lbl in NON_VEHICLE_VETO_LABELS and sc >= 0.35:
                 veto_non_vehicles.append((bx, sc))
                 continue
             mv = normalize_traffic_label(raw_lbl)
@@ -363,6 +434,8 @@ def detect_all_vehicles_zeroshot(
                     continue
                 yolo_global_count += 1
                 yolo_support_boxes.append(bx)
+                if sc >= 0.58:
+                    strong_yolo_boxes.append(bx)
                 boxes_all.append(bx)
                 scores_all.append(min(0.96, sc * 0.92))
                 labels_all.append(mv)
@@ -519,7 +592,8 @@ def detect_all_vehicles_zeroshot(
     for b, sc, lb, itl, gk in zip(boxes_all, scores_all, labels_all, is_tile_all, group_keep):
         if not gk:
             continue
-        if sc < 0.45 and any(calculate_iou(b, nb) >= 0.55 and nsc > sc for nb, nsc in veto_non_vehicles):
+        has_strong_y = any(calculate_iou(b, sb) >= 0.45 for sb in strong_yolo_boxes)
+        if not has_strong_y and any(calculate_iou(b, nb) >= 0.45 and nsc >= sc - 0.05 for nb, nsc in veto_non_vehicles):
             continue
         filtered_boxes.append(b)
         filtered_scores.append(sc)
@@ -545,6 +619,17 @@ def detect_all_vehicles_zeroshot(
     white_bright = ((gray.astype(np.int16) - local_bg.astype(np.int16)) >= 36) & (gray >= 165)
     hatched_band = cv2.boxFilter(white_bright.astype(np.float32), -1, (25, 9)) > 0.27
     hatched_rows = hatched_band.mean(axis=1) > 0.25
+
+    # Pre-detect full corner occluders (e.g. balcony/overpass foreground railings) so sub-tile fragments along the same rail bar are vetoed too
+    has_real_tex = float(np.std(gray)) >= 5.0
+    detected_corner_occluders: list[list[float]] = []
+    if not is_aerial_dense and has_real_tex:
+        for b_occ, sc_occ in zip(filtered_boxes, filtered_scores):
+            strong_y_occ = any(calculate_iou(b_occ, sb) >= 0.45 for sb in strong_yolo_boxes)
+            if _is_foreground_corner_occluder(
+                b_occ, sc_occ, filtered_boxes, filtered_scores, gray, w, h, strong_y_occ
+            ):
+                detected_corner_occluders.append(b_occ)
 
     valid_idx = []
     for i, (b, sc) in enumerate(zip(filtered_boxes, filtered_scores)):
@@ -602,18 +687,39 @@ def detect_all_vehicles_zeroshot(
             ):
                 continue
         else:
-            # Street / intersection perspective: filter upper-building illuminated shopfront windows & facade noise
+            # Street / intersection perspective: filter camera-foreground corner railings & upper-building shopfront windows
             has_yolo_support = any(calculate_iou(b, yb) >= 0.24 for yb in yolo_support_boxes)
-            if not has_yolo_support and float(np.std(gray)) >= 5.0:
-                if y2 < 0.26 * h and sc < 0.36:
+            has_strong_y = any(calculate_iou(b, sb) >= 0.45 for sb in strong_yolo_boxes)
+            if has_real_tex:
+                if any(b is occ for occ in detected_corner_occluders) or _is_foreground_corner_occluder(
+                    b, sc, filtered_boxes, filtered_scores, gray, w, h, has_strong_y
+                ):
                     continue
-                if y1 < 0.30 * h and y2 < 0.44 * h and sc < 0.35:
-                    ix1, iy1 = max(0, int(round(x1))), max(0, int(round(y1)))
-                    ix2, iy2 = min(w, int(round(x2))), min(h, int(round(y2)))
-                    if ix2 > ix1 and iy2 > iy1:
-                        pgray = gray[iy1:iy2, ix1:ix2]
-                        if float(np.percentile(pgray, 88)) >= 205.0 and (bw / max(1.0, bh)) < 1.55:
+                ix1, iy1 = max(0, int(round(x1))), max(0, int(round(y1)))
+                ix2, iy2 = min(w, int(round(x2))), min(h, int(round(y2)))
+                pgray = gray[iy1:iy2, ix1:ix2] if (ix2 > ix1 and iy2 > iy1) else np.empty((0, 0), dtype=np.uint8)
+
+                # Reject side/bottom border-flush sub-fragments of a dark foreground railing bar (e.g. #11 in 0:11 frame)
+                flush_lower_border = y1 >= 0.48 * h and (x2 >= 0.962 * w or x1 <= 0.038 * w or y2 >= 0.965 * h)
+                if flush_lower_border and not has_strong_y and pgray.size > 0:
+                    dark_frac = float((pgray < 48).mean())
+                    med_lum = float(np.median(pgray))
+                    in_occluder = any(
+                        (intersection(b, occ) / max(1.0, bw * bh)) >= 0.65 for occ in detected_corner_occluders
+                    )
+                    if (in_occluder and dark_frac >= 0.42) or (dark_frac >= 0.56 and med_lum < 42.0 and sc < 0.62):
+                        continue
+
+                # Reject upper-frame illuminated building storefront windows
+                if not has_strong_y and pgray.size > 0:
+                    if y2 < 0.19 * h and float(np.percentile(pgray, 88)) >= 185.0 and sc < 0.55:
+                        continue
+                    if not has_yolo_support:
+                        if y2 < 0.25 * h and sc < 0.40:
                             continue
+                        if y1 < 0.28 * h and y2 < 0.44 * h and sc < 0.46:
+                            if float(np.percentile(pgray, 88)) >= 195.0 and (bw / max(1.0, bh)) < 1.60:
+                                continue
         valid_idx.append(i)
 
     if not valid_idx:
@@ -1453,10 +1559,12 @@ class TrafficVideoViolationTracker:
         self.history: dict[str, deque] = {}
         self.violation_streaks: dict[str, dict[str, int]] = {}
         self.confirmed_violations: dict[str, dict[str, dict]] = {}
+        self.suppressed_occluder_ids: set[str] = set()
 
     def update(self, tracked_vehicles: list[dict], timestamp: float, image_size: tuple[int, int]):
         img_w, img_h = max(1, image_size[0]), max(1, image_size[1])
         diag = math.hypot(img_w, img_h)
+        img_area = float(img_w * img_h)
 
         velocities = {}
         moving_peers = {}
@@ -1478,6 +1586,40 @@ class TrafficVideoViolationTracker:
                 if dt >= 0.4 and speed >= min_move_speed:
                     norm = max(1e-6, disp)
                     moving_peers[tid] = (dx / norm, dy / norm, cx, cy, bw)
+
+        # Video-level pass-through occlusion veto: a static corner-flush box that encloses another road vehicle
+        # (especially a moving track passing through it) is a camera-foreground railing/parapet, not a vehicle!
+        for item in tracked_vehicles:
+            tid = str(item["track_id"])
+            if tid in self.suppressed_occluder_ids:
+                continue
+            bx = item["bbox"]
+            b_area = area(bx)
+            if b_area < 0.055 * img_area:
+                continue
+            if not (bx[3] >= 0.962 * img_h and (bx[2] >= 0.962 * img_w or bx[0] <= 0.038 * img_w)):
+                continue
+            vel = velocities.get(tid)
+            is_near_static = vel is None or (vel[3] < 0.016 * diag or vel[2] < 0.65 * min_move_speed)
+            if not is_near_static:
+                continue
+            for other in tracked_vehicles:
+                otid = str(other["track_id"])
+                if otid == tid or otid in self.suppressed_occluder_ids:
+                    continue
+                obx = other["bbox"]
+                o_area = area(obx)
+                if not (0.005 * b_area <= o_area <= 0.25 * b_area):
+                    continue
+                if (intersection(bx, obx) / max(1.0, o_area)) >= 0.74:
+                    if otid in moving_peers or len(tracked_vehicles) >= 5:
+                        self.suppressed_occluder_ids.add(tid)
+                        break
+
+        if self.suppressed_occluder_ids:
+            tracked_vehicles[:] = [
+                it for it in tracked_vehicles if str(it["track_id"]) not in self.suppressed_occluder_ids
+            ]
 
         for item in tracked_vehicles:
             tid = str(item["track_id"])

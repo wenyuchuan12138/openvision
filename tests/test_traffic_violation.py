@@ -314,6 +314,58 @@ class TrafficViolationTests(unittest.TestCase):
         for item in out:
             self.assertEqual(item["status"], "compliant", f"Track {item['track_id']} falsely flagged: {item['reason_summary']}")
 
+    def test_foreground_corner_railing_rejected_while_curbside_foreground_car_preserved(self):
+        from src.traffic_violation import _is_foreground_corner_occluder
+
+        gray = np.full((600, 1000), 75, dtype=np.uint8)
+        # Pitch-dark bottom-right balcony railing corner void
+        gray[360:600, 620:1000] = 18
+
+        railing_box = [600.0, 355.0, 996.0, 596.0]
+        road_boxes = [
+            [110.0, 150.0, 390.0, 300.0],  # city bus #1:172
+            [550.0, 210.0, 640.0, 280.0],  # white car
+            [200.0, 380.0, 290.0, 460.0],  # scooter 1
+            [305.0, 370.0, 385.0, 465.0],  # scooter 2
+            [595.0, 430.0, 665.0, 505.0],  # scooter driving INSIDE upper-left open road of railing_box!
+            railing_box,
+        ]
+        scores = [0.88, 0.84, 0.76, 0.75, 0.72, 0.44]
+        self.assertTrue(
+            _is_foreground_corner_occluder(railing_box, 0.44, road_boxes, scores, gray, 1000, 600, False)
+        )
+
+        # Curbside parked queue where bottom-right foreground car has similarly sized neighboring foreground cars -> MUST NOT be rejected!
+        curb_gray = np.full((600, 1000), 95, dtype=np.uint8)
+        fg_car = [700.0, 340.0, 995.0, 592.0]
+        curb_boxes = [
+            [180.0, 230.0, 320.0, 340.0],
+            [270.0, 260.0, 470.0, 400.0],
+            [400.0, 295.0, 690.0, 490.0],
+            [590.0, 315.0, 910.0, 530.0],  # adjacent VW Beetle of comparable scale
+            fg_car,
+        ]
+        curb_scores = [0.82, 0.85, 0.89, 0.91, 0.90]
+        self.assertFalse(
+            _is_foreground_corner_occluder(fg_car, 0.90, curb_boxes, curb_scores, curb_gray, 1000, 600, True)
+        )
+
+        # Video-level pass-through suppression removes static corner railing when moving scooter passes inside it
+        tracker = TrafficVideoViolationTracker()
+        for step in range(4):
+            t = step * 0.5
+            dx = step * 35.0
+            tracked = [
+                {"track_id": "1:172", "label": "bus", "bbox": [110 + dx, 150, 390 + dx, 300], "status": "compliant", "violations": []},
+                {"track_id": "1:180", "label": "motorcycle", "bbox": [595 + dx, 430, 665 + dx, 505], "status": "compliant", "violations": []},
+                {"track_id": "1:179", "label": "car", "bbox": [600.0, 355.0, 996.0, 596.0], "status": "compliant", "violations": []},
+            ]
+            out = tracker.update(tracked, timestamp=t, image_size=(1000, 600))
+        remaining_ids = [it["track_id"] for it in out]
+        self.assertNotIn("1:179", remaining_ids)
+        self.assertIn("1:172", remaining_ids)
+        self.assertIn("1:180", remaining_ids)
+
 
 if __name__ == "__main__":
     unittest.main()
