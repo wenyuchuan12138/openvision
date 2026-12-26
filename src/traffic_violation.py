@@ -343,6 +343,7 @@ def detect_all_vehicles_zeroshot(
 
     # 2. Generalist zero-shot YOLO11 global + perspective multi-scale tiled supplement
     yolo_global_count = 0
+    yolo_support_boxes: list[list[float]] = []
     if yolo_detector is not None:
         yolo_conf = max(0.15, float(threshold) * 0.56)
         try:
@@ -361,6 +362,7 @@ def detect_all_vehicles_zeroshot(
                 if mv in ("truck", "bus") and sc < 0.30:
                     continue
                 yolo_global_count += 1
+                yolo_support_boxes.append(bx)
                 boxes_all.append(bx)
                 scores_all.append(min(0.96, sc * 0.92))
                 labels_all.append(mv)
@@ -416,7 +418,9 @@ def detect_all_vehicles_zeroshot(
                         )
                         if touch_inner_edge and (min(bw, bh) < 15 or float(conf_val) < 0.28):
                             continue
-                        boxes_all.append([bx1 + sx1, by1 + sy1, bx2 + sx1, by2 + sy1])
+                        mapped_y_tile = [bx1 + sx1, by1 + sy1, bx2 + sx1, by2 + sy1]
+                        yolo_support_boxes.append(mapped_y_tile)
+                        boxes_all.append(mapped_y_tile)
                         scores_all.append(min(0.88, float(conf_val) * 0.84))
                         labels_all.append(mv)
                         is_tile_all.append(True)
@@ -597,6 +601,19 @@ def detect_all_vehicles_zeroshot(
                 or (adj_green_px >= 175 and bmr > 25.0 and med_g < 102.0 and sc < 0.29)
             ):
                 continue
+        else:
+            # Street / intersection perspective: filter upper-building illuminated shopfront windows & facade noise
+            has_yolo_support = any(calculate_iou(b, yb) >= 0.24 for yb in yolo_support_boxes)
+            if not has_yolo_support and float(np.std(gray)) >= 5.0:
+                if y2 < 0.26 * h and sc < 0.36:
+                    continue
+                if y1 < 0.30 * h and y2 < 0.44 * h and sc < 0.35:
+                    ix1, iy1 = max(0, int(round(x1))), max(0, int(round(y1)))
+                    ix2, iy2 = min(w, int(round(x2))), min(h, int(round(y2)))
+                    if ix2 > ix1 and iy2 > iy1:
+                        pgray = gray[iy1:iy2, ix1:ix2]
+                        if float(np.percentile(pgray, 88)) >= 205.0 and (bw / max(1.0, bh)) < 1.55:
+                            continue
         valid_idx.append(i)
 
     if not valid_idx:
@@ -735,7 +752,7 @@ def _is_valid_no_parking_sign(image, det: dict) -> bool:
     return float(red_pigment.mean()) >= 0.012
 
 
-def detect_solid_yellow_lines(image) -> list[tuple[float, float, float, float]]:
+def detect_solid_yellow_lines(image, exclude_boxes=None) -> list[tuple[float, float, float, float]]:
     if image is None:
         return []
     arr = np.asarray(image.convert("RGB"))
@@ -745,16 +762,36 @@ def detect_solid_yellow_lines(image) -> list[tuple[float, float, float, float]]:
     y_start = int(round(h * 0.38))
     road = arr[y_start:, :]
     hsv = cv2.cvtColor(road, cv2.COLOR_RGB2HSV)
-    mask = cv2.inRange(hsv, np.array([15, 95, 120], dtype=np.uint8), np.array([36, 255, 255], dtype=np.uint8))
+    raw_mask = cv2.inRange(hsv, np.array([15, 95, 120], dtype=np.uint8), np.array([36, 255, 255], dtype=np.uint8))
+
+    # Suppress wide warm-yellow streetlamp glare washes while keeping crisp 3..16px painted divider lines
+    wide_glare = cv2.morphologyEx(
+        raw_mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (21, 21))
+    )
+    sat = hsv[:, :, 1]
+    local_bg_sat = cv2.erode(sat, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25)))
+    sharp_sat = ((sat.astype(np.int16) - local_bg_sat.astype(np.int16)) >= 42).astype(np.uint8) * 255
+    mask = cv2.bitwise_and(raw_mask, cv2.bitwise_not(wide_glare))
+    mask = cv2.bitwise_and(mask, sharp_sat)
+
+    # Mask out detected vehicle bodies so yellow taxis/buses are never misread as road divider lines
+    for bx in exclude_boxes or []:
+        ix1 = max(0, int(round(bx[0])) - 4)
+        iy1 = max(0, int(round(bx[1])) - y_start - 4)
+        ix2 = min(w, int(round(bx[2])) + 4)
+        iy2 = min(road.shape[0], int(round(bx[3])) - y_start + 4)
+        if ix2 > ix1 and iy2 > iy1:
+            mask[iy1:iy2, ix1:ix2] = 0
+
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, 3), dtype=np.uint8))
-    min_len = max(36, int(round(min(w, h) * 0.14)))
-    lines = cv2.HoughLinesP(mask, 1, np.pi / 180.0, threshold=35, minLineLength=min_len, maxLineGap=14)
+    min_len = max(40, int(round(min(w, h) * 0.14)))
+    lines = cv2.HoughLinesP(mask, 1, np.pi / 180.0, threshold=35, minLineLength=min_len, maxLineGap=12)
     if lines is None:
         return []
     segments = []
     for seg in np.asarray(lines).reshape(-1, 4):
         x1, y1, x2, y2 = (float(v) for v in seg)
-        if abs(y2 - y1) >= 12.0:
+        if abs(y2 - y1) >= 18.0:
             segments.append((x1, y1 + y_start, x2, y2 + y_start))
     return segments[:24]
 
@@ -1173,6 +1210,15 @@ def analyze_traffic_violations(
 
     red_lights = []
     for d in others:
+        if d["label"] not in ("red traffic light", "traffic light"):
+            continue
+        lx1, ly1, lx2, ly2 = (float(x) for x in d["bbox"])
+        lw, lh = max(1.0, lx2 - lx1), max(1.0, ly2 - ly1)
+        # Filter out lower-frame brake lights & huge neon shop billboards
+        if (ly1 + ly2) * 0.5 > 0.58 * img_h or (lw * lh) > 0.035 * img_w * img_h:
+            continue
+        if not (0.20 <= (lw / lh) <= 3.4):
+            continue
         if d["label"] == "red traffic light":
             color = classify_traffic_light_color(image, d["bbox"]) if image is not None else "red"
             if color != "green":
@@ -1185,7 +1231,7 @@ def analyze_traffic_violations(
     aerial_map = _detect_aerial_lot_violations(image, vehicles)
 
     if yellow_lines is None and image is not None and aerial_map is None:
-        yellow_lines = detect_solid_yellow_lines(image)
+        yellow_lines = detect_solid_yellow_lines(image, exclude_boxes=[v["bbox"] for v in vehicles])
     yellow_lines = list(yellow_lines or [])
 
     if hatched_mask is None and image is not None and aerial_map is None:
@@ -1294,14 +1340,8 @@ def analyze_traffic_violations(
                         break
 
             # --- Street Dynamic / Driving Cues ---
-            if red_lights and v_type in MOTOR_VEHICLE_LABELS:
-                in_intersection_center = (
-                    0.15 * img_w <= vcx <= 0.85 * img_w
-                    and 0.38 * img_h <= v_box[3] <= 0.88 * img_h
-                    and vw * vh >= 0.008 * img_w * img_h
-                )
-                if on_crosswalk or (not crosswalks and in_intersection_center):
-                    raw_candidates.append(_make_violation("red_light_running", {"red_light_count": len(red_lights)}))
+            if red_lights and v_type in MOTOR_VEHICLE_LABELS and on_crosswalk:
+                raw_candidates.append(_make_violation("red_light_running", {"red_light_count": len(red_lights)}))
 
             if v_type == "motorcycle" and rider is not None:
                 rb = rider["bbox"]
@@ -1406,10 +1446,12 @@ def analyze_traffic_violations(
 class TrafficVideoViolationTracker:
     """Video-level physical Motion-State Token + dynamic Chinese traffic violation tracker."""
 
-    def __init__(self, dwell_seconds: float = 3.0, wrong_way_min_seconds: float = 0.8):
+    def __init__(self, dwell_seconds: float = 3.0, wrong_way_min_seconds: float = 0.8, confirm_frames: int = 2):
         self.dwell_seconds = float(dwell_seconds)
         self.wrong_way_min_seconds = float(wrong_way_min_seconds)
+        self.confirm_frames = max(1, int(confirm_frames))
         self.history: dict[str, deque] = {}
+        self.violation_streaks: dict[str, dict[str, int]] = {}
         self.confirmed_violations: dict[str, dict[str, dict]] = {}
 
     def update(self, tracked_vehicles: list[dict], timestamp: float, image_size: tuple[int, int]):
@@ -1417,9 +1459,13 @@ class TrafficVideoViolationTracker:
         diag = math.hypot(img_w, img_h)
 
         velocities = {}
+        moving_peers = {}
+        min_move_speed = 0.025 * diag
         for item in tracked_vehicles:
             tid = str(item["track_id"])
-            cx, cy = box_center(item["bbox"])
+            bx = item["bbox"]
+            cx, cy = box_center(bx)
+            bw = max(8.0, float(bx[2]) - float(bx[0]))
             buf = self.history.setdefault(tid, deque(maxlen=40))
             buf.append((float(timestamp), cx, cy))
             if len(buf) >= 2:
@@ -1427,28 +1473,17 @@ class TrafficVideoViolationTracker:
                 dt = max(1e-3, float(timestamp) - t0)
                 dx, dy = cx - x0, cy - y0
                 disp = math.hypot(dx, dy)
-                velocities[tid] = (dx, dy, disp / dt, disp, dt)
-
-        moving_vecs = []
-        min_move_speed = 0.025 * diag
-        for tid, (dx, dy, speed, disp, dt) in velocities.items():
-            if dt >= 0.4 and speed >= min_move_speed:
-                norm = max(1e-6, disp)
-                moving_vecs.append((dx / norm, dy / norm))
-
-        flow_vec = None
-        if len(moving_vecs) >= 3:
-            mx = sum(v[0] for v in moving_vecs) / len(moving_vecs)
-            my = sum(v[1] for v in moving_vecs) / len(moving_vecs)
-            coherence = math.hypot(mx, my)
-            if coherence >= 0.45:
-                flow_vec = (mx / coherence, my / coherence)
+                speed = disp / dt
+                velocities[tid] = (dx, dy, speed, disp, dt, cx, cy, bw)
+                if dt >= 0.4 and speed >= min_move_speed:
+                    norm = max(1e-6, disp)
+                    moving_peers[tid] = (dx / norm, dy / norm, cx, cy, bw)
 
         for item in tracked_vehicles:
             tid = str(item["track_id"])
             vel = velocities.get(tid)
             if vel is not None:
-                dx, dy, speed, disp, dt = vel
+                dx, dy, speed, disp, dt, cx, cy, bw = vel
                 m_tok = estimate_video_motion_token(speed / diag, disp / img_w, dt)
             else:
                 m_tok = MotionStateToken(
@@ -1464,45 +1499,88 @@ class TrafficVideoViolationTracker:
             item["motion_label_zh"] = m_tok.label_zh
             item["motion_info"] = m_tok.to_dict()
 
-            extra = [
+            frame_candidates = [
                 v for v in (item.get("violations") or [])
                 if v.get("required_token") in (None, m_tok.token) or m_tok.token == TOKEN_UNCERTAIN
             ]
-            existing_codes = {v["code"] for v in extra}
+            frame_codes = {v["code"] for v in frame_candidates}
 
-            if m_tok.token == TOKEN_MOVING and flow_vec is not None and vel is not None:
-                dx, dy, speed, disp, dt = vel
+            # Multi-frame persistence check so 1-frame dynamic detector noise never flashes or permanently locks red
+            streak_map = self.violation_streaks.setdefault(tid, {})
+            for prev_code in list(streak_map.keys()):
+                if prev_code not in frame_codes:
+                    streak_map[prev_code] = 0
+            active_now: list[dict] = []
+            lock_now: list[dict] = []
+            for v in frame_candidates:
+                c = v["code"]
+                streak_map[c] = streak_map.get(c, 0) + 1
+                if v.get("required_token") == TOKEN_MOVING:
+                    if streak_map[c] >= self.confirm_frames:
+                        active_now.append(v)
+                        lock_now.append(v)
+                elif m_tok.token == TOKEN_STATIC:
+                    active_now.append(v)
+                    if streak_map[c] >= self.confirm_frames:
+                        lock_now.append(v)
+
+            existing_codes = {v["code"] for v in active_now}
+
+            # Same-corridor wrong-way check (prevents oncoming carriageway & turning intersection false positives)
+            if m_tok.token == TOKEN_MOVING and vel is not None and len(moving_peers) >= 3:
+                dx, dy, speed, disp, dt, cx, cy, bw = vel
                 if dt >= self.wrong_way_min_seconds and speed >= min_move_speed:
                     norm = max(1e-6, disp)
-                    cos_sim = (dx / norm) * flow_vec[0] + (dy / norm) * flow_vec[1]
-                    if cos_sim < -0.70 and "wrong_way" not in existing_codes:
-                        extra.append(_make_violation("wrong_way", {"cos_similarity": round(cos_sim, 3)}))
+                    ux, uy = dx / norm, dy / norm
+                    opposing_in_corridor = []
+                    aligned_in_corridor = 0
+                    for ptid, (pux, puy, pcx, pcy, pbw) in moving_peers.items():
+                        if ptid == tid:
+                            continue
+                        perp_dist = abs(-(pcx - cx) * uy + (pcy - cy) * ux)
+                        corridor_limit = max(90.0, 1.85 * 0.5 * (bw + pbw))
+                        if perp_dist > corridor_limit:
+                            continue
+                        cos_sim = ux * pux + uy * puy
+                        if cos_sim < -0.75:
+                            opposing_in_corridor.append(cos_sim)
+                        elif cos_sim > 0.65:
+                            aligned_in_corridor += 1
+                    if len(opposing_in_corridor) >= 2 and aligned_in_corridor == 0 and "wrong_way" not in existing_codes:
+                        ww = _make_violation("wrong_way", {"cos_similarity": round(min(opposing_in_corridor), 3)})
+                        active_now.append(ww)
+                        lock_now.append(ww)
                         existing_codes.add("wrong_way")
 
             if m_tok.token == TOKEN_STATIC and vel is not None:
-                dx, dy, speed, disp, dt = vel
-                in_restricted = bool(existing_codes & {
+                dx, dy, speed, disp, dt, cx, cy, bw = vel
+                in_restricted = bool((existing_codes | frame_codes) & {
                     "crosswalk_blocking", "sidewalk_parking", "no_parking_zone",
                     "fire_hydrant_blocking", "aisle_blocking", "inter_column_blocking", "hatched_zone_parking",
                 })
                 if dt >= self.dwell_seconds and in_restricted and "illegal_stop_dwell" not in existing_codes:
-                    extra.append(_make_violation("illegal_stop_dwell", {"dwell_seconds": round(dt, 1)}))
+                    dw = _make_violation("illegal_stop_dwell", {"dwell_seconds": round(dt, 1)})
+                    active_now.append(dw)
+                    lock_now.append(dw)
                     existing_codes.add("illegal_stop_dwell")
 
             track_cache = self.confirmed_violations.setdefault(tid, {})
-            for v in extra:
+            for v in lock_now:
                 track_cache[v["code"]] = v
 
-            merged = list(track_cache.values())
+            merged_map = dict(track_cache)
+            for v in active_now:
+                merged_map.setdefault(v["code"], v)
+            merged = list(merged_map.values())
             item["violations"] = merged
             if merged:
                 item["status"] = "violation"
                 item["violation_reasons"] = [v["title"] for v in merged]
-            elif item.get("status") != "uncertain":
+            else:
                 item["status"] = "compliant"
                 item["violation_reasons"] = []
             item["reason_summary"] = _format_concise_summary(
-                m_tok.token, item.get("status", "compliant"), item.get("violation_reasons", [])
+                m_tok.token, item["status"], item["violation_reasons"]
             )
         return tracked_vehicles
 

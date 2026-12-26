@@ -43,13 +43,6 @@ def draw_detections(image, detections, save_path=None, spatial_report=None):
                 "color": state_colors[state],
                 "text": f"#{pid} {tag}",
             })
-        # Retain only unmatched standalone helmets/vests so workers are not double-boxed.
-        for idx, h in enumerate(helmets):
-            if idx not in matched_helmets:
-                items_to_draw.append({"bbox": h["bbox"], "color": colors["helmet"], "text": "Helmet"})
-        for idx, v in enumerate(vests):
-            if idx not in matched_vests:
-                items_to_draw.append({"bbox": v["bbox"], "color": colors["safety vest"], "text": "Vest"})
     else:
         for index, det in enumerate(detections, 1):
             label = det.get("label", "object")

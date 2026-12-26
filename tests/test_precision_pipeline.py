@@ -184,6 +184,64 @@ class PrecisionTests(unittest.TestCase):
         self.assertIn("无法判断 1 人", summary)
         self.assertNotIn("所有检测到人员均匹配", summary)
 
+    def test_single_box_per_person_merges_vertical_split_without_merging_neighbors(self):
+        from src.camera_construction import build_live_construction_boxes
+        from src.safety_geometry import merge_truncated_person_boxes
+
+        # Wheelbarrow upper-body + full-body split of same worker -> merged to 1 box
+        split_worker = [
+            det("person", [300, 350, 360, 500], score=0.88),
+            det("person", [298, 348, 362, 580], score=0.84),
+            # Two side-by-side tiny distant stair workers -> MUST stay 2 separate boxes
+            det("person", [120, 520, 142, 560], score=0.76),
+            det("person", [145, 519, 167, 559], score=0.74),
+        ]
+        consolidated = merge_truncated_person_boxes(split_worker)
+        persons = [d for d in consolidated if d["label"] == "person"]
+        self.assertEqual(len(persons), 3)
+        wheelbarrow_box = max(persons, key=lambda p: p["bbox"][3] - p["bbox"][1])["bbox"]
+        self.assertLessEqual(wheelbarrow_box[1], 350)
+        self.assertGreaterEqual(wheelbarrow_box[3], 580)
+
+        # Even if an extra body-sized "helmet" / unmatched vest box exists, output emits strictly 1 box per person
+        noisy_dets = [
+            det("person", [100, 100, 200, 360], score=0.92),
+            det("helmet", [130, 96, 170, 134], score=0.90),
+            det("safety vest", [112, 160, 188, 270], score=0.89),
+            det("helmet", [98, 98, 202, 362], score=0.45),  # body-sized hallucinated unmatched helmet
+            det("safety vest", [101, 102, 199, 358], score=0.40),
+        ]
+        filtered, _ = filter_equipment(noisy_dets)
+        rep = analyze(filtered)
+        boxes = build_live_construction_boxes({"detections": filtered, "spatial_report": rep}, include_equipment=False)
+        self.assertEqual(len(boxes), 1)
+        self.assertEqual(boxes[0]["state"], "compliant")
+
+    def test_local_dino_vest_hallucination_blocked_on_plain_dark_shirt(self):
+        rng = np.random.default_rng(42)
+        canvas = rng.integers(135, 175, size=(420, 320, 3), dtype=np.uint8)
+        # Worker torso wearing plain dark charcoal shirt (no high-vis color, no reflective stripes)
+        canvas[120:260, 105:195] = rng.integers(34, 54, size=(140, 90, 3), dtype=np.uint8)
+        image = Image.fromarray(canvas, mode="RGB")
+
+        class HelmetOnlyPPE:
+            def predict(self, im, conf):
+                if im.size == image.size:
+                    return [det("helmet", [130, 76, 170, 112], score=0.88)]
+                return []
+
+        class HallucinatingDinoCrop:
+            def predict(self, crop, text_prompt, threshold, text_threshold, **kwargs):
+                return ([det("safety vest", [30, 65, 125, 195], score=0.42)], crop)
+
+        people = [det("person", [95, 75, 205, 360], score=0.93)]
+        refined, evidence, _ = refine_with_local_ppe(
+            image, people, [], HelmetOnlyPPE(), vest_detector=HallucinatingDinoCrop
+        )
+        rep = analyze(refined, [], evidence)
+        self.assertEqual(rep["worn_vest_count"], 0)
+        self.assertEqual(rep["person_results"][0]["vest_status"], "absent")
+
 
 if __name__ == "__main__":
     unittest.main()

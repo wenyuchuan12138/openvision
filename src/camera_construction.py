@@ -79,26 +79,37 @@ def build_live_construction_boxes(details, include_equipment=False):
                     "score": round(float(d.get("score", 0.8)), 4),
                     "state": "compliant",
                 })
-    else:
-        for idx, h in enumerate(helmets):
-            if idx not in matched_helmets:
-                boxes.append({
-                    "bbox": [round(float(v), 2) for v in h["bbox"]],
-                    "label": "未归属安全帽",
-                    "detail": "未匹配到对应人员头部",
-                    "score": round(float(h.get("score", 0.8)), 4),
-                    "state": "uncertain",
-                })
-        for idx, v in enumerate(vests):
-            if idx not in matched_vests:
-                boxes.append({
-                    "bbox": [round(float(v), 2) for v in v["bbox"]],
-                    "label": "未归属反光背心",
-                    "detail": "未匹配到对应人员躯干",
-                    "score": round(float(v.get("score", 0.8)), 4),
-                    "state": "uncertain",
-                })
-    return boxes
+        return boxes
+
+    # Final output-level guard: strictly 1 box per physical worker (never stack green + yellow on the same person)
+    deduped = []
+    state_rank = {"compliant": 2, "violation": 2, "uncertain": 1}
+    for cand in sorted(
+        boxes,
+        key=lambda b: (state_rank.get(b.get("state"), 0), float(b.get("score", 0.0)), (b["bbox"][2] - b["bbox"][0]) * (b["bbox"][3] - b["bbox"][1])),
+        reverse=True,
+    ):
+        cb = cand["bbox"]
+        cw, ch = max(1.0, cb[2] - cb[0]), max(1.0, cb[3] - cb[1])
+        ca = cw * ch
+        is_dup = False
+        for prev in deduped:
+            pb = prev["bbox"]
+            pw, ph = max(1.0, pb[2] - pb[0]), max(1.0, pb[3] - pb[1])
+            pa = pw * ph
+            ix1, iy1 = max(cb[0], pb[0]), max(cb[1], pb[1])
+            ix2, iy2 = min(cb[2], pb[2]), min(cb[3], pb[3])
+            iw, ih = max(0.0, ix2 - ix1), max(0.0, iy2 - iy1)
+            inter = iw * ih
+            iou = inter / max(1e-6, ca + pa - inter)
+            horiz_iou = iw / max(1e-6, cw + pw - iw)
+            ios = inter / max(1e-6, min(ca, pa))
+            if iou >= 0.55 or (horiz_iou >= 0.80 and abs(cb[1] - pb[1]) <= 0.08 * max(ch, ph) and ios >= 0.78):
+                is_dup = True
+                break
+        if not is_dup:
+            deduped.append(cand)
+    return deduped
 
 
 def project_focus_construction_boxes(focus_boxes, focus_box, frame_size, crop_size, boost_label):

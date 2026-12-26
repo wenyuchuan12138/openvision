@@ -274,10 +274,13 @@ class VideoTests(unittest.TestCase):
 
         annotator = SupervisionVideoAnnotator()
         frame = np.zeros((180, 180, 3), dtype=np.uint8)
+        # Default preview mode disables trajectory trace lines completely
+        annotator.annotate_bgr(frame, [dict(bbox=[20, 20, 44, 140], track_id='1:1', status='track')])
+        self.assertEqual(len(annotator.trace_annotator.trace.xy), 0)
         for left in (20, 24, 64):
             annotator.annotate_bgr(frame, [
                 dict(bbox=[left, 20, left + 24, 140], track_id='1:1', status='track')
-            ])
+            ], show_traces=True)
             expected = 2 if left == 24 else 1
             self.assertEqual(len(annotator.trace_annotator.trace.xy), expected)
 

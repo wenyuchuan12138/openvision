@@ -273,6 +273,47 @@ class TrafficViolationTests(unittest.TestCase):
         keep_mask = _filter_spanning_group_boxes(boxes, [0.40, 0.90, 0.89, 0.88], [False, False, False, False], 1000, 600)
         self.assertEqual(keep_mask, [False, True, True, True])
 
+    def test_night_intersection_bus_without_crosswalk_and_yellow_glare_not_flagged(self):
+        # Dark night intersection with wide warm-yellow streetlamp glare on asphalt & red light overhead
+        arr = np.full((600, 1000, 3), 32, dtype=np.uint8)
+        arr[45:75, 485:515] = [245, 25, 25]  # overhead red traffic light
+        # Wide 90x140 warm yellow streetlamp road glare (must NOT be misread as a solid yellow line)
+        cv2.ellipse(arr, (260, 430), (75, 55), 0, 0, 360, (235, 195, 45), -1)
+        night_img = Image.fromarray(arr)
+
+        self.assertEqual(detect_solid_yellow_lines(night_img), [])
+
+        dets = [
+            _det("bus", [120, 260, 430, 460], 0.91),
+            _det("traffic light", [480, 40, 520, 110], 0.86),
+        ]
+        rep = analyze_traffic_violations(night_img, dets, motion_overrides={1: TOKEN_MOVING})
+        self.assertEqual(rep["violation_count"], 0)
+        self.assertEqual(rep["vehicle_results"][0]["status"], "compliant")
+        self.assertEqual(rep["vehicle_results"][0]["reason_summary"], "正常（动态）")
+
+    def test_video_tracker_ignores_single_frame_jitter_and_oncoming_lane_traffic(self):
+        tracker = TrafficVideoViolationTracker(dwell_seconds=3.0, wrong_way_min_seconds=0.8, confirm_frames=2)
+        for step in range(6):
+            t = step * 0.5
+            dx = step * 30.0
+            noisy_viol = (
+                [{"code": "red_light_running", "required_token": TOKEN_MOVING, "title": "闯红灯", "reason": "闯红灯"}]
+                if step == 2 else []
+            )
+            items = [
+                # Upper carriageway: 2 cars driving right
+                {"track_id": "2:1", "label": "car", "bbox": [100 + dx, 180, 200 + dx, 245], "status": "compliant", "violations": noisy_viol},
+                {"track_id": "2:2", "label": "car", "bbox": [240 + dx, 185, 340 + dx, 250], "status": "compliant", "violations": []},
+                # Lower oncoming carriageway: 2 cars driving left (aligned with each other -> NOT wrong-way!)
+                {"track_id": "2:3", "label": "car", "bbox": [900 - dx, 420, 1000 - dx, 485], "status": "compliant", "violations": []},
+                {"track_id": "2:4", "label": "car", "bbox": [740 - dx, 425, 840 - dx, 490], "status": "compliant", "violations": []},
+            ]
+            out = tracker.update(items, timestamp=t, image_size=(1280, 720))
+
+        for item in out:
+            self.assertEqual(item["status"], "compliant", f"Track {item['track_id']} falsely flagged: {item['reason_summary']}")
+
 
 if __name__ == "__main__":
     unittest.main()

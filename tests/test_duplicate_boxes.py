@@ -105,11 +105,14 @@ class DuplicateBoxTests(unittest.TestCase):
         frame = np.zeros((120, 120, 3), dtype=np.uint8)
         person = {'track_id': 1, 'bbox': [5, 5, 25, 35]}
         other = {'track_id': 2, 'bbox': [65, 5, 85, 35]}
+        # Default video annotation must NOT draw trajectory trace lines
+        annotator.annotate_bgr(frame, [person, other])
+        self.assertEqual(len(annotator.trace_annotator.trace.get(2)), 0)
         for items in ([person, other], [other], [person, other]):
-            annotator.annotate_bgr(frame, items)
+            annotator.annotate_bgr(frame, items, show_traces=True)
         self.assertEqual(len(annotator.trace_annotator.trace.get(1)), 1)
         self.assertEqual(len(annotator.trace_annotator.trace.get(2)), 3)
-        annotator.annotate_bgr(frame, [{**person, 'bbox': [75, 70, 95, 100]}])
+        annotator.annotate_bgr(frame, [{**person, 'bbox': [75, 70, 95, 100]}], show_traces=True)
         self.assertEqual(len(annotator.trace_annotator.trace.get(1)), 1)
 
     def test_crowd_size_does_not_make_appearance_overrule_clear_motion(self):

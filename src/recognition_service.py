@@ -24,14 +24,383 @@ from src.mask_safety_analyzer import analyze_safety_by_mask
 
 from src.fusion import fuse_detections
 
+from src.focus_enhancer import sahi_slice_regions
 from src.local_verifier import refine_with_local_ppe
 from src.pose_detector import refine_distant_poses
-from src.safety_geometry import filter_equipment
+from src.safety_geometry import area, calculate_iou, filter_equipment, intersection, merge_truncated_person_boxes
 from src.spatial_analyzer import STATUS_TEXT
 
 
 
 from src.model_providers import get_detector, get_vlm, get_yolo_detector, get_pose_detector, get_ppe_detector, get_segmenter
+
+def _has_real_image_texture(pil_image) -> bool:
+    if pil_image is None or not hasattr(pil_image, "convert"):
+        return False
+    import numpy as np
+    arr = np.asarray(pil_image.convert("L"), dtype=np.float32)
+    return arr.size > 0 and float(np.std(arr)) >= 5.0
+
+
+def recover_small_construction_people(
+    pil_image,
+    detections,
+    yolo_detector,
+    ppe_detector=None,
+    detector=None,
+    threshold=0.30,
+    text_threshold=0.25,
+):
+    """Zero-shot tiled small-worker & occluded/seated worker recovery for distant construction scenes."""
+    if pil_image is None or not _has_real_image_texture(pil_image):
+        return detections
+    w, h = pil_image.size
+    if max(w, h) < 480:
+        return detections
+
+    persons = [d for d in detections if d.get("label") == "person"]
+    p_heights = sorted(max(1.0, float(d["bbox"][3]) - float(d["bbox"][1])) for d in persons)
+    need_tiling = (
+        bool(SMALL_OBJECTS.get())
+        or len(persons) < 4
+        or (p_heights and (p_heights[len(p_heights) // 2] < 0.14 * h or p_heights[0] < 0.085 * h))
+    )
+    if not need_tiling:
+        return detections
+
+    slice_side = min(400, max(220, int(round(min(w, h) * 0.44))))
+    regions = sahi_slice_regions(w, h, slice_size=slice_side, overlap_ratio=0.34, max_slices=16)
+    if not regions:
+        return detections
+
+    yolo_conf = max(0.13, float(threshold) * 0.44)
+    ppe_conf = max(0.13, float(threshold) * 0.43)
+    upscale_tiles = min(w, h) < 760 or (p_heights and p_heights[0] <= 48.0)
+
+    cand_persons = []
+    cand_helmets = []
+    cand_vests = []
+
+    # Focused MM-Grounding-DINO zoom windows around small-person clusters (recovers 12..30px seated/bent/occluded workers)
+    if detector is not None:
+        small_seeds = [
+            p["bbox"] for p in persons
+            if (float(p["bbox"][3]) - float(p["bbox"][1])) <= 0.11 * h
+        ]
+        zoom_windows = []
+        win_w = min(w, max(240, int(round(w * 0.52))))
+        win_h = min(h, max(200, int(round(h * 0.34))))
+        covered_seed = [False] * len(small_seeds)
+        for idx_s, sb in enumerate(small_seeds):
+            if covered_seed[idx_s]:
+                continue
+            scx, scy = (sb[0] + sb[2]) * 0.5, (sb[1] + sb[3]) * 0.5
+            zx1 = max(0, min(w - win_w, int(round(scx - win_w * 0.5))))
+            zy1 = max(0, min(h - win_h, int(round(scy - win_h * 0.5))))
+            zx2, zy2 = min(w, zx1 + win_w), min(h, zy1 + win_h)
+            for j_s, ob in enumerate(small_seeds):
+                ocx, ocy = (ob[0] + ob[2]) * 0.5, (ob[1] + ob[3]) * 0.5
+                if zx1 + 12 <= ocx <= zx2 - 12 and zy1 + 12 <= ocy <= zy2 - 12:
+                    covered_seed[j_s] = True
+            zoom_windows.append((zx1, zy1, zx2, zy2))
+            if len(zoom_windows) >= 3:
+                break
+
+        dino_tile_thr = max(0.20, float(threshold) * 0.68)
+        dino_tile_txt = max(0.18, float(text_threshold) * 0.75)
+        for zx1, zy1, zx2, zy2 in zoom_windows:
+            zw, zh = zx2 - zx1, zy2 - zy1
+            if zw < 96 or zh < 96:
+                continue
+            zcrop = pil_image.crop((zx1, zy1, zx2, zy2))
+            try:
+                z_p, _ = detector.predict(
+                    zcrop,
+                    "person. worker. construction worker.",
+                    threshold=dino_tile_thr,
+                    text_threshold=dino_tile_txt,
+                    small_objects=False,
+                )
+            except TypeError:
+                z_p, _ = detector.predict(zcrop, "person. worker. construction worker.", dino_tile_thr, dino_tile_txt)
+            except Exception:
+                z_p = []
+            for d in z_p:
+                bx1, by1, bx2, by2 = (float(v) for v in d["bbox"])
+                bw, bh = bx2 - bx1, by2 - by1
+                sc = float(d.get("score", dino_tile_thr))
+                if bw < 6.5 or bh < 10.5 or (bw > 0.75 * zw and bh > 0.75 * zh):
+                    continue
+                if bh > 0.115 * h or bw > 0.105 * w:
+                    continue
+                if bw / max(1.0, bh) > 1.35 and sc < 0.34:
+                    continue
+                touch_z_edge = (
+                    (zx1 > 0 and bx1 <= 1.5)
+                    or (zy1 > 0 and by1 <= 1.5)
+                    or (zx2 < w and bx2 >= zw - 1.5)
+                    or (zy2 < h and by2 >= zh - 1.5)
+                )
+                if touch_z_edge and (bw < 8.0 or bh < 12.0 or sc < 0.23):
+                    continue
+                cand_persons.append({
+                    "label": "person",
+                    "score": round(sc, 4),
+                    "bbox": [round(bx1 + zx1, 2), round(by1 + zy1, 2), round(bx2 + zx1, 2), round(by2 + zy1, 2)],
+                    "source": "GDINO_Zoom",
+                })
+
+    for sx1, sy1, sx2, sy2 in regions:
+        tw, th = sx2 - sx1, sy2 - sy1
+        if tw < 96 or th < 96:
+            continue
+        tile = pil_image.crop((sx1, sy1, sx2, sy2))
+        tile_scale = 2.0 if upscale_tiles else 1.0
+        if upscale_tiles:
+            from PIL import Image as _PILImage
+            tile_infer = tile.resize((tw * 2, th * 2), _PILImage.Resampling.BICUBIC)
+        else:
+            tile_infer = tile
+        try:
+            y_preds = yolo_detector.predict_construction_people(tile_infer, conf=yolo_conf)
+        except Exception:
+            y_preds = []
+        for d in y_preds:
+            if d.get("label") != "person":
+                continue
+            bx1, by1, bx2, by2 = (float(v) / tile_scale for v in d["bbox"])
+            bw, bh = bx2 - bx1, by2 - by1
+            sc = float(d.get("score", yolo_conf))
+            # Tile recovery is specifically for small/distant workers; full-frame handles close/medium (>11.5% H) people
+            if bw < 6.5 or bh < 11.0 or (bw > 0.85 * tw and bh > 0.85 * th):
+                continue
+            if bh > 0.115 * h or bw > 0.105 * w:
+                continue
+            touch_edge = (
+                (sx1 > 0 and bx1 <= 2.0)
+                or (sy1 > 0 and by1 <= 2.0)
+                or (sx2 < w and bx2 >= tw - 2.0)
+                or (sy2 < h and by2 >= th - 2.0)
+            )
+            if touch_edge and (bw < 8.5 or bh < 14.0 or sc < 0.22):
+                continue
+            cand_persons.append({
+                "label": "person",
+                "score": round(sc, 4),
+                "bbox": [round(bx1 + sx1, 2), round(by1 + sy1, 2), round(bx2 + sx1, 2), round(by2 + sy1, 2)],
+                "source": "YOLO_Tile",
+            })
+
+        if ppe_detector is not None:
+            try:
+                p_preds = ppe_detector.predict(tile_infer, conf=ppe_conf, imgsz=640)
+            except TypeError:
+                p_preds = ppe_detector.predict(tile_infer, conf=ppe_conf)
+            except Exception:
+                p_preds = []
+            for d in p_preds:
+                lbl = d.get("label")
+                if lbl not in ("person", "helmet", "safety vest"):
+                    continue
+                bx1, by1, bx2, by2 = (float(v) / tile_scale for v in d["bbox"])
+                bw, bh = bx2 - bx1, by2 - by1
+                sc = float(d.get("score", ppe_conf))
+                if bw < 4.0 or bh < 4.0 or (bw > 0.82 * tw and bh > 0.82 * th):
+                    continue
+                if lbl == "person" and (bh > 0.115 * h or bw > 0.105 * w):
+                    continue
+                mapped = {
+                    "label": lbl,
+                    "score": round(sc, 4),
+                    "bbox": [round(bx1 + sx1, 2), round(by1 + sy1, 2), round(bx2 + sx1, 2), round(by2 + sy1, 2)],
+                    "source": f"{d.get('source', 'SH17')}_Tile",
+                }
+                if lbl == "person" and bw >= 6.5 and bh >= 11.0:
+                    cand_persons.append(mapped)
+                elif lbl == "helmet" and bw <= 0.09 * w and bh <= 0.09 * h:
+                    cand_helmets.append(mapped)
+                elif lbl == "safety vest" and bw <= 0.11 * w and bh <= 0.13 * h:
+                    cand_vests.append(mapped)
+
+    merged = list(detections)
+    cur_persons = [d for d in merged if d.get("label") == "person"]
+    cur_helmets = [d for d in merged if d.get("label") == "helmet"]
+    cur_vests = [d for d in merged if d.get("label") == "safety vest"]
+
+    def _same_person_dup(cb, eb):
+        if calculate_iou(cb, eb) >= 0.42:
+            return True
+        ca, ea = max(1e-6, area(cb)), max(1e-6, area(eb))
+        inter = intersection(cb, eb)
+        if inter <= 0.0:
+            return False
+        iw = max(0.0, min(cb[2], eb[2]) - max(cb[0], eb[0]))
+        cw_b, ew_b = max(1.0, cb[2] - cb[0]), max(1.0, eb[2] - eb[0])
+        horiz_iou = iw / max(1e-6, cw_b + ew_b - iw)
+        if horiz_iou >= 0.72 and (inter / min(ca, ea)) >= 0.78:
+            return True
+        return False
+
+    for cp in sorted(cand_persons, key=lambda item: float(item.get("score", 0.0)), reverse=True):
+        cb = cp["bbox"]
+        if any(_same_person_dup(cb, ep["bbox"]) for ep in cur_persons):
+            continue
+        # Reject multi-person group boxes that span >=2 already-detected distinct individual workers
+        contained = [
+            ep["bbox"] for ep in cur_persons
+            if area(ep["bbox"]) < 0.75 * max(1e-6, area(cb))
+            and intersection(cb, ep["bbox"]) / max(1e-6, area(ep["bbox"])) >= 0.70
+        ]
+        if len(contained) >= 2 and any(
+            calculate_iou(contained[a], contained[b]) < 0.35
+            for a in range(len(contained))
+            for b in range(a + 1, len(contained))
+        ):
+            continue
+        # Require low-confidence (<0.23) tile person candidates to either be small or carry PPE support
+        if float(cp.get("score", 0.0)) < 0.23 and cp.get("source") != "GDINO_Zoom":
+            has_ppe_overlap = any(
+                intersection(cb, eq["bbox"]) / max(1e-6, area(eq["bbox"])) >= 0.35
+                for eq in (cur_helmets + cand_helmets + cur_vests + cand_vests)
+            )
+            if not has_ppe_overlap and (cb[3] - cb[1]) > 0.08 * h:
+                continue
+        cur_persons.append(cp)
+        merged.append(cp)
+
+    for ch in sorted(cand_helmets, key=lambda item: float(item.get("score", 0.0)), reverse=True):
+        cb = ch["bbox"]
+        if any(calculate_iou(cb, eh["bbox"]) >= 0.42 or intersection(cb, eh["bbox"]) / max(1e-6, min(area(cb), area(eh["bbox"]))) >= 0.80 for eh in cur_helmets):
+            continue
+        cur_helmets.append(ch)
+        merged.append(ch)
+
+    for cv_det in sorted(cand_vests, key=lambda item: float(item.get("score", 0.0)), reverse=True):
+        cb = cv_det["bbox"]
+        if any(calculate_iou(cb, ev["bbox"]) >= 0.42 or intersection(cb, ev["bbox"]) / max(1e-6, min(area(cb), area(ev["bbox"]))) >= 0.80 for ev in cur_vests):
+            continue
+        cur_vests.append(cv_det)
+        merged.append(cv_det)
+
+    # PPE-anchored recovery for seated / half-occluded distant workers (e.g. behind foreground blocks or sitting on rails)
+    small_p_heights = sorted(
+        float(p["bbox"][3]) - float(p["bbox"][1])
+        for p in cur_persons
+        if (float(p["bbox"][3]) - float(p["bbox"][1])) <= 0.18 * h
+    )
+    med_small_h = small_p_heights[len(small_p_heights) // 2] if small_p_heights else min(48.0, 0.06 * h)
+
+    def _helmet_claimed(hb):
+        hcx, hcy = (hb[0] + hb[2]) * 0.5, (hb[1] + hb[3]) * 0.5
+        for p in cur_persons:
+            px1, py1, px2, py2 = p["bbox"]
+            pw, ph = max(1.0, px2 - px1), max(1.0, py2 - py1)
+            if (px1 - 0.22 * pw) <= hcx <= (px2 + 0.22 * pw) and (py1 - 0.35 * ph) <= hcy <= (py1 + 0.48 * ph):
+                return True
+        return False
+
+    def _vest_claimed(vb):
+        vcx, vcy = (vb[0] + vb[2]) * 0.5, (vb[1] + vb[3]) * 0.5
+        va = max(1e-6, area(vb))
+        for p in cur_persons:
+            pb = p["bbox"]
+            if (intersection(vb, pb) / va) >= 0.38:
+                return True
+            px1, py1, px2, py2 = pb
+            if px1 <= vcx <= px2 and py1 <= vcy <= py2:
+                return True
+        return False
+
+    for hm in sorted(cur_helmets, key=lambda item: float(item.get("score", 0.0)), reverse=True):
+        hb = hm["bbox"]
+        hw, hh = hb[2] - hb[0], hb[3] - hb[1]
+        if hw > 0.08 * w or hh > 0.08 * h or float(hm.get("score", 0.0)) < 0.20:
+            continue
+        if _helmet_claimed(hb):
+            continue
+        hcx = (hb[0] + hb[2]) * 0.5
+        best_vest = None
+        best_v_score = 0.0
+        for vs in cur_vests:
+            vb = vs["bbox"]
+            vw, vh = vb[2] - vb[0], vb[3] - vb[1]
+            if vw > 0.10 * w or vh > 0.14 * h or _vest_claimed(vb):
+                continue
+            vcx = (vb[0] + vb[2]) * 0.5
+            if abs(vcx - hcx) <= max(1.35 * hw, 0.85 * vw) and (hb[1] - 0.2 * hh) <= vb[1] <= (hb[3] + 1.8 * hh):
+                sc = float(vs.get("score", 0.0))
+                if sc > best_v_score:
+                    best_v_score = sc
+                    best_vest = vs
+        if best_vest is not None:
+            vb = best_vest["bbox"]
+            vw, vh = vb[2] - vb[0], vb[3] - vb[1]
+            sx1 = max(0.0, min(hb[0], vb[0]) - 0.12 * vw)
+            sy1 = max(0.0, hb[1] - 0.06 * hh)
+            sx2 = min(float(w), max(hb[2], vb[2]) + 0.12 * vw)
+            sy2 = min(float(h), vb[3] + 0.45 * vh)
+            sb = [round(sx1, 2), round(sy1, 2), round(sx2, 2), round(sy2, 2)]
+            if not any(_same_person_dup(sb, ep["bbox"]) for ep in cur_persons):
+                synth = {
+                    "label": "person",
+                    "score": round(min(0.85, 0.5 * (float(hm.get("score", 0.25)) + best_v_score) + 0.12), 4),
+                    "bbox": sb,
+                    "source": "PPE_Pair_Recovery",
+                }
+                cur_persons.append(synth)
+                merged.append(synth)
+
+    # Also recover distant seated/bent workers whose high-vis vest was cleanly detected on stairs without a person box
+    if len(small_p_heights) >= 3:
+        for vs in sorted(cur_vests, key=lambda item: float(item.get("score", 0.0)), reverse=True):
+            if float(vs.get("score", 0.0)) < 0.30 or _vest_claimed(vs["bbox"]):
+                continue
+            vb = vs["bbox"]
+            vw, vh = vb[2] - vb[0], vb[3] - vb[1]
+            est_h = 2.15 * vh
+            if not (0.32 * med_small_h <= est_h <= 1.90 * med_small_h):
+                continue
+            sx1 = max(0.0, vb[0] - 0.16 * vw)
+            sy1 = max(0.0, vb[1] - 0.52 * vh)
+            sx2 = min(float(w), vb[2] + 0.16 * vw)
+            sy2 = min(float(h), vb[3] + 0.62 * vh)
+            sb = [round(sx1, 2), round(sy1, 2), round(sx2, 2), round(sy2, 2)]
+            if not any(_same_person_dup(sb, ep["bbox"]) for ep in cur_persons):
+                synth = {
+                    "label": "person",
+                    "score": round(float(vs.get("score", 0.30)), 4),
+                    "bbox": sb,
+                    "source": "PPE_Vest_Recovery",
+                }
+                cur_persons.append(synth)
+                merged.append(synth)
+
+    # In distant crowd scenes (>=6 small workers), filter isolated giant low-score foreground tarp/material false hits
+    small_crowd = [
+        p for p in cur_persons
+        if (float(p["bbox"][3]) - float(p["bbox"][1])) <= 0.09 * h
+    ]
+    if len(small_crowd) >= 6:
+        med_sh = sorted(float(p["bbox"][3]) - float(p["bbox"][1]) for p in small_crowd)[len(small_crowd) // 2]
+        med_sa = sorted(area(p["bbox"]) for p in small_crowd)[len(small_crowd) // 2]
+        filtered_merged = []
+        for item in merged:
+            if item.get("label") == "person" and float(item.get("score", 1.0)) < 0.36:
+                ib = item["bbox"]
+                ih = float(ib[3]) - float(ib[1])
+                ia = area(ib)
+                if ih > 2.8 * med_sh and ia > 8.5 * max(1.0, med_sa):
+                    has_eq = any(
+                        intersection(ib, eq["bbox"]) / max(1e-6, area(eq["bbox"])) >= 0.50
+                        for eq in (cur_helmets + cur_vests)
+                    )
+                    if not has_eq:
+                        continue
+            filtered_merged.append(item)
+        merged = filtered_merged
+
+    return merged
+
 
 # 统一管理Grounding DINO检测
 def run_detection(
@@ -96,10 +465,24 @@ def run_detection(
             use_construction_postprocess = True
         )
 
-        yolo_results = get_yolo_detector().predict_construction_people(pil_image, conf=threshold)
+        yolo_detector = get_yolo_detector()
+        yolo_results = yolo_detector.predict_construction_people(pil_image, conf=threshold)
         detections = fuse_detections(
             grounding_results = detections,
             yolo_results = yolo_results
+        )
+        try:
+            ppe_det_for_small = get_ppe_detector() if _has_real_image_texture(pil_image) else None
+        except Exception:
+            ppe_det_for_small = None
+        detections = recover_small_construction_people(
+            pil_image,
+            detections,
+            yolo_detector,
+            ppe_detector=ppe_det_for_small,
+            detector=detector if _has_real_image_texture(pil_image) else None,
+            threshold=threshold,
+            text_threshold=text_threshold,
         )
 
     else:
@@ -309,6 +692,7 @@ def openvision_predict(
                     pil_image, persons, pose_results,
                     lambda crop: pose_detector.predict(crop, imgsz=960),
                 )
+            detections = merge_truncated_person_boxes(detections, pose_results)
             raw_detections = detections
             if use_ppe_verification:
                 detections, verification, audit = refine_with_local_ppe(

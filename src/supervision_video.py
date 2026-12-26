@@ -287,16 +287,18 @@ class SupervisionVideoAnnotator:
             color_lookup=sv.ColorLookup.CLASS,
         ).trace
 
-    def annotate_pil(self, pil_image, items, show_traces=True):
+    def annotate_pil(self, pil_image, items, show_traces=None):
         """Render items ([{bbox, track_id, label, status}]) onto a PIL RGB image using Supervision."""
         bgr = cv2.cvtColor(np.asarray(pil_image.convert("RGB"), dtype=np.uint8), cv2.COLOR_RGB2BGR)
         annotated_bgr = self.annotate_bgr(bgr, items, show_traces=show_traces)
         return Image.fromarray(cv2.cvtColor(annotated_bgr, cv2.COLOR_BGR2RGB))
 
-    def annotate_bgr(self, frame_bgr, items, show_traces=True):
+    def annotate_bgr(self, frame_bgr, items, show_traces=None):
+        draw_traces = show_traces is True
+        compact_preview_labels = show_traces is not False
         canvas = frame_bgr.copy()
         if not items:
-            if show_traces:
+            if compact_preview_labels:
                 self.reset()
             return canvas
 
@@ -314,7 +316,7 @@ class SupervisionVideoAnnotator:
         )
         dets = sv.Detections(xyxy=xyxy, confidence=conf, class_id=cls_ids, tracker_id=trk_ids)
 
-        if show_traces:
+        if draw_traces:
             current = dict(zip(trk_ids.tolist(), xyxy))
             continuous = []
             for identity, box in current.items():
@@ -348,7 +350,7 @@ class SupervisionVideoAnnotator:
         large = (sizes[:, 0] >= 52) & (sizes[:, 1] >= 44)
         canvas = self.corner_annotator.annotate(scene=canvas, detections=dets[large])
         large_indices = [i for i in np.flatnonzero(large) if items[i].get("display_label")]
-        if show_traces:
+        if compact_preview_labels:
             counts = Counter(item.get('label') for item in items if item.get('status') == 'track')
             self.compact_categories.update(label for label, count in counts.items() if label and count >= 8)
             compact = [i for i in large_indices if items[i].get('status') == 'track'
